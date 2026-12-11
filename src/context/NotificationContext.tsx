@@ -73,7 +73,7 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
 
             query.or(targetFilter);
 
-            const { data: annData, error: annError } = await query;
+            const { data: annData, error: annError } = await query.limit(50);
 
             if (annError) {
                 console.error("Error fetching announcements:", annError);
@@ -137,7 +137,7 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
 
             if (isTargeted) {
                 newObj.is_read = false;
-                setAnnouncements(prev => [newObj, ...prev]);
+                setAnnouncements(prev => [newObj, ...prev].slice(0, 50));
 
                 const opts = newObj.options || {};
 
@@ -149,7 +149,7 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
                 }
 
                 if (opts.toast) {
-                    setActiveToasts(prev => [newObj, ...prev]);
+                    setActiveToasts(prev => [newObj, ...prev].slice(0, 5));
                     trackTimer(() => {
                         setActiveToasts(prev => prev.filter(t => t.id !== newObj.id));
                     }, 4500);

@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { ExchangeContext, type ExchangeContextType, type Rate, type Settings, type TickerItem, type Member } from '../../context/ExchangeContext';
 import { NotificationProvider } from '../../context/NotificationContext';
@@ -21,7 +21,7 @@ vi.mock('../../supabaseClient', () => {
         or: () => chain,
         in: () => chain,
         order: () => chain,
-        limit: () => Promise.resolve({ data: [], error: null }),
+        limit: () => chain,
         maybeSingle: () => Promise.resolve({ data: null, error: null }),
         single: () => Promise.resolve({ data: null, error: null }),
         insert: () => ({ select: () => ({ single: () => Promise.resolve({ data: null, error: null }) }), then: (cb: (v: { error: null }) => void) => cb({ error: null }) }),
@@ -277,5 +277,68 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
             expect(ctx.updateRates).not.toHaveBeenCalled();
             expect(window.alert).toHaveBeenCalled();
         });
+    });
+
+    it('Android TV 08:00 - 20:00 (12 saat kesintisiz vardiya = 43.200 sn) simülasyonunda çökmez, donmaz ve ağ kopmalarından sağ çıkar', () => {
+        vi.useFakeTimers();
+        try {
+            // Sabah 08:00:00 dükkan açılışı
+            vi.setSystemTime(new Date(2026, 11, 11, 8, 0, 0));
+
+            let ctx = createMockContext();
+            const view = render(
+                <ExchangeContext.Provider value={ctx}>
+                    <MemoryRouter>
+                        <Header shopName={ctx.displaySettings.shopName} />
+                        <RateTable rates={ctx.displayRates} />
+                        <InfoCarousel />
+                        <Clock />
+                    </MemoryRouter>
+                </ExchangeContext.Provider>
+            );
+
+            expect(screen.getByText('08:00:00')).toBeInTheDocument();
+
+            // 12 saat = 48 adet 15 dakikalık (900.000 ms) dilim (toplam 43.200 saniyelik saat, slayt ve kur akışı)
+            for (let step = 1; step <= 48; step++) {
+                const isMiddayOutage = step === 22 || step === 23; // 13:30 - 14:00 arası modem/internet kesintisi
+                const updatedRates: Rate[] = ctx.displayRates.map((r, idx) => ({
+                    ...r,
+                    buy: (3076 + step + idx * 10).toFixed(2),
+                    sell: (3085 + step + idx * 10).toFixed(2),
+                }));
+
+                ctx = createMockContext({
+                    rates: updatedRates,
+                    displayRates: updatedRates,
+                    isOffline: isMiddayOutage,
+                    isStaleOrOffline: isMiddayOutage,
+                });
+
+                view.rerender(
+                    <ExchangeContext.Provider value={ctx}>
+                        <MemoryRouter>
+                            <Header shopName={ctx.displaySettings.shopName} />
+                            <RateTable rates={ctx.displayRates} />
+                            <InfoCarousel />
+                            <Clock />
+                        </MemoryRouter>
+                    </ExchangeContext.Provider>
+                );
+
+                act(() => {
+                    vi.advanceTimersByTime(15 * 60 * 1000);
+                });
+            }
+
+            // Akşam 20:00:00 kapanış anında saat, slayt ve son fiyatlar sıfır hatayla ekranda olmalı
+            expect(screen.getByText('20:00:00')).toBeInTheDocument();
+            expect(screen.getByText('3124.00')).toBeInTheDocument();
+            expect(screen.getByText('CANLI')).toBeInTheDocument();
+
+            view.unmount();
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });

@@ -5,7 +5,8 @@ const config: CapacitorConfig = {
   appName: 'Kurmatik Exchange',
   webDir: 'dist',
   server: {
-    url: 'https://exchange-app-alpha.vercel.app',
+    // Yerel APK varlıklarını (https://localhost) kullanır: Sabah 08:00'de modem geç açılsa
+    // veya gün içinde internet kopsa dahi Android TV asla "Web sayfası kullanılamıyor" ekranına düşmez.
     androidScheme: 'https',
     cleartext: true
   },

@@ -136,21 +136,26 @@ const DisplayScreen: React.FC = () => {
     };
   }, []);
 
-  // 2. 7/24 TV Bellek Temizliği (Her gece 04:00'te güvenli yenileme — Çevrimdışıysa beyaz/dinozor ekranı engelle!)
+  // 2. 7/24 TV Bellek Temizliği:
+  //    - 08:00 - 20:00 çalışma saatleri içinde ASLA tam sayfa yenilemesi yapmaz (kesintisiz vitrin).
+  //    - Yalnızca gece 04:00'te ve gerçekten yerel paket (file:// veya localhost APK) ya da çevrimiçi ağ varsa çalışır.
   useEffect(() => {
     const checkNightlyReload = () => {
       const now = new Date();
-      if (now.getHours() === 4 && now.getMinutes() < 5) {
+      const hour = now.getHours();
+      // Mesai saatlerinde (08:00 - 20:00) kesinlikle yenileme yapma
+      if (hour >= 8 && hour < 20) return;
+
+      if (hour === 4 && now.getMinutes() < 5) {
         const todayKey = now.toDateString();
         const lastReload = localStorage.getItem('tv_last_nightly_reload');
         if (lastReload !== todayKey) {
-          const isLocalBundle =
+          const isTrueLocalOrigin =
             window.location.protocol === 'file:' ||
-            Boolean(window.electronAPI) ||
-            Boolean((window as unknown as Record<string, unknown>).Capacitor);
+            window.location.hostname === 'localhost' ||
+            window.location.hostname === '127.0.0.1';
 
-          // Web HTTP üzerindeyken internet kesikse reload yapma (tarayıcı hata ekranına düşmesin)
-          if (navigator.onLine || isLocalBundle) {
+          if (navigator.onLine || isTrueLocalOrigin) {
             localStorage.setItem('tv_last_nightly_reload', todayKey);
             window.location.reload();
           }
@@ -426,6 +431,17 @@ const DisplayScreen: React.FC = () => {
 
 function App() {
   useTvNavigation();
+
+  // Eski Android TV WebView (Android 8-10) sürümlerinde yakalanmamış ağ Promise
+  // reddedilmelerinin (UnhandledRejection) WebView sürecini sonlandırmasını engelle
+  useEffect(() => {
+    const handleUnhandledRejection = (event: PromiseRejectionEvent) => {
+      console.warn('Yakalanan arka plan Promise hatası (TV koruma):', event.reason);
+      event.preventDefault();
+    };
+    window.addEventListener('unhandledrejection', handleUnhandledRejection);
+    return () => window.removeEventListener('unhandledrejection', handleUnhandledRejection);
+  }, []);
 
   return (
     <ExchangeProvider>

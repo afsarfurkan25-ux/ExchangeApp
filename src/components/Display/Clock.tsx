@@ -2,6 +2,26 @@ import React, { useState, useEffect } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { useExchange } from '../../hooks/useExchange';
 
+const DAYS_TR = ['Pazar', 'Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi'];
+
+// 08:00-20:00 (43.200 sn) boyunca her saniye 60 DOM düğümü yeniden tahsis edilmesini (2.59M VNode/gün) önler
+const CLOCK_MARKERS = Array.from({ length: 60 }, (_, i) => (
+    <div
+        key={i}
+        style={{
+            position: 'absolute',
+            top: '8px',
+            left: '50%',
+            transformOrigin: '0 67px',
+            width: i % 5 === 0 ? '3px' : '2px',
+            height: i % 5 === 0 ? '14px' : '10px',
+            background: i % 5 === 0 ? 'rgba(212, 167, 49, 0.7)' : 'rgba(212, 167, 49, 0.4)',
+            marginLeft: i % 5 === 0 ? '-1.5px' : '-1px',
+            transform: `rotate(${i * 6}deg)`
+        }}
+    />
+));
+
 const Clock: React.FC = () => {
     const { displaySettings } = useExchange();
     const [time, setTime] = useState(new Date());
@@ -27,32 +47,9 @@ const Clock: React.FC = () => {
     const minuteDeg = ((minutes + seconds / 60) / 60) * 360;
     const hourDeg = ((hours % 12 + minutes / 60) / 12) * 360;
 
-    const days = ['Pazar', 'Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi'];
-
     // Determine QR URL (isolated per member via displaySettings, clamped to prevent QRCodeSVG RangeError)
     const rawQr = displaySettings?.qrUrl?.trim() || "http://alkanmedya.com";
     const qrUrlToDisplay = rawQr.length > 500 ? rawQr.slice(0, 500) : rawQr;
-
-    // Create clock markers
-    const markers = [];
-    for (let i = 0; i < 60; i++) {
-        markers.push(
-            <div
-                key={i}
-                style={{
-                    position: 'absolute',
-                    top: '8px',
-                    left: '50%',
-                    transformOrigin: '0 67px',
-                    width: i % 5 === 0 ? '3px' : '2px',
-                    height: i % 5 === 0 ? '14px' : '10px',
-                    background: i % 5 === 0 ? 'rgba(212, 167, 49, 0.7)' : 'rgba(212, 167, 49, 0.4)',
-                    marginLeft: i % 5 === 0 ? '-1.5px' : '-1px',
-                    transform: `rotate(${i * 6}deg)`
-                }}
-            />
-        );
-    }
 
     return (
         <div style={{
@@ -92,7 +89,7 @@ const Clock: React.FC = () => {
                 }}>
                     {/* Clock markers */}
                     <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}>
-                        {markers}
+                        {CLOCK_MARKERS}
                     </div>
 
                     {/* Hour hand */}
@@ -170,7 +167,7 @@ const Clock: React.FC = () => {
                     color: '#8B97B8',
                     marginTop: '4px'
                 }}>
-                    {days[time.getDay()]}
+                    {DAYS_TR[time.getDay()]}
                 </div>
             </div>
 

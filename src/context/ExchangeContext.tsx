@@ -560,14 +560,28 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         if (data) setActivities((data as Activity[]).slice(0, 100));
     }, []);
 
+    // Ağ kesintisinde (modem açık ama internet yokken navigator.onLine=true kaldığında)
+    // asılı kalan isteklerin 12 saat boyunca bellekte yığılmasını (OOM) kesin olarak engeller.
+    const inFlightTablesRef = useRef<Set<string>>(new Set());
+
+    const runDeduped = useCallback(async (key: string, fn: () => Promise<void>) => {
+        if (inFlightTablesRef.current.has(key)) return;
+        inFlightTablesRef.current.add(key);
+        try {
+            await fn();
+        } finally {
+            inFlightTablesRef.current.delete(key);
+        }
+    }, []);
+
     const refreshCore = useCallback(async (table?: CoreTable) => {
         const jobs: Promise<void>[] = [];
-        if (!table || table === 'settings') jobs.push(fetchSettings());
-        if (!table || table === 'rates') jobs.push(fetchRates());
-        if (!table || table === 'ticker_items') jobs.push(fetchTickerItems());
-        if (!table || table === 'live_rates') jobs.push(fetchLiveMarketRates());
+        if (!table || table === 'settings') jobs.push(runDeduped('settings', fetchSettings));
+        if (!table || table === 'rates') jobs.push(runDeduped('rates', fetchRates));
+        if (!table || table === 'ticker_items') jobs.push(runDeduped('ticker_items', fetchTickerItems));
+        if (!table || table === 'live_rates') jobs.push(runDeduped('live_rates', fetchLiveMarketRates));
         await Promise.all(jobs);
-    }, [fetchSettings, fetchRates, fetchTickerItems, fetchLiveMarketRates]);
+    }, [runDeduped, fetchSettings, fetchRates, fetchTickerItems, fetchLiveMarketRates]);
 
     const refreshTables = useCallback(async (tables: LazyTable[]) => {
         await Promise.all(tables.map((t) => {
@@ -609,19 +623,31 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         init();
 
         const realtimeOk = { current: false };
+        let channelGen = 0;
+        let disconnectedTicks = 0;
 
-        const channel = supabase.channel('exchange-core')
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'settings' }, () => refreshCore('settings'))
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'rates' }, () => refreshCore('rates'))
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'ticker_items' }, () => refreshCore('ticker_items'))
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'live_rates' }, () => refreshCore('live_rates'))
-            .on('broadcast', { event: 'data-update' }, () => refreshCore())
-            .subscribe((status) => {
-                realtimeOk.current = status === 'SUBSCRIBED';
-                if (status !== 'SUBSCRIBED') console.warn('Supabase realtime durumu:', status);
-            });
+        const createCoreChannel = () => {
+            channelGen += 1;
+            return supabase.channel(`exchange-core-${channelGen}`)
+                .on('postgres_changes', { event: '*', schema: 'public', table: 'settings' }, () => refreshCore('settings'))
+                .on('postgres_changes', { event: '*', schema: 'public', table: 'rates' }, () => refreshCore('rates'))
+                .on('postgres_changes', { event: '*', schema: 'public', table: 'ticker_items' }, () => refreshCore('ticker_items'))
+                .on('postgres_changes', { event: '*', schema: 'public', table: 'live_rates' }, () => refreshCore('live_rates'))
+                .on('broadcast', { event: 'data-update' }, () => refreshCore())
+                .subscribe((status) => {
+                    realtimeOk.current = status === 'SUBSCRIBED';
+                    if (status === 'SUBSCRIBED') {
+                        disconnectedTicks = 0;
+                    } else {
+                        console.warn('Supabase realtime durumu:', status);
+                    }
+                });
+        };
 
-        // 7/24 TV Ekran Koruma Watchdog'u
+        let activeChannel = createCoreChannel();
+
+        // 08:00-20:00 (ve 7/24) Android TV & Kiosk Dayanıklılık Watchdog'u:
+        // Yedek yoklama + kopan WebSocket kanalını 60 sn sonra kendi kendine yeniden kurma
         let heartbeatCounter = 0;
         const pollInterval = setInterval(() => {
             if (!navigator.onLine) return;
@@ -629,15 +655,28 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             if (!realtimeOk.current || heartbeatCounter % 4 === 0) {
                 refreshCore();
             }
+            if (!realtimeOk.current) {
+                disconnectedTicks++;
+                if (disconnectedTicks >= 4) {
+                    disconnectedTicks = 0;
+                    supabase.removeChannel(activeChannel).catch(() => {});
+                    activeChannel = createCoreChannel();
+                }
+            }
         }, 15000);
 
         const handleNetworkOnline = () => {
             refreshCore();
+            if (!realtimeOk.current) {
+                disconnectedTicks = 0;
+                supabase.removeChannel(activeChannel).catch(() => {});
+                activeChannel = createCoreChannel();
+            }
         };
         window.addEventListener('online', handleNetworkOnline);
 
         return () => {
-            supabase.removeChannel(channel);
+            supabase.removeChannel(activeChannel);
             clearInterval(pollInterval);
             window.removeEventListener('online', handleNetworkOnline);
         };

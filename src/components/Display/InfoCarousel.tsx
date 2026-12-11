@@ -11,14 +11,15 @@ interface ChartSlide {
     data: number[];
 }
 
-// Generate realistic-looking mock weekly data (7 days, multiple points per day)
-const generateMockData = (basePrice: number, volatility: number): number[] => {
+// Deterministik haftalık eğri: Her fiyat tikinde Math.random() ile Android TV Mali GPU'sunda
+// SVG filtre dokularının (feGaussianBlur) gereksiz yere yeniden tahsis edilip şişmesini önler.
+const generateMockData = (basePrice: number, volatility: number, seedIdx: number): number[] => {
     const points: number[] = [];
-    let price = basePrice * (1 - volatility * 2);
     for (let i = 0; i < 28; i++) {
         const trend = (i / 28) * volatility * basePrice * 2;
-        const noise = (Math.random() - 0.45) * volatility * basePrice * 0.8;
-        price = basePrice * (1 - volatility * 2) + trend + noise;
+        const pseudoWave = Math.sin((seedIdx + 1) * 2.3 + i * 1.37) * 0.5 + Math.cos(i * 0.73) * 0.35;
+        const noise = pseudoWave * volatility * basePrice * 0.45;
+        const price = basePrice * (1 - volatility * 2) + trend + noise;
         points.push(price);
     }
     return points;
@@ -47,7 +48,7 @@ const InfoCarousel: React.FC = () => {
             { name: 'Gümüş (Gram)', icon: '🥈' },
         ];
 
-        return targetRates.map(target => {
+        return targetRates.map((target, idx) => {
             const rate = displayRates.find(r => r.name === target.name);
             if (!rate || rate.isVisible === false) return null;
 
@@ -62,7 +63,7 @@ const InfoCarousel: React.FC = () => {
                 currentPrice: rate.sell,
                 change: `${isUp ? '+' : ''}${(Number.isFinite(changeVal) ? changeVal : 0).toFixed(2)}%`,
                 isUp: isUp,
-                data: generateMockData(price, 0.02),
+                data: generateMockData(price, 0.02, idx),
             };
         }).filter((s): s is ChartSlide => s !== null);
     }, [displayRates]);
