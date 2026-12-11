@@ -110,6 +110,22 @@ export class Registry {
         return out;
     }
 
+    /** Belirlenen bayatlık süresini aşan kotaları otomatik bayat (is_stale=true) işaretler. */
+    markAgedQuotesStale(now = Date.now()) {
+        let marked = 0;
+        for (const [symbol, q] of this.latest.entries()) {
+            if (!q.is_stale) {
+                const age = now - new Date(q.received_at).getTime();
+                if (age > config.staleMs) {
+                    this.latest.set(symbol, { ...q, is_stale: true });
+                    this.dirty.add(symbol);
+                    marked += 1;
+                }
+            }
+        }
+        return marked;
+    }
+
     /** İzleme için özet. */
     summary() {
         const bySource = {};

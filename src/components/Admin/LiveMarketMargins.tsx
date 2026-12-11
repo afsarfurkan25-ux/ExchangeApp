@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useRef, useEffect } from 'react';
 import { useExchange } from '../../hooks/useExchange';
 import type { Rate } from '../../context/ExchangeContext';
 
@@ -43,6 +43,13 @@ const MarginRow: React.FC<{ rate: Rate; canEdit: boolean }> = ({ rate, canEdit }
     const [sellMargin, setSellMargin] = useState<string>(String(rate.marginSell ?? 0));
     const [saving, setSaving] = useState(false);
     const [justSaved, setJustSaved] = useState(false);
+    const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    useEffect(() => {
+        return () => {
+            if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+        };
+    }, []);
 
     const dirty =
         type !== (rate.marginType ?? 'percent') ||
@@ -61,7 +68,8 @@ const MarginRow: React.FC<{ rate: Rate; canEdit: boolean }> = ({ rate, canEdit }
         setSaving(false);
         if (ok) {
             setJustSaved(true);
-            setTimeout(() => setJustSaved(false), 6000);
+            if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+            savedTimerRef.current = setTimeout(() => setJustSaved(false), 6000);
         } else {
             alert('Marj kaydedilemedi.');
         }

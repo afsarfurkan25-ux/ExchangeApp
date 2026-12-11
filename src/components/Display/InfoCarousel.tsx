@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useExchange } from '../../hooks/useExchange';
+import { parseTurkishPrice } from '../../utils/priceGuard';
 
 interface ChartSlide {
     title: string;
@@ -24,10 +25,17 @@ const generateMockData = (basePrice: number, volatility: number): number[] => {
 };
 
 const InfoCarousel: React.FC = () => {
-    const { rates } = useExchange();
+    const { displayRates } = useExchange();
     const [currentSlide, setCurrentSlide] = useState(0);
     const [isAnimating, setIsAnimating] = useState(false);
     const [slideDirection, setSlideDirection] = useState<'left' | 'right'>('left');
+    const animTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    useEffect(() => {
+        return () => {
+            if (animTimerRef.current) clearTimeout(animTimerRef.current);
+        };
+    }, []);
 
     const slides: ChartSlide[] = useMemo(() => {
         const targetRates = [
@@ -40,28 +48,31 @@ const InfoCarousel: React.FC = () => {
         ];
 
         return targetRates.map(target => {
-            const rate = rates.find(r => r.name === target.name);
+            const rate = displayRates.find(r => r.name === target.name);
             if (!rate || rate.isVisible === false) return null;
 
-            const price = parseFloat(rate.sell.replace('.', '').replace(',', '.'));
-            const randomChange = (Math.random() * 2 - 1);
-            const isUp = randomChange >= 0;
+            const price = parseTurkishPrice(rate.sell) ?? 0;
+            if (price <= 0) return null;
+            const changeVal = parseFloat(rate.change || '0');
+            const isUp = Number.isFinite(changeVal) ? changeVal >= 0 : true;
 
             return {
                 title: target.name,
                 icon: target.icon,
                 currentPrice: rate.sell,
-                change: `${isUp ? '+' : ''}${randomChange.toFixed(2)}%`,
+                change: `${isUp ? '+' : ''}${(Number.isFinite(changeVal) ? changeVal : 0).toFixed(2)}%`,
                 isUp: isUp,
-                data: generateMockData(price, 0.02), // Generate chart ending at current price
+                data: generateMockData(price, 0.02),
             };
         }).filter((s): s is ChartSlide => s !== null);
-    }, [rates]);
+    }, [displayRates]);
 
     const nextSlide = useCallback(() => {
+        if (slides.length <= 1) return;
         setSlideDirection('left');
         setIsAnimating(true);
-        setTimeout(() => {
+        if (animTimerRef.current) clearTimeout(animTimerRef.current);
+        animTimerRef.current = setTimeout(() => {
             setCurrentSlide((prev) => (prev + 1) % slides.length);
             setIsAnimating(false);
         }, 500);
@@ -77,10 +88,11 @@ const InfoCarousel: React.FC = () => {
 
     if (slides.length === 0) return null;
 
-    const renderChart = (data: number[], isUp: boolean) => {
+    const renderChart = (data: number[], isUp: boolean, slideIdx: number = currentSlide) => {
         const width = 270;
         const height = 130;
         const padding = { top: 10, right: 10, bottom: 20, left: 40 };
+        const gradId = `chartGrad-${slideIdx}-${isUp ? 'up' : 'down'}`;
         const chartW = width - padding.left - padding.right;
         const chartH = height - padding.top - padding.bottom;
 
@@ -128,7 +140,7 @@ const InfoCarousel: React.FC = () => {
         return (
             <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} style={{ overflow: 'visible' }}>
                 <defs>
-                    <linearGradient id={`chartGrad-${isUp}`} x1="0" y1="0" x2="0" y2="1">
+                    <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
                         <stop offset="0%" stopColor={lineColor} stopOpacity="0.25" />
                         <stop offset="100%" stopColor={lineColor} stopOpacity="0" />
                     </linearGradient>
@@ -173,7 +185,7 @@ const InfoCarousel: React.FC = () => {
                 ))}
 
                 {/* Area fill */}
-                <path d={fillD} fill={`url(#chartGrad-${isUp})`} />
+                <path d={fillD} fill={`url(#${gradId})`} />
 
                 {/* Main line */}
                 <path
@@ -201,7 +213,9 @@ const InfoCarousel: React.FC = () => {
         );
     };
 
-    const slide = slides[currentSlide];
+    const safeSlideIndex = slides.length > 0 ? currentSlide % slides.length : 0;
+    const slide = slides[safeSlideIndex];
+    if (!slide) return null;
 
     return (
         <div style={{
@@ -300,20 +314,21 @@ const InfoCarousel: React.FC = () => {
                     <button
                         key={i}
                         onClick={() => {
-                            if (i === currentSlide) return;
-                            setSlideDirection(i > currentSlide ? 'left' : 'right');
+                            if (i === safeSlideIndex) return;
+                            setSlideDirection(i > safeSlideIndex ? 'left' : 'right');
                             setIsAnimating(true);
-                            setTimeout(() => {
+                            if (animTimerRef.current) clearTimeout(animTimerRef.current);
+                            animTimerRef.current = setTimeout(() => {
                                 setCurrentSlide(i);
                                 setIsAnimating(false);
                             }, 500);
                         }}
                         style={{
-                            width: i === currentSlide ? '20px' : '6px',
+                            width: i === safeSlideIndex ? '20px' : '6px',
                             height: '6px',
                             borderRadius: '3px',
                             border: 'none',
-                            background: i === currentSlide
+                            background: i === safeSlideIndex
                                 ? 'linear-gradient(90deg, #D4A731, #F5D56E)'
                                 : 'rgba(139, 151, 184, 0.3)',
                             cursor: 'pointer',

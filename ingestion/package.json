@@ -1,11 +1,12 @@
 {
     "name": "exchange-ingestion",
-    "version": "1.0.0",
-    "description": "Merkezî kur toplama servisi: kaynaklardan okur, doğrular, Supabase'e yazar",
+    "version": "1.2.0",
+    "description": "Merkezî kur toplama servisi: kaynaklardan okur, doğrular, self-healing watchdog ile 7/24 Supabase'e yazar",
     "type": "module",
-    "main": "src/index.js",
+    "main": "src/watchdog.js",
     "scripts": {
-        "start": "node src/index.js",
+        "start": "node src/watchdog.js",
+        "worker": "node src/index.js",
         "dev": "node --watch src/index.js"
     },
     "dependencies": {

@@ -118,9 +118,17 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
     useEffect(() => {
         if (!currentUser) return;
 
-        const handleNewAnnouncement = (payload: any) => {
-            const newObj = payload.new as Announcement;
-            // Check if it's targeted to this user
+        const timers = new Set<ReturnType<typeof setTimeout>>();
+        const trackTimer = (fn: () => void, ms: number) => {
+            const id = setTimeout(() => {
+                timers.delete(id);
+                fn();
+            }, ms);
+            timers.add(id);
+        };
+
+        const handleNewAnnouncement = (payload: { new: Record<string, unknown> }) => {
+            const newObj = payload.new as unknown as Announcement;
             const tg = newObj.target_group;
             const role = currentUser.role;
             const isTargeted = tg === 'Tüm Üyeler' ||
@@ -128,29 +136,30 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
                 (tg === 'Standart Üye' && role === 'Üye');
 
             if (isTargeted) {
-                newObj.is_read = false; // it's new
+                newObj.is_read = false;
                 setAnnouncements(prev => [newObj, ...prev]);
 
                 const opts = newObj.options || {};
 
                 if (opts.flash) {
                     setActiveFlash(newObj);
-                    // auto dismiss after 7s
-                    setTimeout(() => {
+                    trackTimer(() => {
                         setActiveFlash(prev => prev?.id === newObj.id ? null : prev);
                     }, 7000);
                 }
 
                 if (opts.toast) {
                     setActiveToasts(prev => [newObj, ...prev]);
-                    // auto dismiss after 4.5s
-                    setTimeout(() => {
+                    trackTimer(() => {
                         setActiveToasts(prev => prev.filter(t => t.id !== newObj.id));
                     }, 4500);
                 }
 
                 if (opts.bell) {
-                    setTriggerShake(prev => !prev);
+                    setTriggerShake(true);
+                    trackTimer(() => {
+                        setTriggerShake(false);
+                    }, 500);
                 }
             }
         };
@@ -163,6 +172,8 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
             .subscribe();
 
         return () => {
+            timers.forEach(clearTimeout);
+            timers.clear();
             supabase.removeChannel(channel);
         };
     }, [currentUser]);
@@ -241,6 +252,7 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
     );
 };
 
+// eslint-disable-next-line react-refresh/only-export-components
 export const useNotifications = () => {
     const context = useContext(NotificationContext);
     if (context === undefined) {

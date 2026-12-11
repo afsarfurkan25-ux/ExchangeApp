@@ -18,6 +18,8 @@ import DOMPurify from 'dompurify';
 import HistoryPanel from './HistoryPanel';
 import MemberManagement from './MemberManagement';
 import RateManagement from './RateManagement';
+import { supabase } from '../../supabaseClient';
+import { validateRateList } from '../../utils/priceGuard';
 
 const Dashboard: React.FC = () => {
     const navigate = useNavigate();
@@ -104,12 +106,15 @@ const Dashboard: React.FC = () => {
     const [historyPage, setHistoryPage] = useState(0);
     const [openHistoryGroups, setOpenHistoryGroups] = useState<string[]>([]);
 
-    // Close dropdown when clicking outside
+    // Close dropdown when clicking outside (clear timeout to prevent leaked document listener)
     useEffect(() => {
         const handleClick = () => setDropdownOpen(false);
         if (dropdownOpen) {
-            setTimeout(() => document.addEventListener('click', handleClick), 0);
-            return () => document.removeEventListener('click', handleClick);
+            const t = setTimeout(() => document.addEventListener('click', handleClick), 0);
+            return () => {
+                clearTimeout(t);
+                document.removeEventListener('click', handleClick);
+            };
         }
     }, [dropdownOpen]);
 
@@ -158,28 +163,33 @@ const Dashboard: React.FC = () => {
         refreshTables(['members', 'history_logs']);
     }, [refreshTables]);
 
-    // Sync local members with context
-    useEffect(() => {
+    // Sync local editable states cleanly when context references update (no cascading effect)
+    const [prevMembers, setPrevMembers] = useState(members);
+    if (prevMembers !== members) {
+        setPrevMembers(members);
         setLocalMembers(members);
-    }, [members]);
+    }
 
-    // Sync local settings with context (when fetched from Supabase)
-    useEffect(() => {
+    const [prevSettings, setPrevSettings] = useState(settings);
+    if (prevSettings !== settings) {
+        setPrevSettings(settings);
         setLocalShopName(settings.shopName);
         setLocalTicker(settings.scrollingText);
         setLocalQrUrl(settings.qrUrl || "");
         setLocalFontSize(settings.displayFontSize || 100);
-    }, [settings]);
+    }
 
-    // Sync local rates with context
-    useEffect(() => {
+    const [prevRates, setPrevRates] = useState(rates);
+    if (prevRates !== rates) {
+        setPrevRates(rates);
         setLocalRates(rates);
-    }, [rates]);
+    }
 
-    // Sync local ticker items with context
-    useEffect(() => {
+    const [prevTickerItems, setPrevTickerItems] = useState(tickerItems);
+    if (prevTickerItems !== tickerItems) {
+        setPrevTickerItems(tickerItems);
         setLocalTickerItems(tickerItems);
-    }, [tickerItems]);
+    }
 
 
     // Grouping and Filtering for History
@@ -230,7 +240,7 @@ const Dashboard: React.FC = () => {
 
 
 
-    const saveCalculatedRates = (ratesToSave: Rate[]) => {
+    const saveCalculatedRates = async (ratesToSave: Rate[]): Promise<boolean> => {
         const calculatedRates = ratesToSave.map(newRate => {
             const oldRate = rates.find(r => r.id === newRate.id);
             let change = '0.00';
@@ -252,36 +262,43 @@ const Dashboard: React.FC = () => {
             return { ...newRate, change };
         });
 
-        setLocalRates(calculatedRates);
-        updateRates(calculatedRates);
-        return calculatedRates;
+        const check = validateRateList(calculatedRates);
+        if (!check.valid) {
+            alert('Fiyat Güvenlik Koruması — İşlem Durduruldu:\n\n• ' + check.errors.join('\n• '));
+            return false;
+        }
+
+        setLocalRates(check.sanitized);
+        return await updateRates(check.sanitized);
     };
 
-    const handleBuySave = () => {
+    const handleBuySave = async () => {
         const amount = bulkBuyAmount;
         const newRates = localRates.map(rate => ({
             ...rate,
             buy: (parsePrice(rate.buy) + amount).toFixed(2)
         }));
-        saveCalculatedRates(newRates);
+        const ok = await saveCalculatedRates(newRates);
+        if (!ok) return;
         setBulkBuyAmount(0);
         setBuyOverlayAnim(true);
         setTimeout(() => setBuyOverlayAnim(false), 1500);
     };
 
-    const handleSellSave = () => {
+    const handleSellSave = async () => {
         const amount = bulkSellAmount;
         const newRates = localRates.map(rate => ({
             ...rate,
             sell: (parsePrice(rate.sell) + amount).toFixed(2)
         }));
-        saveCalculatedRates(newRates);
+        const ok = await saveCalculatedRates(newRates);
+        if (!ok) return;
         setBulkSellAmount(0);
         setSellOverlayAnim(true);
         setTimeout(() => setSellOverlayAnim(false), 1500);
     };
 
-    const handleBulkUpdate = () => {
+    const handleBulkUpdate = async () => {
         const percentVal = parseFloat(bulkPercentage);
         if (isNaN(percentVal) || percentVal === 0) {
             alert('Lütfen 0\'dan farklı bir yüzde giriniz.');
@@ -323,21 +340,25 @@ const Dashboard: React.FC = () => {
             };
         });
 
-        saveCalculatedRates(newRates);
+        const ok = await saveCalculatedRates(newRates);
+        if (!ok) return;
         setUpdateOverlayAnim(true);
         setTimeout(() => setUpdateOverlayAnim(false), 1500);
     };
 
-    const handleSaveSettings = () => {
+    const handleSaveSettings = async () => {
+        // Önce kurların matematiksel geçerliliğini doğrula
+        const ratesOk = await saveCalculatedRates(localRates);
+        if (!ratesOk) return;
+
         updateSettings({
             ...settings,
             shopName: localShopName,
             scrollingText: localTicker,
-            qrUrl: localQrUrl
+            qrUrl: localQrUrl,
+            displayFontSize: localFontSize,
         });
 
-        // Also update local storage for the current logged-in user (Admin)
-        // so their specific view updates immediately to match these changes.
         if (currentUser?.name) {
             const userKey = `userPanelSettings_${currentUser.name}`;
             const userSettings = {
@@ -348,11 +369,8 @@ const Dashboard: React.FC = () => {
             localStorage.setItem(userKey, JSON.stringify(userSettings));
         }
 
-        // Calculate changes before saving
-        saveCalculatedRates(localRates);
         updateTickerItems(localTickerItems);
         updateMembers(localMembers);
-        // addHistorySnapshot() not needed as context logs directly
 
         // Populate summary and show popup
         setSavePopupSummary(
@@ -368,7 +386,12 @@ const Dashboard: React.FC = () => {
 
     const handleRateChange = (index: number, field: 'buy' | 'sell' | 'name', value: string) => {
         const newRates = [...localRates];
-        newRates[index] = { ...newRates[index], [field]: value };
+        newRates[index] = {
+            ...newRates[index],
+            [field]: value,
+            // Elle fiyat değiştirildiğinde otomasyonun üzerine yazmaması için satırı kilitle
+            ...(field === 'buy' || field === 'sell' ? { isManual: true } : {}),
+        };
         setLocalRates(newRates);
     };
 
@@ -427,11 +450,11 @@ const Dashboard: React.FC = () => {
 
 
     const handleAddRate = () => {
-        const newRate: any = {
+        const newRate: Rate = {
             id: Math.floor(Math.random() * 2000000000), // Temporary ID until saved to DB
             name: 'Yeni Ürün',
-            buy: '0',
-            sell: '0',
+            buy: '100.00',
+            sell: '105.00',
             type: 'gold', // Default type
             change: '0.00',
             isVisible: true
@@ -476,37 +499,6 @@ const Dashboard: React.FC = () => {
     };
 
 
-    /* 
-    // MÜŞTERİ TALEBİ ÜZERİNE DÜZENLEME KAPATILDI (PINNED)
-    const handleMemberChange = (index: number, field: keyof Member, value: string) => {
-        const newMembers = [...localMembers];
-        newMembers[index] = { ...newMembers[index], [field]: value };
-        setLocalMembers(newMembers);
-    };
-
-    const handleAddMember = () => {
-        const newMember: Member = {
-            id: Date.now(),
-            name: '',
-            username: '',
-            password: '',
-            role: 'Üye',
-            status: 'Aktif'
-        };
-        setLocalMembers([...localMembers, newMember]);
-    };
-
-    const handleDeleteMember = (index: number) => {
-        if (localMembers[index].role === 'Admin') {
-            alert('Admin kullanıcısı silinemez!');
-            return;
-        }
-        if (window.confirm('Bu üyeyi silmek istediğinize emin misiniz?')) {
-            const newMembers = localMembers.filter((_, i) => i !== index);
-            setLocalMembers(newMembers);
-        }
-    };
-    */
 
     const handleMemberChange = (index: number, field: string, value: string) => {
         // Prevent editing Admin User (username: admin)
@@ -531,7 +523,6 @@ const Dashboard: React.FC = () => {
 
         if (window.confirm(`${memberToDelete.name} (@${memberToDelete.username}) adlı üyeyi silmek istediğinize emin misiniz?`)) {
             try {
-                const { supabase } = await import('../../supabaseClient');
                 const { error: deleteError } = await supabase
                     .from('members')
                     .delete()
@@ -595,7 +586,6 @@ const Dashboard: React.FC = () => {
 
         if (window.confirm(`${count} seçili üyeyi kalıcı olarak silmek istediğinize emin misiniz?`)) {
             try {
-                const { supabase } = await import('../../supabaseClient');
                 const selectedArray = Array.from(selectedMemberIds);
 
                 const { error: deleteError } = await supabase

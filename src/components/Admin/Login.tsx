@@ -85,8 +85,9 @@ const Login: React.FC = () => {
         }
 
         setForgotPwLoading(true);
+        const safeOrigin = window.location.protocol.startsWith('http') ? window.location.origin : 'https://kurmatik.net';
         const { error } = await supabase.auth.resetPasswordForEmail(forgotPwEmail.trim(), {
-            redirectTo: window.location.origin + '/login', // Optional redirect
+            redirectTo: `${safeOrigin}/#/login`,
         });
         setForgotPwLoading(false);
 
@@ -120,7 +121,8 @@ const Login: React.FC = () => {
                 width: '100%',
                 height: '100%',
                 opacity: 0.05,
-                background: '[radial-gradient(#d4af37_1px,transparent_1px)] [background-size:20px_20px]',
+                backgroundImage: 'radial-gradient(#d4af37 1px, transparent 1px)',
+                backgroundSize: '20px 20px',
                 pointerEvents: 'none'
             }}></div>
 
@@ -329,8 +331,8 @@ const Login: React.FC = () => {
                             letterSpacing: '0.5px',
                             opacity: isSubmitting ? 0.7 : 1
                         }}
-                        onMouseOver={(e) => { if (!isSubmitting) (e.target as any).style.filter = 'brightness(1.1)'; }}
-                        onMouseOut={(e) => (e.target as any).style.filter = 'none'}
+                        onMouseOver={(e) => { if (!isSubmitting) e.currentTarget.style.filter = 'brightness(1.1)'; }}
+                        onMouseOut={(e) => { e.currentTarget.style.filter = 'none'; }}
                     >
                         {isSubmitting ? 'GİRİŞ YAPILIYOR...' : 'GİRİŞ YAP'}
                     </button>
@@ -475,8 +477,8 @@ const Login: React.FC = () => {
                                     boxShadow: '0 4px 15px rgba(212, 167, 49, 0.2)',
                                     transition: 'filter 0.3s'
                                 }}
-                                onMouseOver={(e) => (e.target as any).style.filter = 'brightness(1.1)'}
-                                onMouseOut={(e) => (e.target as any).style.filter = 'none'}
+                                onMouseOver={(e) => { e.currentTarget.style.filter = 'brightness(1.1)'; }}
+                                onMouseOut={(e) => { e.currentTarget.style.filter = 'none'; }}
                             >
                                 {forgotPwLoading ? 'Gönderiliyor...' : 'Sıfırlama Linki Gönder'}
                             </button>

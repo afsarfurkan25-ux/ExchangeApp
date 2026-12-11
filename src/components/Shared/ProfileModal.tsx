@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { useExchange } from '../../hooks/useExchange';
 import { supabase } from '../../supabaseClient';
 import { useNavigate } from 'react-router-dom';
@@ -35,6 +35,13 @@ const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) => {
     const [showPwOld, setShowPwOld] = useState(false);
     const [showPwNew, setShowPwNew] = useState(false);
     const [showPwConfirm, setShowPwConfirm] = useState(false);
+    const logoutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    useEffect(() => {
+        return () => {
+            if (logoutTimerRef.current) clearTimeout(logoutTimerRef.current);
+        };
+    }, []);
 
     if (!isOpen || !currentUser) return null;
 
@@ -92,12 +99,29 @@ const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) => {
             return;
         }
 
-        // Support both bcrypt hashed passwords and legacy plaintext passwords
-        const storedPw = currentUser.password;
-        const isHashed = storedPw?.startsWith('$2');
-        const oldPasswordMatch = isHashed
-            ? await bcrypt.compare(pwOld, storedPw)
-            : pwOld === storedPw;
+        // Şifre alanı güvenlik nedeniyle tarayıcı oturumunda saklanmaz; anlık olarak doğrula
+        let storedPw = currentUser.password;
+        if (!storedPw) {
+            const { data: pwRow } = await supabase
+                .from('members')
+                .select('password')
+                .eq('id', currentUser.id)
+                .maybeSingle();
+            storedPw = (pwRow?.password as string | undefined) || '';
+        }
+
+        let oldPasswordMatch = false;
+        if (storedPw) {
+            const isHashed = storedPw.startsWith('$2');
+            oldPasswordMatch = isHashed
+                ? await bcrypt.compare(pwOld, storedPw)
+                : pwOld === storedPw;
+        } else {
+            const memberEmail = currentUser.email || `${currentUser.username}@kurmatik.local`;
+            const { data: authCheck } = await supabase.auth.signInWithPassword({ email: memberEmail, password: pwOld });
+            oldPasswordMatch = Boolean(authCheck?.user);
+        }
+
         if (!oldPasswordMatch) {
             setPwError('Eski şifre yanlış.');
             return;
@@ -119,24 +143,22 @@ const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) => {
         }
 
         setPwSaving(true);
-        // Supabase update if they have auth
         try {
-            // First update locally so UI responds seamlessly and old login continues to work
             const ok = await updateMemberPassword(currentUser.id, pwNew);
 
             if (ok) {
-                // Also update in Supabase Auth if logged in there
                 await supabase.auth.updateUser({ password: pwNew });
                 setPwSuccess('Şifreniz başarıyla değiştirildi.');
-                setTimeout(() => {
-                    handleLogoutClick(); // Usually we ask them to login again, or just close
-                    // onClose(); 
+                if (logoutTimerRef.current) clearTimeout(logoutTimerRef.current);
+                logoutTimerRef.current = setTimeout(() => {
+                    handleLogoutClick();
                 }, 2000);
             } else {
                 setPwError('Veritabanında şifre güncellenemedi.');
             }
-        } catch (error: any) {
-            setPwError(error.message || 'Bir hata oluştu.');
+        } catch (error: unknown) {
+            const msg = error instanceof Error ? error.message : 'Bir hata oluştu.';
+            setPwError(msg);
         } finally {
             setPwSaving(false);
         }
@@ -435,7 +457,13 @@ const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) => {
                                     </>
                                 ) : (
                                     <>
-                                        <button onClick={() => setIsEditingInfo(true)} style={{
+                                        <button onClick={() => {
+                                            setEditName(currentUser.name);
+                                            setEditEmail(currentUser.email || '');
+                                            setEditShopName(currentUser.shopName || '');
+                                            setInfoError(null);
+                                            setIsEditingInfo(true);
+                                        }} style={{
                                             flex: 1, padding: '14px', background: 'transparent', border: '1px solid #D4A731',
                                             color: '#D4A731', borderRadius: '12px', fontWeight: 700, cursor: 'pointer',
                                             display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px'

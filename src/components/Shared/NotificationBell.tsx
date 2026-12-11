@@ -5,16 +5,7 @@ import { Bell } from 'lucide-react';
 const NotificationBell: React.FC = () => {
     const { announcements, unreadCount, markAsRead, markAllAsRead, triggerShake } = useNotifications();
     const [isOpen, setIsOpen] = useState(false);
-    const [isShaking, setIsShaking] = useState(false);
     const dropdownRef = useRef<HTMLDivElement>(null);
-
-    // Shake animation trigger
-    useEffect(() => {
-        if (triggerShake) {
-            setIsShaking(true);
-            setTimeout(() => setIsShaking(false), 500); // Shake duration
-        }
-    }, [triggerShake]);
 
     // Close on outside click
     useEffect(() => {
@@ -54,7 +45,7 @@ const NotificationBell: React.FC = () => {
                     cursor: 'pointer',
                     position: 'relative',
                     transition: 'all 0.3s ease',
-                    animation: isShaking ? 'bellShake 0.5s ease-in-out' : 'none',
+                    animation: triggerShake ? 'bellShake 0.5s ease-in-out' : 'none',
                     boxShadow: '0 4px 12px rgba(0,0,0,0.2)'
                 }}
                 onMouseEnter={e => {

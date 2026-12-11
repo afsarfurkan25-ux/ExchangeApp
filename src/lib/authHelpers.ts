@@ -1,6 +1,9 @@
 import { supabase } from '../supabaseClient';
 import type { Member } from '../context/ExchangeContext';
 
+const escapeHtml = (str: string) =>
+    str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
 export const onMemberLogin = async (member: Member) => {
     // Detect device/browser info
     const ua = navigator.userAgent;
@@ -51,7 +54,7 @@ export const onMemberLogin = async (member: Member) => {
         user_name: member.name,
         type: 'giris',
         icon: '🔑',
-        text_content: `<span class="ak-isim">${member.name}</span> sisteme giriş yaptı`
+        text_content: `<span class="ak-isim">${escapeHtml(member.name)}</span> sisteme giriş yaptı`
     }]);
 
     return sessionData;
@@ -78,6 +81,6 @@ export const onMemberLogout = async (member: Member, sessionId: string | null) =
         user_name: member.name,
         type: 'cikis',
         icon: '🚪',
-        text_content: `<span class="ak-isim">${member.name}</span> oturumu kapattı`
+        text_content: `<span class="ak-isim">${escapeHtml(member.name)}</span> oturumu kapattı`
     }]);
 };

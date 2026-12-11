@@ -1,6 +1,7 @@
 import React from 'react';
 import type { Member, UserRole } from '../../context/ExchangeContext';
 import { validatePasswordStrength } from '../../utils/validation';
+import { supabase } from '../../supabaseClient';
 import * as bcrypt from 'bcryptjs';
 import './Members.css';
 
@@ -429,7 +430,6 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
                                     const newId = crypto.randomUUID();
                                     const shopNameVal = addShopName.trim() || `${addName.trim().toUpperCase()} SARRAFİYE`;
                                     const newMember = { id: newId, name: addName.trim(), username: addUsername.trim(), shopName: shopNameVal, password: hashedPw, role: addRole as UserRole, status: 'Aktif' as const };
-                                    const { supabase } = await import('../../supabaseClient');
                                     const { error: dbError } = await supabase.from('members').insert([{ id: newId, name: addName.trim(), username: addUsername.trim(), shop_name: shopNameVal, password: hashedPw, role: addRole, status: 'Aktif' }]);
                                     if (dbError) { setAddError('Kayıt hatası: ' + dbError.message); setAddSaving(false); return; }
                                     setLocalMembers([...localMembers, newMember]);

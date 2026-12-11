@@ -1,8 +1,5 @@
 @import url('https://fonts.googleapis.com/css2?family=Cinzel+Decorative:wght@700;900&family=JetBrains+Mono:wght@400;500;600;700&family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@700;800;900&display=swap');
 
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
 
 * {
   margin: 0;
@@ -269,4 +266,18 @@ body {
     font-size: 9px !important;
     gap: 3px !important;
   }
+}
+
+/* Android TV & Kiosk D-Pad Uzaktan Kumanda Odak Göstergesi */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex="0"]:focus-visible,
+[data-tv-focusable="true"]:focus-visible {
+  outline: 2px solid #F5D56E !important;
+  outline-offset: 2px !important;
+  box-shadow: 0 0 0 4px rgba(212, 167, 49, 0.35), 0 0 18px rgba(245, 213, 110, 0.5) !important;
+  transition: box-shadow 0.15s ease, outline 0.15s ease;
 }

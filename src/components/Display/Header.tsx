@@ -7,7 +7,7 @@ interface HeaderProps {
 }
 
 const Header: React.FC<HeaderProps> = ({ shopName }) => {
-    const { isOffline, lastUpdated, currentUser } = useExchange();
+    const { isOffline, isStaleOrOffline, lastUpdated, currentUser } = useExchange();
     const navigate = useNavigate();
 
     return (
@@ -19,30 +19,31 @@ const Header: React.FC<HeaderProps> = ({ shopName }) => {
             background: 'linear-gradient(180deg, rgba(30, 35, 55, 0.9), rgba(13, 18, 37, 0.95))',
             borderBottom: '2px solid rgba(212, 167, 49, 0.3)'
         }}>
-            {/* Offline Indicator */}
-            {isOffline && (
+            {/* Piyasa Kapalı / Çevrimdışı Sarı Koruma Rozeti */}
+            {isStaleOrOffline && (
                 <div style={{
                     position: 'absolute',
-                    right: '80px',
+                    right: currentUser ? '165px' : '56px',
                     top: '50%',
                     transform: 'translateY(-50%)',
-                    background: 'rgba(239, 68, 68, 0.2)',
-                    border: '1px solid #ef4444',
-                    color: '#ef4444',
-                    padding: '4px 12px',
-                    borderRadius: '4px',
-                    fontSize: '14px',
-                    fontWeight: 'bold',
+                    background: 'rgba(245, 158, 11, 0.18)',
+                    border: '1px solid #F59E0B',
+                    color: '#FBBF24',
+                    padding: '5px 12px',
+                    borderRadius: '8px',
+                    fontSize: '12px',
+                    fontWeight: 700,
                     display: 'flex',
                     flexDirection: 'column',
                     alignItems: 'center',
                     gap: '2px',
-                    animation: 'pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite',
+                    boxShadow: '0 2px 12px rgba(245, 158, 11, 0.2)',
+                    animation: isOffline ? 'pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite' : 'none',
                     zIndex: 10
                 }}>
-                    <span>ÇEVRİMDIŞI</span>
-                    <span style={{ fontSize: '10px', opacity: 0.8 }}>
-                        Son güncel: {lastUpdated.toLocaleTimeString('tr-TR')}
+                    <span>⚠ Piyasa Kapalı / Çevrimdışı</span>
+                    <span style={{ fontSize: '10px', opacity: 0.9 }}>
+                        Son geçerli kur: {lastUpdated.toLocaleTimeString('tr-TR')}
                     </span>
                 </div>
             )}
@@ -89,7 +90,7 @@ const Header: React.FC<HeaderProps> = ({ shopName }) => {
                     onClick={() => navigate(currentUser.role === 'Admin' || currentUser.role === 'Yönetici' ? '/admin' : '/panel')}
                     style={{
                         position: 'absolute',
-                        right: isOffline ? '180px' : '20px',
+                        right: '20px',
                         top: '50%',
                         transform: 'translateY(-50%)',
                         display: 'flex',

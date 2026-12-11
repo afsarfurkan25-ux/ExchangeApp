@@ -83,9 +83,46 @@ function fmtTime(d: Date | null): string {
     return d.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
-function isOnline(presence: any): boolean {
+interface PresenceRow {
+    member_id: string;
+    member_name?: string;
+    member_role?: string;
+    is_online: boolean;
+    last_seen: string;
+    login_time?: string;
+    device_info?: string;
+}
+
+function isOnline(presence: PresenceRow | undefined): boolean {
     if (!presence || !presence.is_online) return false;
     return (Date.now() - new Date(presence.last_seen).getTime()) / 1000 < OFFLINE_THRESHOLD;
+}
+
+function pgBtnStyle(active: boolean): React.CSSProperties {
+    return {
+        background: active ? '#D4AF37' : 'rgba(255,255,255,0.05)',
+        border: `1px solid ${active ? '#D4AF37' : 'rgba(255,255,255,0.1)'}`,
+        color: active ? '#000' : '#e2e8f0',
+        borderRadius: '7px', padding: '5px 12px',
+        fontSize: '12px', cursor: 'pointer', fontWeight: active ? 700 : 400,
+    };
+}
+
+function Pagination({ total, page, size, setPage }: { total: number; page: number; size: number; setPage: (p: number) => void }) {
+    const pages = Math.ceil(total / size);
+    if (pages <= 1) return null;
+    return (
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '14px 4px', flexWrap: 'wrap', gap: '8px' }}>
+            <span style={{ fontSize: '12px', color: '#475569' }}>{total} kayıt</span>
+            <div style={{ display: 'flex', gap: '6px' }}>
+                <button disabled={page === 0} onClick={() => setPage(page - 1)} style={pgBtnStyle(false)}>← Önceki</button>
+                {Array.from({ length: pages }).map((_, i) => (
+                    <button key={i} onClick={() => setPage(i)} style={pgBtnStyle(i === page)}>{i + 1}</button>
+                ))}
+                <button disabled={page >= pages - 1} onClick={() => setPage(page + 1)} style={pgBtnStyle(false)}>Sonraki →</button>
+            </div>
+        </div>
+    );
 }
 
 // ── Component ─────────────────────────────────────────────────────────────────
@@ -99,35 +136,39 @@ const UserTracking: React.FC = () => {
     const [activeTab, setActiveTab] = useState<TabType>('online');
 
     // Presence
-    const [presenceList, setPresenceList] = useState<any[]>([]);
+    const [presenceList, setPresenceList] = useState<PresenceRow[]>([]);
 
     useEffect(() => {
         supabase.from('user_presence').select('*').then(({ data }) => {
-            if (data) setPresenceList(data);
+            if (data) setPresenceList(data as PresenceRow[]);
         });
         const ch = supabase.channel('ut-presence')
             .on('postgres_changes', { event: '*', schema: 'public', table: 'user_presence' }, (payload) => {
                 if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+                    const row = payload.new as PresenceRow;
                     setPresenceList(prev => {
-                        const exists = prev.find(p => p.member_id === payload.new.member_id);
+                        const exists = prev.find(p => p.member_id === row.member_id);
                         return exists
-                            ? prev.map(p => p.member_id === payload.new.member_id ? payload.new : p)
-                            : [...prev, payload.new];
+                            ? prev.map(p => p.member_id === row.member_id ? row : p)
+                            : [...prev, row];
                     });
                 } else if (payload.eventType === 'DELETE') {
-                    setPresenceList(prev => prev.filter(p => p.member_id !== payload.old.member_id));
+                    const oldRow = payload.old as { member_id?: string };
+                    setPresenceList(prev => prev.filter(p => p.member_id !== oldRow.member_id));
                 }
             })
             .subscribe();
         return () => { supabase.removeChannel(ch); };
     }, []);
 
-    // Heartbeat countdown
+    // Heartbeat countdown & pure timestamp state
     const [hbTimer, setHbTimer] = useState(HB_INTERVAL);
+    const [nowMs, setNowMs] = useState(() => Date.now());
     const hbRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
     useEffect(() => {
         hbRef.current = setInterval(() => {
+            setNowMs(Date.now());
             setHbTimer(prev => {
                 if (prev <= 1) return HB_INTERVAL;
                 return prev - 1;
@@ -193,7 +234,7 @@ const UserTracking: React.FC = () => {
             if (s.members?.role === 'Admin') rolLabel = 'admin';
             if (s.members?.role === 'Yönetici') rolLabel = 'yonetici';
 
-            const aktif = s.is_active && (Date.now() - loginDate.getTime()) / 3600000 < 8;
+            const aktif = s.is_active && (nowMs - loginDate.getTime()) / 3600000 < 8;
             const sure = aktif
                 ? 'Devam ediyor'
                 : logoutDate
@@ -212,7 +253,7 @@ const UserTracking: React.FC = () => {
                 aktif,
             };
         });
-    }, [sessions]);
+    }, [sessions, nowMs]);
 
     const todaySessions = useMemo(
         () => mappedSessions.filter(s => s.loginTime.toDateString() === new Date().toDateString()),
@@ -246,33 +287,6 @@ const UserTracking: React.FC = () => {
     }), [mappedSessions, otSearch, otKul]);
 
     const uniqueUsers = useMemo(() => Array.from(new Set(mappedUsers.map(u => u.ad))), [mappedUsers]);
-
-    function Pagination({ total, page, size, setPage }: { total: number; page: number; size: number; setPage: (p: number) => void }) {
-        const pages = Math.ceil(total / size);
-        if (pages <= 1) return null;
-        return (
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '14px 4px', flexWrap: 'wrap', gap: '8px' }}>
-                <span style={{ fontSize: '12px', color: '#475569' }}>{total} kayıt</span>
-                <div style={{ display: 'flex', gap: '6px' }}>
-                    <button disabled={page === 0} onClick={() => setPage(page - 1)} style={pgBtnStyle(false)}>← Önceki</button>
-                    {Array.from({ length: pages }).map((_, i) => (
-                        <button key={i} onClick={() => setPage(i)} style={pgBtnStyle(i === page)}>{i + 1}</button>
-                    ))}
-                    <button disabled={page >= pages - 1} onClick={() => setPage(page + 1)} style={pgBtnStyle(false)}>Sonraki →</button>
-                </div>
-            </div>
-        );
-    }
-
-    function pgBtnStyle(active: boolean): React.CSSProperties {
-        return {
-            background: active ? '#D4AF37' : 'rgba(255,255,255,0.05)',
-            border: `1px solid ${active ? '#D4AF37' : 'rgba(255,255,255,0.1)'}`,
-            color: active ? '#000' : '#e2e8f0',
-            borderRadius: '7px', padding: '5px 12px',
-            fontSize: '12px', cursor: 'pointer', fontWeight: active ? 700 : 400,
-        };
-    }
 
     // ── Render ──────────────────────────────────────────────────────────────
     return (

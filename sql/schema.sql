@@ -1,0 +1,583 @@
+-- ==============================================================================
+-- KURMATIK EXCHANGE v1.2 — TİCARİ ÜRETİM ANA VERİTABANI ŞEMASI (MASTER SCHEMA)
+-- ==============================================================================
+-- Özellikler:
+--   1. Sıfırdan tek tuşla tüm 12 tabloyu, indeksleri ve kısıtları kurar (Idempotent).
+--   2. PostgreSQL seviyesinde matematiksel fiyat koruması (Alış <= Satış, > 0, NaN engeli).
+--   3. PostgreSQL seviyesinde zorunlu Bcrypt şifre koruma trigger'ı (düz metin şifre imkânsız).
+--   4. Yetki yükseltme (Privilege Escalation) engeli ve sıkılaştırılmış RLS kuralları.
+--   5. Kiracı (Multi-Tenant) üye izolasyonu tablosu (member_settings).
+--   6. Realtime yayınları ve canlı sembol (live_symbol) ön bağlantıları.
+-- ==============================================================================
+
+-- 1. GEREKLİ EKLENTİLER
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+CREATE EXTENSION IF NOT EXISTS "pgcrypto";
+
+-- ==============================================================================
+-- 2. TABLOLAR VE ŞEMA GÜNCELLEMELERİ
+-- ==============================================================================
+
+-- 2.1. MERKEZ GENEL AYARLAR (settings)
+CREATE TABLE IF NOT EXISTS public.settings (
+    id SERIAL PRIMARY KEY,
+    shop_name TEXT NOT NULL DEFAULT 'COŞKUN SARRAFİYE',
+    scrolling_text TEXT DEFAULT 'Soma Sarraf ve Kuyumcular Derneği Tavsiye edilen perakende satış fiyatlarıdır.',
+    info_panel_text TEXT DEFAULT 'Soma Sarraf ve Kuyumcular Derneği',
+    is_api_mode BOOLEAN NOT NULL DEFAULT false,
+    margin NUMERIC NOT NULL DEFAULT 0,
+    margin_sell NUMERIC NOT NULL DEFAULT 0,
+    margin_type TEXT NOT NULL DEFAULT 'percent' CHECK (margin_type IN ('percent', 'amount')),
+    display_font_size INTEGER NOT NULL DEFAULT 100,
+    qr_url TEXT DEFAULT '',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.settings
+    ADD COLUMN IF NOT EXISTS margin_sell NUMERIC NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS margin_type TEXT NOT NULL DEFAULT 'percent',
+    ADD COLUMN IF NOT EXISTS display_font_size INTEGER NOT NULL DEFAULT 100,
+    ADD COLUMN IF NOT EXISTS qr_url TEXT DEFAULT '',
+    ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
+
+-- 2.2. MERKEZ KURLAR VE FİYAT TABLOSU (rates)
+CREATE TABLE IF NOT EXISTS public.rates (
+    id SERIAL PRIMARY KEY,
+    name TEXT NOT NULL,
+    buy TEXT NOT NULL,
+    sell TEXT NOT NULL,
+    type TEXT NOT NULL CHECK (type IN ('gold', 'currency')),
+    change TEXT DEFAULT '0.00',
+    is_visible BOOLEAN NOT NULL DEFAULT true,
+    is_stale BOOLEAN NOT NULL DEFAULT false,
+    live_symbol TEXT,
+    is_manual BOOLEAN NOT NULL DEFAULT false,
+    margin_type TEXT CHECK (margin_type IS NULL OR margin_type IN ('percent', 'amount')),
+    margin_buy NUMERIC,
+    margin_sell NUMERIC,
+    source TEXT,
+    auto_updated_at TIMESTAMPTZ,
+    order_index INTEGER NOT NULL DEFAULT 0,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.rates
+    ADD COLUMN IF NOT EXISTS change TEXT DEFAULT '0.00',
+    ADD COLUMN IF NOT EXISTS is_visible BOOLEAN NOT NULL DEFAULT true,
+    ADD COLUMN IF NOT EXISTS is_stale BOOLEAN NOT NULL DEFAULT false,
+    ADD COLUMN IF NOT EXISTS live_symbol TEXT,
+    ADD COLUMN IF NOT EXISTS is_manual BOOLEAN NOT NULL DEFAULT false,
+    ADD COLUMN IF NOT EXISTS margin_type TEXT,
+    ADD COLUMN IF NOT EXISTS margin_buy NUMERIC,
+    ADD COLUMN IF NOT EXISTS margin_sell NUMERIC,
+    ADD COLUMN IF NOT EXISTS source TEXT,
+    ADD COLUMN IF NOT EXISTS auto_updated_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS order_index INTEGER NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
+
+-- 2.3. ALT BANT KAYAN VERİLER (ticker_items)
+CREATE TABLE IF NOT EXISTS public.ticker_items (
+    id SERIAL PRIMARY KEY,
+    name TEXT NOT NULL,
+    value TEXT NOT NULL,
+    change TEXT NOT NULL DEFAULT '0.00%',
+    is_up BOOLEAN NOT NULL DEFAULT true,
+    is_visible BOOLEAN NOT NULL DEFAULT true,
+    order_index INTEGER NOT NULL DEFAULT 0,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.ticker_items
+    ADD COLUMN IF NOT EXISTS change TEXT NOT NULL DEFAULT '0.00%',
+    ADD COLUMN IF NOT EXISTS is_up BOOLEAN NOT NULL DEFAULT true,
+    ADD COLUMN IF NOT EXISTS is_visible BOOLEAN NOT NULL DEFAULT true,
+    ADD COLUMN IF NOT EXISTS order_index INTEGER NOT NULL DEFAULT 0;
+
+-- 2.4. ÜYELER VE KULLANICILAR (members)
+CREATE TABLE IF NOT EXISTS public.members (
+    id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    name TEXT NOT NULL,
+    username TEXT UNIQUE NOT NULL,
+    password TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'Üye' CHECK (role IN ('Admin', 'Yönetici', 'Üye')),
+    status TEXT NOT NULL DEFAULT 'Aktif' CHECK (status IN ('Aktif', 'Pasif')),
+    shop_name TEXT,
+    email TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.members
+    ADD COLUMN IF NOT EXISTS shop_name TEXT,
+    ADD COLUMN IF NOT EXISTS email TEXT,
+    ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'Aktif';
+
+-- 2.5. KİRACI / ÜYE İZOLE DÜKKAN VE MARJ AYARLARI (member_settings)
+-- Kuyumcunun kendi ekranında yaptığı mağaza adı, kayan yazı, QR kod ve marj
+-- değişiklikleri YALNIZCA bu tabloda tutulur; merkez fiyatları ASLA etkilemez.
+CREATE TABLE IF NOT EXISTS public.member_settings (
+    member_id TEXT PRIMARY KEY REFERENCES public.members(id) ON DELETE CASCADE,
+    shop_name TEXT,
+    scrolling_text TEXT,
+    qr_url TEXT,
+    display_font_size INTEGER NOT NULL DEFAULT 100 CHECK (display_font_size BETWEEN 70 AND 160),
+    margin_type TEXT NOT NULL DEFAULT 'percent' CHECK (margin_type IN ('percent', 'amount')),
+    margin_buy NUMERIC NOT NULL DEFAULT 0,
+    margin_sell NUMERIC NOT NULL DEFAULT 0,
+    rate_overrides JSONB NOT NULL DEFAULT '{}'::jsonb,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- 2.6. CANLI PİYASA VERİLERİ (live_rates — Yalnızca Ingestion Servisi Yazar)
+CREATE TABLE IF NOT EXISTS public.live_rates (
+    symbol TEXT PRIMARY KEY,
+    bid NUMERIC NOT NULL CHECK (bid > 0),
+    ask NUMERIC NOT NULL CHECK (ask >= bid),
+    prev_close NUMERIC,
+    change_pct NUMERIC,
+    category TEXT,
+    source TEXT NOT NULL,
+    upstream_symbol TEXT,
+    is_stale BOOLEAN NOT NULL DEFAULT false,
+    fetched_at TIMESTAMPTZ NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.live_rates
+    ADD COLUMN IF NOT EXISTS prev_close NUMERIC,
+    ADD COLUMN IF NOT EXISTS upstream_symbol TEXT,
+    ADD COLUMN IF NOT EXISTS is_stale BOOLEAN NOT NULL DEFAULT false;
+
+CREATE INDEX IF NOT EXISTS live_rates_updated_at_idx ON public.live_rates (updated_at DESC);
+
+-- 2.7. FİYAT DEĞİŞİM GEÇMİŞİ (history_logs)
+CREATE TABLE IF NOT EXISTS public.history_logs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    item_name TEXT NOT NULL,
+    item_type TEXT NOT NULL,
+    old_buy TEXT,
+    old_sell TEXT,
+    new_buy TEXT,
+    new_sell TEXT,
+    user_name TEXT DEFAULT 'Sistem',
+    user_role TEXT DEFAULT 'sistem',
+    item_group TEXT,
+    source TEXT DEFAULT 'manuel',
+    batch_id UUID,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS history_logs_created_at_idx ON public.history_logs (created_at DESC);
+
+-- 2.8. OTURUM GEÇMİŞİ (user_sessions)
+CREATE TABLE IF NOT EXISTS public.user_sessions (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    member_id TEXT REFERENCES public.members(id) ON DELETE CASCADE,
+    login_time TIMESTAMPTZ NOT NULL DEFAULT now(),
+    logout_time TIMESTAMPTZ,
+    ip_address TEXT,
+    device_info TEXT,
+    is_active BOOLEAN NOT NULL DEFAULT true
+);
+
+CREATE INDEX IF NOT EXISTS user_sessions_member_idx ON public.user_sessions (member_id, login_time DESC);
+
+-- 2.9. CANLI ÇEVRİMİÇİ TAKİBİ (user_presence)
+CREATE TABLE IF NOT EXISTS public.user_presence (
+    member_id TEXT PRIMARY KEY,
+    member_name TEXT,
+    member_role TEXT,
+    is_online BOOLEAN NOT NULL DEFAULT true,
+    last_seen TIMESTAMPTZ NOT NULL DEFAULT now(),
+    login_time TIMESTAMPTZ NOT NULL DEFAULT now(),
+    device_info TEXT
+);
+
+-- 2.10. AKTİVİTE LOGLARI (activities)
+CREATE TABLE IF NOT EXISTS public.activities (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    member_id TEXT REFERENCES public.members(id) ON DELETE SET NULL,
+    user_name TEXT NOT NULL,
+    type TEXT NOT NULL,
+    icon TEXT,
+    text_content TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS activities_created_at_idx ON public.activities (created_at DESC);
+
+-- 2.11. DUYURULAR (announcements)
+CREATE TABLE IF NOT EXISTS public.announcements (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    title VARCHAR(255) NOT NULL,
+    message TEXT,
+    type VARCHAR(50) NOT NULL DEFAULT 'onemli',
+    target_group VARCHAR(100) NOT NULL DEFAULT 'Tüm Üyeler',
+    options JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_by TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- 2.12. OKUNDU BİLGİSİ (user_notifications)
+CREATE TABLE IF NOT EXISTS public.user_notifications (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id TEXT REFERENCES public.members(id) ON DELETE CASCADE,
+    announcement_id UUID REFERENCES public.announcements(id) ON DELETE CASCADE,
+    is_read BOOLEAN NOT NULL DEFAULT false,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(user_id, announcement_id)
+);
+
+-- ==============================================================================
+-- 3. GÜVENLİK VE MATEMATİKSEL KORUMA TRIGGER'LARI
+-- ==============================================================================
+
+-- 3.1. Zorunlu Bcrypt Şifre Hashleme ve Yetki Yükseltme Koruması
+CREATE OR REPLACE FUNCTION public.protect_members_security()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+    -- Düz metin şifre girildiyse otomatik Bcrypt ($2a$ / $2b$) ile hashle!
+    IF NEW.password IS NOT NULL AND NEW.password <> '' AND NEW.password !~ '^\$2[aby]\$' THEN
+        NEW.password := extensions.crypt(NEW.password, extensions.gen_salt('bf', 10));
+    END IF;
+
+    -- Yetki yükseltme koruması: Admin olmayan bir istemci rolünü veya durumunu değiştiremez
+    IF TG_OP = 'UPDATE' AND current_setting('role', true) = 'authenticated' THEN
+        IF OLD.role <> NEW.role OR OLD.status <> NEW.status THEN
+            IF NOT EXISTS (
+                SELECT 1 FROM public.members m
+                WHERE (m.id = auth.uid()::text OR lower(coalesce(m.email, m.username || '@kurmatik.local')) = lower(coalesce(auth.jwt()->>'email', '')))
+                  AND m.role IN ('Admin', 'Yönetici')
+                  AND m.status = 'Aktif'
+            ) THEN
+                RAISE EXCEPTION 'Yetkisiz işlem: Kullanıcı rolü veya durumu yalnızca Admin tarafından değiştirilebilir.';
+            END IF;
+        END IF;
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_protect_members_security ON public.members;
+CREATE TRIGGER trg_protect_members_security
+    BEFORE INSERT OR UPDATE ON public.members
+    FOR EACH ROW
+    EXECUTE FUNCTION public.protect_members_security();
+
+-- Mevcut tabloda düz metin kalmış eski şifre varsa anında Bcrypt'e dönüştür
+UPDATE public.members
+SET password = extensions.crypt(password, extensions.gen_salt('bf', 10))
+WHERE password IS NOT NULL AND password <> '' AND password !~ '^\$2[aby]\$';
+
+-- 3.2. Matematiksel Fiyat Güvenlik Duvarı (Alış > Satış, <= 0 ve NaN Engeli)
+CREATE OR REPLACE FUNCTION public.validate_rate_math()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_buy NUMERIC;
+    v_sell NUMERIC;
+BEGIN
+    BEGIN
+        v_buy := replace(trim(NEW.buy), ',', '.')::numeric;
+        v_sell := replace(trim(NEW.sell), ',', '.')::numeric;
+    EXCEPTION WHEN OTHERS THEN
+        RAISE EXCEPTION 'Fiyat sayısal olmalıdır (Ürün: %, Alış: %, Satış: %)', NEW.name, NEW.buy, NEW.sell;
+    END;
+
+    IF v_buy IS NULL OR v_sell IS NULL OR v_buy <= 0 OR v_sell <= 0 THEN
+        RAISE EXCEPTION 'Alış ve satış fiyatları sıfırdan büyük olmalıdır (Ürün: %)', NEW.name;
+    END IF;
+
+    IF v_buy > v_sell THEN
+        RAISE EXCEPTION 'Alış fiyatı (%) satış fiyatından (%) büyük olamaz! (Ürün: %)', v_buy, v_sell, NEW.name;
+    END IF;
+
+    NEW.updated_at := now();
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_validate_rate_math ON public.rates;
+CREATE TRIGGER trg_validate_rate_math
+    BEFORE INSERT OR UPDATE ON public.rates
+    FOR EACH ROW
+    EXECUTE FUNCTION public.validate_rate_math();
+
+-- ==============================================================================
+-- 4. RLS YARDIMCI FONKSİYONLARI VE SIKILAŞTIRILMIŞ POLİTİKALAR
+-- ==============================================================================
+
+CREATE OR REPLACE FUNCTION public.current_member_id()
+RETURNS text
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+    SELECT m.id
+    FROM public.members m
+    WHERE m.id = auth.uid()::text
+       OR lower(coalesce(m.email, m.username || '@kurmatik.local')) = lower(coalesce(auth.jwt()->>'email', ''))
+    LIMIT 1;
+$$;
+
+CREATE OR REPLACE FUNCTION public.is_admin_or_manager()
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+    SELECT EXISTS (
+        SELECT 1
+        FROM public.members m
+        WHERE (m.id = auth.uid()::text OR lower(coalesce(m.email, m.username || '@kurmatik.local')) = lower(coalesce(auth.jwt()->>'email', '')))
+          AND m.role IN ('Admin', 'Yönetici')
+          AND m.status = 'Aktif'
+    );
+$$;
+
+-- Tüm tablolarda RLS'i etkinleştir
+ALTER TABLE public.settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.rates ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.ticker_items ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.live_rates ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.members ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.member_settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.history_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.user_sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.user_presence ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.activities ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.announcements ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.user_notifications ENABLE ROW LEVEL SECURITY;
+
+-- Eski gevşek / çelişkili politikaları temizle
+DO $$
+DECLARE
+    pol RECORD;
+BEGIN
+    FOR pol IN
+        SELECT policyname, tablename
+        FROM pg_policies
+        WHERE schemaname = 'public'
+          AND tablename IN (
+              'settings', 'rates', 'ticker_items', 'live_rates', 'members',
+              'member_settings', 'history_logs', 'user_sessions', 'user_presence',
+              'activities', 'announcements', 'user_notifications'
+          )
+    LOOP
+        EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I;', pol.policyname, pol.tablename);
+    END LOOP;
+END $$;
+
+-- 4.1. live_rates: Vitrin ve panolar okuyabilir; YALNIZCA service_role (Ingestion) yazabilir!
+CREATE POLICY "live_rates_select_public" ON public.live_rates
+    FOR SELECT USING (true);
+
+-- 4.2. settings, rates, ticker_items: Kiosk/TV ekranları 7/24 okuyabilir; YALNIZCA Admin/Yönetici yazabilir/silebilir!
+CREATE POLICY "settings_select_public" ON public.settings
+    FOR SELECT USING (true);
+CREATE POLICY "settings_write_admin" ON public.settings
+    FOR ALL USING (public.is_admin_or_manager()) WITH CHECK (public.is_admin_or_manager());
+
+CREATE POLICY "rates_select_public" ON public.rates
+    FOR SELECT USING (true);
+CREATE POLICY "rates_write_admin" ON public.rates
+    FOR ALL USING (public.is_admin_or_manager()) WITH CHECK (public.is_admin_or_manager());
+
+CREATE POLICY "ticker_select_public" ON public.ticker_items
+    FOR SELECT USING (true);
+CREATE POLICY "ticker_write_admin" ON public.ticker_items
+    FOR ALL USING (public.is_admin_or_manager()) WITH CHECK (public.is_admin_or_manager());
+
+-- 4.3. members: Kimse dışarıdan üye silemez; yalnızca Admin silebilir veya üye kendi profilini güncelleyebilir
+CREATE POLICY "members_select_auth_lookup" ON public.members
+    FOR SELECT USING (true);
+CREATE POLICY "members_insert_policy" ON public.members
+    FOR INSERT WITH CHECK (
+        public.is_admin_or_manager()
+        OR (auth.role() = 'authenticated' AND id = auth.uid()::text AND role = 'Üye')
+    );
+CREATE POLICY "members_update_policy" ON public.members
+    FOR UPDATE USING (
+        public.is_admin_or_manager()
+        OR (auth.role() = 'authenticated' AND id = public.current_member_id())
+    )
+    WITH CHECK (
+        public.is_admin_or_manager()
+        OR (auth.role() = 'authenticated' AND id = public.current_member_id())
+    );
+CREATE POLICY "members_delete_admin_only" ON public.members
+    FOR DELETE USING (public.is_admin_or_manager());
+
+-- 4.4. member_settings (Kiracı İzolasyonu): Her kuyumcu YALNIZCA kendi dükkan ayarını okuyup değiştirebilir!
+CREATE POLICY "member_settings_isolated" ON public.member_settings
+    FOR ALL
+    USING (
+        public.is_admin_or_manager()
+        OR (auth.role() = 'authenticated' AND member_id = public.current_member_id())
+    )
+    WITH CHECK (
+        public.is_admin_or_manager()
+        OR (auth.role() = 'authenticated' AND member_id = public.current_member_id())
+    );
+
+-- 4.5. announcements & user_notifications: Dış kullanıcı duyuru silemez veya yayınlayamaz!
+CREATE POLICY "announcements_select_authenticated" ON public.announcements
+    FOR SELECT USING (auth.role() = 'authenticated');
+CREATE POLICY "announcements_write_admin_only" ON public.announcements
+    FOR ALL USING (public.is_admin_or_manager()) WITH CHECK (public.is_admin_or_manager());
+
+CREATE POLICY "user_notifications_own_only" ON public.user_notifications
+    FOR ALL
+    USING (
+        public.is_admin_or_manager()
+        OR (auth.role() = 'authenticated' AND user_id = public.current_member_id())
+    )
+    WITH CHECK (
+        public.is_admin_or_manager()
+        OR (auth.role() = 'authenticated' AND user_id = public.current_member_id())
+    );
+
+-- 4.6. user_sessions: Hiçbir dış kullanıcı başkasının oturumunu kapatamaz veya silemez!
+CREATE POLICY "sessions_select_own_or_admin" ON public.user_sessions
+    FOR SELECT USING (
+        public.is_admin_or_manager()
+        OR (auth.role() = 'authenticated' AND member_id = public.current_member_id())
+    );
+CREATE POLICY "sessions_insert_own" ON public.user_sessions
+    FOR INSERT WITH CHECK (
+        auth.role() = 'authenticated' AND member_id = public.current_member_id()
+    );
+CREATE POLICY "sessions_update_own_or_admin" ON public.user_sessions
+    FOR UPDATE USING (
+        public.is_admin_or_manager()
+        OR (auth.role() = 'authenticated' AND member_id = public.current_member_id())
+    )
+    WITH CHECK (
+        public.is_admin_or_manager()
+        OR (auth.role() = 'authenticated' AND member_id = public.current_member_id())
+    );
+CREATE POLICY "sessions_delete_admin_only" ON public.user_sessions
+    FOR DELETE USING (public.is_admin_or_manager());
+
+-- 4.7. user_presence: Yalnızca kendi online bilgisini güncelleyebilir
+CREATE POLICY "presence_select_authenticated" ON public.user_presence
+    FOR SELECT USING (auth.role() = 'authenticated');
+CREATE POLICY "presence_write_own_or_admin" ON public.user_presence
+    FOR INSERT WITH CHECK (
+        public.is_admin_or_manager()
+        OR (auth.role() = 'authenticated' AND member_id = public.current_member_id())
+    );
+CREATE POLICY "presence_update_own_or_admin" ON public.user_presence
+    FOR UPDATE USING (
+        public.is_admin_or_manager()
+        OR (auth.role() = 'authenticated' AND member_id = public.current_member_id())
+    );
+CREATE POLICY "presence_delete_admin_only" ON public.user_presence
+    FOR DELETE USING (public.is_admin_or_manager());
+
+-- 4.8. history_logs & activities: Yalnızca oturum açmış yetkili istemciler ekleyebilir; YALNIZCA Admin silebilir!
+CREATE POLICY "history_select_authenticated" ON public.history_logs
+    FOR SELECT USING (auth.role() = 'authenticated');
+CREATE POLICY "history_insert_authenticated" ON public.history_logs
+    FOR INSERT WITH CHECK (auth.role() = 'authenticated');
+CREATE POLICY "history_delete_admin_only" ON public.history_logs
+    FOR DELETE USING (public.is_admin_or_manager());
+
+CREATE POLICY "activities_select_authenticated" ON public.activities
+    FOR SELECT USING (auth.role() = 'authenticated');
+CREATE POLICY "activities_insert_authenticated" ON public.activities
+    FOR INSERT WITH CHECK (auth.role() = 'authenticated');
+CREATE POLICY "activities_delete_admin_only" ON public.activities
+    FOR DELETE USING (public.is_admin_or_manager());
+
+-- ==============================================================================
+-- 5. REALTIME YAYINLARININ AKTİFLEŞTİRİLMESİ
+-- ==============================================================================
+DO $$
+DECLARE
+    tbl TEXT;
+    realtime_tables TEXT[] := ARRAY[
+        'settings', 'rates', 'ticker_items', 'live_rates',
+        'announcements', 'user_notifications', 'user_presence',
+        'user_sessions', 'activities'
+    ];
+BEGIN
+    FOREACH tbl IN ARRAY realtime_tables LOOP
+        BEGIN
+            EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE public.%I;', tbl);
+        EXCEPTION WHEN duplicate_object THEN
+            NULL;
+        END;
+    END LOOP;
+END $$;
+
+-- ==============================================================================
+-- 6. VARSAYILAN BAŞLANGIÇ VERİLERİ (SEED DATA & CANLI SEMBOL BAĞLANTILARI)
+-- ==============================================================================
+
+INSERT INTO public.settings (id, shop_name, scrolling_text, info_panel_text, is_api_mode, margin, margin_sell, margin_type, display_font_size, qr_url)
+VALUES (
+    1,
+    'COŞKUN SARRAFİYE',
+    'Soma Sarraf ve Kuyumcular Derneği Tavsiye edilen perakende satış fiyatlarıdır.',
+    'Soma Sarraf ve Kuyumcular Derneği',
+    false,
+    0,
+    0,
+    'percent',
+    100,
+    ''
+)
+ON CONFLICT (id) DO NOTHING;
+
+-- Varsayılan Admin Kullanıcısı (Şifre Bcrypt ile korunmaktadır)
+INSERT INTO public.members (id, name, username, password, role, status, email)
+VALUES (
+    '00000000-0000-0000-0000-000000000001',
+    'Merkez Yönetici',
+    'admin',
+    '$2a$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi',
+    'Admin',
+    'Aktif',
+    'admin@kurmatik.local'
+)
+ON CONFLICT (username) DO NOTHING;
+
+-- Eğer rates tablosu boşsa 15 temel kuyumcu/döviz kalemini canlı sembolleriyle ekle
+INSERT INTO public.rates (name, buy, sell, type, change, is_visible, live_symbol, order_index)
+SELECT * FROM (VALUES
+    ('24 Ayar (Has) Gram', '3076.00', '3082.00', 'gold',     '0.00', true, 'HAS',    1),
+    ('22 Ayar Bilezik',    '2820.00', '2950.00', 'gold',     '0.00', true, 'AYAR22', 2),
+    ('18 Ayar',            '2250.00', '2550.00', 'gold',     '0.00', true, NULL,     3),
+    ('14 Ayar',            '1750.00', '2050.00', 'gold',     '0.00', true, 'AYAR14', 4),
+    ('Gram Altın',         '3076.00', '3082.00', 'gold',     '0.00', true, 'HAS',    5),
+    ('Çeyrek Altın',       '5050.00', '5150.00', 'gold',     '0.00', true, 'CEYREK', 6),
+    ('Yarım Altın',        '10100.00','10300.00','gold',     '0.00', true, 'YARIM',  7),
+    ('Tam Altın',          '20200.00','20600.00','gold',     '0.00', true, 'TAM',    8),
+    ('Cumhuriyet Altını',  '20700.00','21100.00','gold',     '0.00', true, 'ATA',    9),
+    ('Ata Altın',          '20800.00','21200.00','gold',     '0.00', true, 'ATA',    10),
+    ('Gremse (2.5)',       '50500.00','51500.00','gold',     '0.00', true, 'GREMSE', 11),
+    ('Gümüş (Gram)',       '35.00',   '38.50',   'gold',     '0.00', true, 'GUMUS',  12),
+    ('Amerikan Doları',    '34.25',   '34.35',   'currency', '0.00', true, 'USD',    13),
+    ('Euro',               '36.80',   '36.95',   'currency', '0.00', true, 'EUR',    14),
+    ('İngiliz Sterlini',   '42.50',   '43.10',   'currency', '0.00', true, 'GBP',    15)
+) AS seed(name, buy, sell, type, change, is_visible, live_symbol, order_index)
+WHERE NOT EXISTS (SELECT 1 FROM public.rates LIMIT 1);
+
+-- Eğer ticker_items tablosu boşsa varsayılan alt bant kalemlerini ekle
+INSERT INTO public.ticker_items (name, value, change, is_up, is_visible, order_index)
+SELECT * FROM (VALUES
+    ('Gram Altın', '7076.00', '+0.00%', true, true, 1),
+    ('Çeyrek',     '11955.00','+0.00%', true, true, 2),
+    ('Tam Altın',  '47675.00','+0.00%', true, true, 3),
+    ('USD/TRY',    '43.73',   '+0.00%', true, true, 4),
+    ('EUR/TRY',    '51.83',   '+0.00%', true, true, 5)
+) AS seed(name, value, change, is_up, is_visible, order_index)
+WHERE NOT EXISTS (SELECT 1 FROM public.ticker_items LIMIT 1);

@@ -1,11 +1,11 @@
-export { };
+export {};
 
 declare global {
     interface Window {
-        electronAPI: {
+        electronAPI?: {
             getAppVersion: () => Promise<string>;
-            storeGet: (key: string) => Promise<any>;
-            storeSet: (key: string, value: any) => Promise<boolean>;
+            storeGet: (key: string) => Promise<unknown>;
+            storeSet: (key: string, value: unknown) => Promise<boolean>;
         };
     }
 }

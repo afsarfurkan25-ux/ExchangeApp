@@ -38,16 +38,53 @@ interface ProductInfo {
     change: number;
 }
 
+interface PopupAlarmItem {
+    name: string;
+    icon: string;
+    direction: 'up' | 'down';
+    prev: number;
+    current: number;
+    thresh: number;
+}
+
+interface StoredAlarmRaw {
+    id: number;
+    key: string;
+    threshUp: number | null;
+    threshDown: number | null;
+    notifs: string[];
+    active: boolean;
+    createdAt: string;
+    lastTriggered: string | null;
+}
+
 const PriceAlerts: React.FC<PriceAlertsProps> = ({ liveRates, lastUpdate, error }) => {
     // State
     const [prices, setPrices] = useState<{ [key: string]: ProductInfo }>({});
-    const [alarms, setAlarms] = useState<Alarm[]>([]);
+    const [alarms, setAlarms] = useState<Alarm[]>(() => {
+        try {
+            const savedAlarms = localStorage.getItem('price_alarms');
+            if (savedAlarms) {
+                const parsed = JSON.parse(savedAlarms) as StoredAlarmRaw[];
+                if (Array.isArray(parsed)) {
+                    return parsed.map((a) => ({
+                        ...a,
+                        createdAt: new Date(a.createdAt),
+                        lastTriggered: a.lastTriggered ? new Date(a.lastTriggered) : null,
+                    }));
+                }
+            }
+        } catch (e) {
+            console.error('Error loading alarms:', e);
+        }
+        return [];
+    });
     const [alarmLog, setAlarmLog] = useState<AlarmLogItem[]>([]);
     const [totalTriggered, setTotalTriggered] = useState(0);
     const [countdownVal, setCountdownVal] = useState(30);
-    const [popupQueue, setPopupQueue] = useState<any[]>([]);
-    const [isPopupShowing, setIsPopupShowing] = useState(false);
-    const [currentPopup, setCurrentPopup] = useState<any>(null);
+    const [popupQueue, setPopupQueue] = useState<PopupAlarmItem[]>([]);
+    const currentPopup = popupQueue[0] ?? null;
+    const isPopupShowing = Boolean(currentPopup);
     const isNotificationSupported = typeof window !== 'undefined' && 'Notification' in window;
     const [permBannerVisible, setPermBannerVisible] = useState(isNotificationSupported && Notification.permission !== 'granted');
     const [notifPermission, setNotifPermission] = useState(isNotificationSupported ? Notification.permission : 'denied');
@@ -61,38 +98,133 @@ const PriceAlerts: React.FC<PriceAlertsProps> = ({ liveRates, lastUpdate, error 
     const [isShaking, setIsShaking] = useState<string | null>(null);
 
     // Refs
-    const countdownTimer = useRef<any>(null);
+    const countdownTimer = useRef<ReturnType<typeof setInterval> | null>(null);
     const prevPricesRef = useRef<{ [key: string]: number }>({});
     const initialLoadDone = useRef(false);
-
-    // Load alarms from localStorage
-    useEffect(() => {
-        const savedAlarms = localStorage.getItem('price_alarms');
-        if (savedAlarms) {
-            try {
-                const parsed = JSON.parse(savedAlarms);
-                setAlarms(parsed.map((a: any) => ({
-                    ...a,
-                    createdAt: new Date(a.createdAt),
-                    lastTriggered: a.lastTriggered ? new Date(a.lastTriggered) : null
-                })));
-            } catch (e) {
-                console.error('Error loading alarms:', e);
-            }
-        }
-    }, []);
 
     // Save alarms to localStorage
     useEffect(() => {
         localStorage.setItem('price_alarms', JSON.stringify(alarms));
     }, [alarms]);
 
+    const sendPushNotification = useCallback((title: string, body: string) => {
+        if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+        try {
+            new Notification(title, {
+                body: body,
+                icon: 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><text y="18" font-size="18">🔔</text></svg>',
+                tag: 'fiyat-alarm',
+            });
+        } catch (e) { console.warn('[FiyatAlarm] Push bildirimi gönderilemedi:', e); }
+    }, []);
+
+    const playAlarmSound = useCallback((direction: 'up' | 'down') => {
+        try {
+            const win = window as unknown as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext };
+            const AudioContextClass = win.AudioContext || win.webkitAudioContext;
+            if (!AudioContextClass) return;
+            const ctx = new AudioContextClass();
+            const notes = direction === 'up'
+                ? [{ f: 523, d: 0.1 }, { f: 659, d: 0.15 }, { f: 784, d: 0.25 }]
+                : [{ f: 784, d: 0.1 }, { f: 659, d: 0.15 }, { f: 523, d: 0.25 }];
+
+            let time = ctx.currentTime;
+            notes.forEach(n => {
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+                osc.type = 'sine';
+                osc.frequency.value = n.f;
+                gain.gain.setValueAtTime(0.3, time);
+                gain.gain.exponentialRampToValueAtTime(0.001, time + n.d);
+                osc.start(time);
+                osc.stop(time + n.d);
+                time += n.d;
+            });
+        } catch (e) { console.warn('[FiyatAlarm] Ses çalınamadı:', e); }
+    }, []);
+
+    const fireAlarm = useCallback((alarm: Alarm, pr: ProductInfo, direction: 'up' | 'down') => {
+        setTotalTriggered(prev => prev + 1);
+
+        const thresh = (direction === 'up' ? alarm.threshUp : alarm.threshDown) || 0;
+        const icon = direction === 'up' ? '📈' : '📉';
+        const msg = `${pr.name} ${direction === 'up' ? '▲ üst eşiği' : '▼ alt eşiği'} geçti: ₺${thresh.toLocaleString('tr-TR')}`;
+
+        setAlarmLog(prev => [{
+            name: pr.name,
+            direction,
+            prev: pr.prev!,
+            current: pr.current,
+            thresh,
+            time: new Date()
+        }, ...prev].slice(0, 30));
+
+        if (alarm.notifs.includes('flash')) {
+            setFlashRowKey({ key: alarm.key, direction });
+            setTimeout(() => setFlashRowKey(null), 1200);
+        }
+
+        if (alarm.notifs.includes('sound')) {
+            playAlarmSound(direction);
+        }
+
+        if (alarm.notifs.includes('popup')) {
+            setPopupQueue(prev => [...prev, {
+                name: pr.name,
+                icon: direction === 'up' ? '📈' : '📉',
+                direction,
+                prev: pr.prev!,
+                current: pr.current,
+                thresh
+            }]);
+        }
+
+        if (alarm.notifs.includes('push')) {
+            sendPushNotification(icon + ' ' + msg, pr.name + ' fiyat alarmı');
+        }
+    }, [playAlarmSound, sendPushNotification]);
+
+    const checkAlarms = useCallback((currentPrices: { [key: string]: ProductInfo }) => {
+        setAlarms(prevAlarms => {
+            let updatedAlarms = [...prevAlarms];
+
+            updatedAlarms = updatedAlarms.map(alarm => {
+                if (!alarm.active) return alarm;
+                const pr = currentPrices[alarm.key];
+                if (!pr || pr.prev === null) return alarm;
+
+                const cur = pr.current;
+                const prev = pr.prev;
+
+                let triggered = false;
+                let direction: 'up' | 'down' = 'up';
+
+                if (alarm.threshUp && prev < alarm.threshUp && cur >= alarm.threshUp) {
+                    triggered = true;
+                    direction = 'up';
+                } else if (alarm.threshDown && prev > alarm.threshDown && cur <= alarm.threshDown) {
+                    triggered = true;
+                    direction = 'down';
+                }
+
+                if (triggered) {
+                    fireAlarm(alarm, pr, direction);
+                    return { ...alarm, lastTriggered: new Date() };
+                }
+                return alarm;
+            });
+
+            return updatedAlarms;
+        });
+    }, [fireAlarm]);
+
     // Process Market Data
     useEffect(() => {
         if (liveRates.length === 0) return;
 
         const bySymbol = new Map(liveRates.map(l => [l.symbol, l]));
-        // Satış (ask) tarafını izliyoruz; panoda öne çıkan taraf bu.
         const px = (symbol: string): number | null => {
             const q = bySymbol.get(symbol);
             return q && Number.isFinite(q.ask) ? q.ask : null;
@@ -100,8 +232,6 @@ const PriceAlerts: React.FC<PriceAlertsProps> = ({ liveRates, lastUpdate, error 
 
         const hasGram = px('HAS');
 
-        // Kaynakta karşılığı olan her ürün gerçek piyasa fiyatından okunur.
-        // Yalnızca 18 Ayar'ın sembolü yok, o has altından saflık oranıyla türetilir.
         const definitions: { key: string; name: string; cat: string; val: number | null }[] = [
             { key: 'HAS_GRAM',   name: '24 Ayar (Has) Gram', cat: 'Altın', val: hasGram },
             { key: '22_AYAR',    name: '22 Ayar Bilezik',    cat: 'Altın', val: px('AYAR22') },
@@ -135,14 +265,16 @@ const PriceAlerts: React.FC<PriceAlertsProps> = ({ liveRates, lastUpdate, error 
             prevPricesRef.current[d.key] = val;
         });
 
-        setPrices(newPrices);
-
-        if (initialLoadDone.current) {
-            checkAlarms(newPrices);
-        }
-        initialLoadDone.current = true;
-        setCountdownVal(30);
-    }, [liveRates]);
+        const syncTimer = setTimeout(() => {
+            setPrices(newPrices);
+            if (initialLoadDone.current) {
+                checkAlarms(newPrices);
+            }
+            initialLoadDone.current = true;
+            setCountdownVal(30);
+        }, 0);
+        return () => clearTimeout(syncTimer);
+    }, [liveRates, checkAlarms]);
 
     // Countdown Timer
     useEffect(() => {
@@ -154,136 +286,14 @@ const PriceAlerts: React.FC<PriceAlertsProps> = ({ liveRates, lastUpdate, error 
         };
     }, []);
 
-    // Alarm Check Logic
-    const checkAlarms = useCallback((currentPrices: { [key: string]: ProductInfo }) => {
-        setAlarms(prevAlarms => {
-            let updatedAlarms = [...prevAlarms];
-
-            updatedAlarms = updatedAlarms.map(alarm => {
-                if (!alarm.active) return alarm;
-                const pr = currentPrices[alarm.key];
-                if (!pr || pr.prev === null) return alarm;
-
-                const cur = pr.current;
-                const prev = pr.prev;
-
-                let triggered = false;
-                let direction: 'up' | 'down' = 'up';
-
-                if (alarm.threshUp && prev < alarm.threshUp && cur >= alarm.threshUp) {
-                    triggered = true;
-                    direction = 'up';
-                } else if (alarm.threshDown && prev > alarm.threshDown && cur <= alarm.threshDown) {
-                    triggered = true;
-                    direction = 'down';
-                }
-
-                if (triggered) {
-                    fireAlarm(alarm, pr, direction);
-                    return { ...alarm, lastTriggered: new Date() };
-                }
-                return alarm;
-            });
-
-            return updatedAlarms;
-        });
-    }, []);
-
-    const fireAlarm = (alarm: Alarm, pr: ProductInfo, direction: 'up' | 'down') => {
-        setTotalTriggered(prev => prev + 1);
-
-        const thresh = (direction === 'up' ? alarm.threshUp : alarm.threshDown) || 0;
-        const icon = direction === 'up' ? '📈' : '📉';
-        const msg = `${pr.name} ${direction === 'up' ? '▲ üst eşiği' : '▼ alt eşiği'} geçti: ₺${thresh.toLocaleString('tr-TR')}`;
-
-        // Add to Log
-        setAlarmLog(prev => [{
-            name: pr.name,
-            direction,
-            prev: pr.prev!,
-            current: pr.current,
-            thresh,
-            time: new Date()
-        }, ...prev].slice(0, 30));
-
-        // Trigger Notifications based on alarm settings
-        if (alarm.notifs.includes('flash')) {
-            setFlashRowKey({ key: alarm.key, direction });
-            setTimeout(() => setFlashRowKey(null), 1200);
-        }
-
-        if (alarm.notifs.includes('sound')) {
-            playAlarmSound(direction);
-        }
-
-        if (alarm.notifs.includes('popup')) {
-            setPopupQueue(prev => [...prev, {
-                name: pr.name,
-                icon: direction === 'up' ? '📈' : '📉',
-                direction,
-                prev: pr.prev!,
-                current: pr.current,
-                thresh
-            }]);
-        }
-
-        if (alarm.notifs.includes('push')) {
-            sendPushNotification(icon + ' ' + msg, pr.name + ' fiyat alarmı');
-        }
-    };
-
-    const playAlarmSound = (direction: 'up' | 'down') => {
-        try {
-            const AudioContextClass = (window as any).AudioContext || (window as any).webkitAudioContext;
-            if (!AudioContextClass) return;
-            const ctx = new AudioContextClass();
-            const notes = direction === 'up'
-                ? [{ f: 523, d: 0.1 }, { f: 659, d: 0.15 }, { f: 784, d: 0.25 }]
-                : [{ f: 784, d: 0.1 }, { f: 659, d: 0.15 }, { f: 523, d: 0.25 }];
-
-            let time = ctx.currentTime;
-            notes.forEach(n => {
-                const osc = ctx.createOscillator();
-                const gain = ctx.createGain();
-                osc.connect(gain);
-                gain.connect(ctx.destination);
-                osc.type = 'sine';
-                osc.frequency.value = n.f;
-                gain.gain.setValueAtTime(0.3, time);
-                gain.gain.exponentialRampToValueAtTime(0.001, time + n.d);
-                osc.start(time);
-                osc.stop(time + n.d);
-                time += n.d;
-            });
-        } catch (e) { console.warn('[FiyatAlarm] Ses çalınamadı:', e); }
-    };
-
-    const sendPushNotification = (title: string, body: string) => {
-        if (Notification.permission !== 'granted') return;
-        try {
-            new Notification(title, {
-                body: body,
-                icon: 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><text y="18" font-size="18">🔔</text></svg>',
-                tag: 'fiyat-alarm',
-            });
-        } catch (e) { console.warn('[FiyatAlarm] Push bildirimi gönderilemedi:', e); }
-    };
-
-    // Popup Logic
+    // Popup Auto-Close Logic (Fixed: no immediate timer cancellation on state flip!)
     useEffect(() => {
-        if (!isPopupShowing && popupQueue.length > 0) {
-            const next = popupQueue[0];
-            setCurrentPopup(next);
-            setIsPopupShowing(true);
+        if (popupQueue.length === 0) return;
+        const timer = setTimeout(() => {
             setPopupQueue(prev => prev.slice(1));
-
-            // Auto close after 8 seconds
-            const timer = setTimeout(() => {
-                setIsPopupShowing(false);
-            }, 8000);
-            return () => clearTimeout(timer);
-        }
-    }, [isPopupShowing, popupQueue]);
+        }, 8000);
+        return () => clearTimeout(timer);
+    }, [popupQueue]);
 
     // Handlers
     const addAlarm = () => {
@@ -366,7 +376,7 @@ const PriceAlerts: React.FC<PriceAlertsProps> = ({ liveRates, lastUpdate, error 
     };
 
     const closePopup = () => {
-        setIsPopupShowing(false);
+        setPopupQueue(prev => prev.slice(1));
     };
 
     return (

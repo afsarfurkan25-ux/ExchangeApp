@@ -57,7 +57,7 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                 <div className="history-stat-chip" style={{ borderColor: 'rgba(59,130,246,0.2)' }}>
                     <div className="h-sc-icon">📅</div>
                     <div>
-                        <div className="h-sc-val" style={{ color: '#60a5fa' }}>{filteredAndGroupedHistory.filter(g => new Date(g[0].created_at).toLocaleDateString() === new Date().toLocaleDateString()).length}</div>
+                        <div className="h-sc-val" style={{ color: '#60a5fa' }}>{filteredAndGroupedHistory.filter(g => g[0]?.created_at && new Date(g[0].created_at).toLocaleDateString() === new Date().toLocaleDateString()).length}</div>
                         <div className="h-sc-label">Bugün</div>
                     </div>
                 </div>
@@ -134,7 +134,8 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                 ) : (
                     filteredAndGroupedHistory.slice(historyPage * 10, (historyPage + 1) * 10).map((group, gIdx) => {
                         const first = group[0];
-                        const batchId = first.batch_id || first.created_at.substring(0, 19);
+                        if (!first) return null;
+                        const batchId = first.batch_id || (first.created_at ? first.created_at.substring(0, 19) : String(gIdx));
                         const isOpen = openHistoryGroups.includes(batchId);
                         const date = new Date(first.created_at);
 

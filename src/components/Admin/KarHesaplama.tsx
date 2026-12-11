@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useCallback } from 'react';
+import React, { useState, useMemo, useCallback, useEffect } from 'react';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 interface KalemItem {
@@ -113,16 +113,47 @@ const KarHesaplama: React.FC = () => {
     const [dateTo, setDateTo] = useState(() => new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
     const [periyor, setPeriyor] = useState('Günlük');
 
-    const [gelirler, setGelirler] = useState<KalemItem[]>([
-        { id: 1, ad: 'Altın Satış', tutar: 40000, kategori: 'Altın Satış' },
-        { id: 2, ad: 'Döviz Bozdurma', tutar: 12300, kategori: 'Döviz Bozdurma' },
-        { id: 3, ad: 'Gümüş Satış', tutar: 5000, kategori: 'Gümüş Satış' },
-    ]);
-    const [giderler, setGiderler] = useState<KalemItem[]>([
-        { id: 10, ad: 'Kira', tutar: 8500, kategori: 'Kira' },
-        { id: 11, ad: 'Personel', tutar: 13600, kategori: 'Personel' },
-        { id: 12, ad: 'Elektrik / Su', tutar: 1200, kategori: 'Elektrik / Su' },
-    ]);
+    const STORAGE_KEY_GELIR = 'kurmatik_kar_gelirler';
+    const STORAGE_KEY_GIDER = 'kurmatik_kar_giderler';
+
+    const [gelirler, setGelirler] = useState<KalemItem[]>(() => {
+        try {
+            const saved = localStorage.getItem(STORAGE_KEY_GELIR);
+            if (saved) return JSON.parse(saved);
+        } catch { /* fallback */ }
+        return [
+            { id: 1, ad: 'Altın Satış', tutar: 40000, kategori: 'Altın Satış' },
+            { id: 2, ad: 'Döviz Bozdurma', tutar: 12300, kategori: 'Döviz Bozdurma' },
+            { id: 3, ad: 'Gümüş Satış', tutar: 5000, kategori: 'Gümüş Satış' },
+        ];
+    });
+    const [giderler, setGiderler] = useState<KalemItem[]>(() => {
+        try {
+            const saved = localStorage.getItem(STORAGE_KEY_GIDER);
+            if (saved) return JSON.parse(saved);
+        } catch { /* fallback */ }
+        return [
+            { id: 10, ad: 'Kira', tutar: 8500, kategori: 'Kira' },
+            { id: 11, ad: 'Personel', tutar: 13600, kategori: 'Personel' },
+            { id: 12, ad: 'Elektrik / Su', tutar: 1200, kategori: 'Elektrik / Su' },
+        ];
+    });
+
+    useEffect(() => {
+        try {
+            localStorage.setItem(STORAGE_KEY_GELIR, JSON.stringify(gelirler));
+        } catch (e) {
+            console.error('Gelirler kaydedilemedi:', e);
+        }
+    }, [gelirler]);
+
+    useEffect(() => {
+        try {
+            localStorage.setItem(STORAGE_KEY_GIDER, JSON.stringify(giderler));
+        } catch (e) {
+            console.error('Giderler kaydedilemedi:', e);
+        }
+    }, [giderler]);
 
     // ── Hesaplamalar ─────────────────────────────────────────────────────────
     const toplamGelir = useMemo(() => gelirler.reduce((s, g) => s + (g.tutar || 0), 0), [gelirler]);

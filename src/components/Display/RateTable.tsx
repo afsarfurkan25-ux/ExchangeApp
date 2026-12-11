@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { type Rate } from '../../context/ExchangeContext';
 import { useExchange } from '../../hooks/useExchange';
+import { parseTurkishPrice } from '../../utils/priceGuard';
 
 interface RateTableProps {
     rates: Rate[];
@@ -36,8 +37,8 @@ const iconClassStyles: { [key: string]: React.CSSProperties } = {
 };
 
 const RateTable: React.FC<RateTableProps> = ({ rates }) => {
-    const { settings } = useExchange();
-    const fontScale = (settings.displayFontSize || 100) / 100;
+    const { displaySettings, isOffline, isStaleOrOffline } = useExchange();
+    const fontScale = (displaySettings.displayFontSize || 100) / 100;
     const previousRatesRef = useRef<{ [key: string]: { buy: string; sell: string } }>({});
     const [flashStates, setFlashStates] = useState<{ [key: string]: { buy?: 'up' | 'down'; sell?: 'up' | 'down' } }>({});
     const isFirstRender = useRef(true);
@@ -59,15 +60,17 @@ const RateTable: React.FC<RateTableProps> = ({ rates }) => {
             const prev = previousRatesRef.current[rate.name];
             if (prev) {
                 if (rate.buy !== prev.buy) {
-                    newFlashStates[rate.name] = { ...newFlashStates[rate.name], buy: parseFloat(rate.buy) > parseFloat(prev.buy) ? 'up' : 'down' };
+                    const curBuy = parseTurkishPrice(rate.buy) ?? 0;
+                    const prvBuy = parseTurkishPrice(prev.buy) ?? 0;
+                    newFlashStates[rate.name] = { ...newFlashStates[rate.name], buy: curBuy > prvBuy ? 'up' : 'down' };
                 }
                 if (rate.sell !== prev.sell) {
-                    newFlashStates[rate.name] = { ...newFlashStates[rate.name], sell: parseFloat(rate.sell) > parseFloat(prev.sell) ? 'up' : 'down' };
+                    const curSell = parseTurkishPrice(rate.sell) ?? 0;
+                    const prvSell = parseTurkishPrice(prev.sell) ?? 0;
+                    newFlashStates[rate.name] = { ...newFlashStates[rate.name], sell: curSell > prvSell ? 'up' : 'down' };
                 }
             }
         });
-
-        setFlashStates(newFlashStates);
 
         const newPrevious: { [key: string]: { buy: string; sell: string } } = {};
         rates.forEach(rate => {
@@ -75,21 +78,27 @@ const RateTable: React.FC<RateTableProps> = ({ rates }) => {
         });
         previousRatesRef.current = newPrevious;
 
-        const timer = setTimeout(() => setFlashStates({}), 1500);
-        return () => clearTimeout(timer);
+        if (Object.keys(newFlashStates).length === 0) return;
+
+        const startTimer = setTimeout(() => setFlashStates(newFlashStates), 0);
+        const clearTimer = setTimeout(() => setFlashStates({}), 1500);
+        return () => {
+            clearTimeout(startTimer);
+            clearTimeout(clearTimer);
+        };
     }, [rates]);
 
     // Split rates into gold and currency based on type and visibility
     const goldRates = rates.filter(r => r.type === 'gold' && r.isVisible !== false);
     const currencyRates = rates.filter(r => r.type === 'currency' && r.isVisible !== false);
 
-    // Otomatik beslenen satırların bayatlık durumu. isStale taşımayan satırlar
-    // (tamamen manuel girilenler) bu hesaba katılmaz.
+    // Otomatik beslenen satırların ve ağ bağlantısının bayatlık durumu
     const tracked = rates.filter(r => r.isStale !== undefined);
     const staleCount = tracked.filter(r => r.isStale).length;
     const liveStatus =
-        tracked.length === 0 ? { label: 'MANUEL', color: '#8B97B8', blink: false }
-        : staleCount === tracked.length ? { label: 'PİYASA KAPALI', color: '#F59E0B', blink: false }
+        isOffline ? { label: 'ÇEVRİMDIŞI — ÖNBELLEK', color: '#F59E0B', blink: true }
+        : isStaleOrOffline || (tracked.length > 0 && staleCount === tracked.length) ? { label: 'PİYASA KAPALI / ÇEVRİMDIŞI', color: '#F59E0B', blink: false }
+        : tracked.length === 0 ? { label: 'MANUEL', color: '#8B97B8', blink: false }
         : staleCount > 0 ? { label: 'KISMİ GECİKME', color: '#F59E0B', blink: true }
         : { label: 'CANLI', color: '#22C55E', blink: true };
 
@@ -145,7 +154,7 @@ const RateTable: React.FC<RateTableProps> = ({ rates }) => {
             </div>
 
             {/* Table */}
-            <div style={{
+            <div className="rate-table-scroll" style={{
                 flex: 1,
                 overflow: 'auto',
                 padding: '0 4px',
@@ -191,7 +200,7 @@ const RateTable: React.FC<RateTableProps> = ({ rates }) => {
     );
 };
 
-const RateRow: React.FC<{ rate: Rate; flashStates: any; fontScale: number }> = ({ rate, flashStates, fontScale }) => {
+const RateRow: React.FC<{ rate: Rate; flashStates: Record<string, { buy?: 'up' | 'down'; sell?: 'up' | 'down' }>; fontScale: number }> = ({ rate, flashStates, fontScale }) => {
     const { icon, iconClass } = getCurrencyIcon(rate.name);
     const flash = flashStates[rate.name] || {};
     const changeVal = parseFloat(rate.change || '0');

@@ -28,7 +28,7 @@ export function createRateSync(registry) {
     const loadConfig = async () => {
         const [s, r] = await Promise.all([
             supabase.from('settings').select('is_api_mode, margin, margin_sell, margin_type').maybeSingle(),
-            supabase.from('rates').select('id, name, buy, sell, live_symbol, is_manual, margin_type, margin_buy, margin_sell'),
+            supabase.from('rates').select('id, name, buy, sell, is_stale, live_symbol, is_manual, margin_type, margin_buy, margin_sell'),
         ]);
 
         if (s.error) { log.error('settings okunamadı:', s.error.message); return; }
@@ -66,8 +66,8 @@ export function createRateSync(registry) {
             const sell = priced.sell.toFixed(2);
             const changeStr = quote.change_pct === null ? '0.00' : quote.change_pct.toFixed(2);
 
-            // Değer aynıysa yazma — her yazma tüm panolarda realtime yenileme tetikler
-            if (row.buy === buy && row.sell === sell) continue;
+            // Değer ve bayatlık durumu aynıysa yazma — gereksiz realtime trafik üretme
+            if (row.buy === buy && row.sell === sell && Boolean(row.is_stale) === Boolean(quote.is_stale)) continue;
 
             updates.push({
                 id: row.id,
@@ -80,6 +80,7 @@ export function createRateSync(registry) {
             });
             row.buy = buy;
             row.sell = sell;
+            row.is_stale = quote.is_stale;
         }
 
         if (updates.length === 0) return;

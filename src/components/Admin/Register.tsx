@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { supabase } from '../../supabaseClient';
 import * as bcrypt from 'bcryptjs';
@@ -6,6 +6,13 @@ import { validateEmail, validatePasswordStrength } from '../../utils/validation'
 
 const Register: React.FC = () => {
     const navigate = useNavigate();
+    const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    useEffect(() => {
+        return () => {
+            if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
+        };
+    }, []);
 
     // Form States
     const [firstName, setFirstName] = useState('');
@@ -121,9 +128,10 @@ const Register: React.FC = () => {
             setEmail(''); setPassword(''); setPasswordConfirm(''); setAcceptedTerms(false);
 
             // Optional: Redirect after a few seconds
-            setTimeout(() => navigate('/login'), 3000);
+            if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
+            redirectTimerRef.current = setTimeout(() => navigate('/login'), 3000);
 
-        } catch (err: any) {
+        } catch (err: unknown) {
             console.error("Unexpected error:", err);
             setError('Beklenmeyen bir hata oluştu.');
         } finally {
@@ -439,8 +447,8 @@ const Register: React.FC = () => {
                             transition: 'all 0.3s',
                             opacity: isLoading ? 0.7 : 1
                         }}
-                        onMouseOver={(e) => (e.target as any).style.filter = 'brightness(1.15)'}
-                        onMouseOut={(e) => (e.target as any).style.filter = 'none'}
+                        onMouseOver={(e) => { e.currentTarget.style.filter = 'brightness(1.15)'; }}
+                        onMouseOut={(e) => { e.currentTarget.style.filter = 'none'; }}
                     >
                         {isLoading ? 'KAYDEDİLİYOR...' : 'KAYIT OL'}
                     </button>

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useExchange } from '../../hooks/useExchange';
-import type { Rate } from '../../context/ExchangeContext';
+import type { Rate, TickerItem } from '../../context/ExchangeContext';
 import KarHesaplama from '../Admin/KarHesaplama';
 import NotificationBell from '../Shared/NotificationBell';
 import Announcements from '../Admin/Announcements';
@@ -10,96 +10,101 @@ import ProfileModal from '../Shared/ProfileModal';
 
 import { useNavigate, Link } from 'react-router-dom';
 
-interface UserPanelSettings {
-    shopName: string;
-    scrollingText: string;
-    qrUrl?: string;
-}
-
-const getUserSettingsKey = (username: string) => `userPanelSettings_${username}`;
-
 const UserPanel: React.FC = () => {
     const navigate = useNavigate();
-    const { rates, settings, currentUser, liveRates, logoutUser, lastUpdated, updateRates, updateTickerItems, tickerItems, historyLogs, updateCurrentMemberProfile, refreshTables, liveMarketRates } = useExchange();
+    const {
+        rates,
+        displayRates,
+        displaySettings,
+        memberPreferences,
+        updateMemberPreferences,
+        currentUser,
+        liveRates,
+        logoutUser,
+        lastUpdated,
+        updateRates,
+        updateTickerItems,
+        tickerItems,
+        historyLogs,
+        refreshTables,
+        liveMarketRates,
+    } = useExchange();
 
-    const loadUserSettings = (): UserPanelSettings => {
-        if (!currentUser?.name) return {
-            shopName: settings.shopName,
-            scrollingText: settings.scrollingText,
-        };
-        const key = getUserSettingsKey(currentUser.name);
-        const saved = localStorage.getItem(key);
-        let savedScrollingText = settings.scrollingText;
-        let savedQrUrl = settings.qrUrl;
-        if (saved) {
-            try {
-                const parsed = JSON.parse(saved);
-                if (parsed.scrollingText) savedScrollingText = parsed.scrollingText;
-                if (parsed.qrUrl) savedQrUrl = parsed.qrUrl;
-            } catch { /* fall through */ }
-        }
+    const canEdit = currentUser?.role === 'Admin' || currentUser?.role === 'Yönetici';
+    const effectiveSourceRates = canEdit ? rates : displayRates;
 
-        // Use shopName from the database if available, otherwise fallback
-        return {
-            shopName: currentUser.shopName || `${currentUser.name.toUpperCase()} SARRAFİYE`,
-            scrollingText: savedScrollingText,
-            qrUrl: savedQrUrl,
-        };
-    };
-
-    const [localRates, setLocalRates] = useState<Rate[]>(rates);
+    const [localRates, setLocalRates] = useState<Rate[]>(effectiveSourceRates);
     const [hasChanges, setHasChanges] = useState(false);
     const [dropdownOpen, setDropdownOpen] = useState(false);
     const [activeView, setActiveView] = useState<'dashboard' | 'settings' | 'history' | 'kar_hesaplama' | 'piyasa_canli'>('dashboard');
-    const [userSettings, setUserSettings] = useState<UserPanelSettings>(loadUserSettings);
-    const [localShopName, setLocalShopName] = useState(userSettings.shopName);
-    const [localScrollingText, setLocalScrollingText] = useState(userSettings.scrollingText);
-    const [localQrUrl, setLocalQrUrl] = useState(userSettings.qrUrl || "");
+    const [localShopName, setLocalShopName] = useState(displaySettings.shopName);
+    const [localScrollingText, setLocalScrollingText] = useState(displaySettings.scrollingText);
+    const [localQrUrl, setLocalQrUrl] = useState(displaySettings.qrUrl || '');
+    const [localFontSize, setLocalFontSize] = useState<number>(displaySettings.displayFontSize || 100);
+    const [localMarginType, setLocalMarginType] = useState<'percent' | 'amount'>(memberPreferences?.marginType || 'percent');
+    const [localMarginBuy, setLocalMarginBuy] = useState<string>(String(memberPreferences?.marginBuy ?? 0));
+    const [localMarginSell, setLocalMarginSell] = useState<string>(String(memberPreferences?.marginSell ?? 0));
     const [localTickerItems, setLocalTickerItems] = useState(tickerItems);
     const [showAnnouncementsPopup, setShowAnnouncementsPopup] = useState(false);
-
 
     // Piyasa verisi live_rates tablosundan realtime geliyor
     const lastMarketUpdate = liveMarketRates.length > 0
         ? new Date(Math.max(...liveMarketRates.map(l => new Date(l.updated_at).getTime())))
         : null;
 
-
-
     const [activeRightTab, setActiveRightTab] = useState<'currency' | 'ticker'>('currency');
     const [showProfileModal, setShowProfileModal] = useState(false);
 
-    useEffect(() => {
-        setLocalRates(rates);
+    const [prevEffectiveRates, setPrevEffectiveRates] = useState(effectiveSourceRates);
+    if (prevEffectiveRates !== effectiveSourceRates) {
+        setPrevEffectiveRates(effectiveSourceRates);
+        setLocalRates(effectiveSourceRates);
+        setHasChanges(false);
+    }
+
+    const [prevTicker, setPrevTicker] = useState(tickerItems);
+    if (prevTicker !== tickerItems) {
+        setPrevTicker(tickerItems);
         setLocalTickerItems(tickerItems);
         setHasChanges(false);
-    }, [rates, tickerItems]);
+    }
 
     // Bu panelin ihtiyaç duyduğu tek ek tablo: işlem geçmişi
     useEffect(() => {
         refreshTables(['history_logs']);
     }, [refreshTables]);
 
-    // Load user-specific settings when user changes
-    useEffect(() => {
-        const loaded = loadUserSettings();
-        setUserSettings(loaded);
-        setLocalShopName(loaded.shopName);
-        setLocalScrollingText(loaded.scrollingText);
-        setLocalQrUrl(loaded.qrUrl || "");
-    }, [currentUser?.name]);
+    // Sync isolated shop settings when displaySettings / memberPreferences load
+    const [prevDispSettings, setPrevDispSettings] = useState(displaySettings);
+    if (prevDispSettings !== displaySettings) {
+        setPrevDispSettings(displaySettings);
+        setLocalShopName(displaySettings.shopName);
+        setLocalScrollingText(displaySettings.scrollingText);
+        setLocalQrUrl(displaySettings.qrUrl || '');
+        setLocalFontSize(displaySettings.displayFontSize || 100);
+    }
 
-    // Close dropdown when clicking outside
+    const [prevMemberPrefs, setPrevMemberPrefs] = useState(memberPreferences);
+    if (prevMemberPrefs !== memberPreferences) {
+        setPrevMemberPrefs(memberPreferences);
+        if (memberPreferences) {
+            setLocalMarginType(memberPreferences.marginType || 'percent');
+            setLocalMarginBuy(String(memberPreferences.marginBuy ?? 0));
+            setLocalMarginSell(String(memberPreferences.marginSell ?? 0));
+        }
+    }
+
+    // Close dropdown when clicking outside (clear timeout to prevent leaked document listener)
     useEffect(() => {
         const handleClick = () => setDropdownOpen(false);
         if (dropdownOpen) {
-            setTimeout(() => document.addEventListener('click', handleClick), 0);
-            return () => document.removeEventListener('click', handleClick);
+            const t = setTimeout(() => document.addEventListener('click', handleClick), 0);
+            return () => {
+                clearTimeout(t);
+                document.removeEventListener('click', handleClick);
+            };
         }
     }, [dropdownOpen]);
-
-    // roles: Admin, Yönetici can edit rates; Üye can only view
-    const canEdit = currentUser?.role === 'Admin' || currentUser?.role === 'Yönetici';
 
     const goldRates = localRates.filter(r => r.type === 'gold');
     const currencyRates = localRates.filter(r => r.type === 'currency');
@@ -177,11 +182,11 @@ const UserPanel: React.FC = () => {
     };
 
     const handleAddRate = (type: 'gold' | 'currency') => {
-        const newRate: any = {
+        const newRate: Rate = {
             id: Math.floor(Math.random() * 2000000000),
             name: type === 'gold' ? 'Yeni Altın' : 'Yeni Döviz',
-            buy: '0',
-            sell: '0',
+            buy: '100.00',
+            sell: '105.00',
             type: type,
             isVisible: true
         };
@@ -224,11 +229,11 @@ const UserPanel: React.FC = () => {
     };
 
     const handleAddTickerItem = () => {
-        const newItem: any = {
+        const newItem: TickerItem = {
             id: Math.floor(Math.random() * 2000000000),
             name: 'Yeni Veri',
-            value: '0',
-            change: '0%',
+            value: '100.00',
+            change: '0.00%',
             isUp: true,
             isVisible: true
         };
@@ -251,39 +256,46 @@ const UserPanel: React.FC = () => {
         setHasChanges(true);
     };
 
-    const handleSaveRates = () => {
-        updateRates(localRates);
-        updateTickerItems(localTickerItems);
-        setHasChanges(false);
-        alert('Kurlar ve alt bant verileri başarıyla güncellendi!');
+    const handleSaveRates = async () => {
+        if (!canEdit) return;
+        const ok = await updateRates(localRates);
+        if (ok) {
+            updateTickerItems(localTickerItems);
+            setHasChanges(false);
+            alert('Merkez kurlar ve alt bant verileri başarıyla güncellendi!');
+        }
     };
 
-    const handleSaveSettings = () => {
+    const handleSaveSettings = async () => {
         if (!currentUser?.name) return;
 
-        // Yalnızca giriş yapan kullanıcının kaydını günceller. Eskiden tüm üye
-        // listesi indirilip geri yazılıyordu; artık gerek yok. Bu fonksiyon
-        // currentUser'ı ve localStorage'ı da kendisi tazeliyor.
-        updateCurrentMemberProfile({
-            name: currentUser.name,
-            email: currentUser.email,
-            shopName: localShopName,
+        const mBuy = Number(localMarginBuy);
+        const mSell = Number(localMarginSell);
+        if (!Number.isFinite(mBuy) || !Number.isFinite(mSell)) {
+            alert('Dükkan alış ve satış marjı geçerli bir sayı olmalıdır!');
+            return;
+        }
+
+        const clampedFont = Math.max(70, Math.min(150, Number(localFontSize) || 100));
+
+        // YALNIZCA bu üyenin kendi ekranını ve izole ayarlarını günceller.
+        // Merkez kurlara ve diğer dükkanların ekranlarına ASLA dokunmaz!
+        const result = await updateMemberPreferences({
+            shopName: localShopName.trim() || `${currentUser.name.toUpperCase()} SARRAFİYE`,
+            scrollingText: localScrollingText,
+            qrUrl: localQrUrl.trim(),
+            displayFontSize: clampedFont,
+            marginType: localMarginType,
+            marginBuy: mBuy,
+            marginSell: mSell,
         });
 
-        const newSettings: UserPanelSettings = {
-            shopName: localShopName,
-            scrollingText: localScrollingText,
-            qrUrl: localQrUrl,
-        };
-        localStorage.setItem(getUserSettingsKey(currentUser.name), JSON.stringify(newSettings));
-        setUserSettings(newSettings);
+        if (!result.ok) {
+            alert('Fiyat / Marj Güvenlik Koruması:\n' + (result.error || 'Ayarlar kaydedilemedi.'));
+            return;
+        }
 
-        // ALSO SAVE RATES AND TICKER ITEMS
-        updateRates(localRates);
-        updateTickerItems(localTickerItems);
-        setHasChanges(false);
-
-        alert('Ayarlar ve kurlar başarıyla güncellendi!');
+        alert('Dükkanınıza özel vitrin ve marj ayarları başarıyla kaydedildi! (Diğer dükkanlar ve merkez fiyatlar etkilenmez)');
     };
 
     const handleLogout = () => {
@@ -418,7 +430,7 @@ const UserPanel: React.FC = () => {
                             fontWeight: 700,
                             color: '#F5D56E',
                             margin: 0
-                        }}>{userSettings.shopName}</h1>
+                        }}>{displaySettings.shopName}</h1>
                         <p style={{ color: '#5A6480', fontSize: '12px', margin: 0 }}>Kullanıcı Paneli</p>
                     </div>
                 </div>
@@ -1350,7 +1362,97 @@ const UserPanel: React.FC = () => {
                                 />
                             </div>
 
+                            {/* TV Ekranı Yazı Boyutu Ölçeği */}
+                            <div style={{ marginBottom: '24px' }}>
+                                <label style={{
+                                    display: 'block', color: '#8B97B8', fontSize: '13px',
+                                    marginBottom: '8px', fontWeight: 600, textTransform: 'uppercase',
+                                    letterSpacing: '1px',
+                                }}>TV VİTRİN YAZI BOYUTU ÖLÇEĞİ (%{localFontSize})</label>
+                                <input
+                                    type="range"
+                                    min={80}
+                                    max={140}
+                                    step={5}
+                                    value={localFontSize}
+                                    onChange={(e) => setLocalFontSize(Number(e.target.value))}
+                                    style={{ width: '100%', accentColor: '#D4A731', cursor: 'pointer' }}
+                                />
+                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: '#5A6480', marginTop: '4px' }}>
+                                    <span>%80 (Kompakt)</span>
+                                    <span>%100 (Standart)</span>
+                                    <span>%140 (Büyük TV)</span>
+                                </div>
+                            </div>
 
+                            {/* İzole Dükkan Marj Ayarları (Sadece Üye Ekranına Özel) */}
+                            {!canEdit && (
+                                <div style={{
+                                    marginBottom: '28px',
+                                    padding: '20px',
+                                    borderRadius: '12px',
+                                    background: 'rgba(212, 167, 49, 0.06)',
+                                    border: '1px solid rgba(212, 167, 49, 0.22)',
+                                }}>
+                                    <div style={{ fontSize: '14px', fontWeight: 700, color: '#F5D56E', marginBottom: '6px' }}>
+                                        🛡️ Dükkanınıza Özel Fiyat Marjı (İzole Vitrin Modu)
+                                    </div>
+                                    <p style={{ fontSize: '12px', color: '#8B97B8', margin: '0 0 16px 0', lineHeight: 1.5 }}>
+                                        Buradan gireceğiniz marj <strong>yalnızca kendi dükkanınızın vitrin/TV ekranına</strong> uygulanır. Ana dernek fiyatlarını veya diğer kuyumcuların panosunu kesinlikle değiştirmez. Alış &gt; Satış ve sıfır/negatif değer koruması devrededir.
+                                    </p>
+                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 140px', gap: '12px' }}>
+                                        <div>
+                                            <label style={{ display: 'block', color: '#60A5FA', fontSize: '11px', fontWeight: 700, marginBottom: '6px' }}>
+                                                ALIŞ MARJI (Merkez Alış − Değer)
+                                            </label>
+                                            <input
+                                                type="number"
+                                                step={localMarginType === 'percent' ? '0.1' : '1'}
+                                                value={localMarginBuy}
+                                                onChange={(e) => setLocalMarginBuy(e.target.value)}
+                                                style={{
+                                                    width: '100%', padding: '10px 12px', borderRadius: '8px',
+                                                    background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(96,165,250,0.3)',
+                                                    color: '#fff', fontSize: '14px', fontWeight: 600, boxSizing: 'border-box',
+                                                }}
+                                            />
+                                        </div>
+                                        <div>
+                                            <label style={{ display: 'block', color: '#F5D56E', fontSize: '11px', fontWeight: 700, marginBottom: '6px' }}>
+                                                SATIŞ MARJI (Merkez Satış + Değer)
+                                            </label>
+                                            <input
+                                                type="number"
+                                                step={localMarginType === 'percent' ? '0.1' : '1'}
+                                                value={localMarginSell}
+                                                onChange={(e) => setLocalMarginSell(e.target.value)}
+                                                style={{
+                                                    width: '100%', padding: '10px 12px', borderRadius: '8px',
+                                                    background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(212,167,49,0.3)',
+                                                    color: '#fff', fontSize: '14px', fontWeight: 600, boxSizing: 'border-box',
+                                                }}
+                                            />
+                                        </div>
+                                        <div>
+                                            <label style={{ display: 'block', color: '#8B97B8', fontSize: '11px', fontWeight: 700, marginBottom: '6px' }}>
+                                                BİRİM
+                                            </label>
+                                            <select
+                                                value={localMarginType}
+                                                onChange={(e) => setLocalMarginType(e.target.value as 'percent' | 'amount')}
+                                                style={{
+                                                    width: '100%', padding: '10px 12px', borderRadius: '8px',
+                                                    background: '#0a0e1a', border: '1px solid rgba(255,255,255,0.15)',
+                                                    color: '#F5D56E', fontSize: '14px', fontWeight: 700, cursor: 'pointer',
+                                                }}
+                                            >
+                                                <option value="percent">Yüzde (%)</option>
+                                                <option value="amount">Sabit (TL)</option>
+                                            </select>
+                                        </div>
+                                    </div>
+                                </div>
+                            )}
 
                             <button onClick={handleSaveSettings} style={{
                                 background: 'linear-gradient(135deg, #D4A731, #8B6914)',
@@ -1467,7 +1569,7 @@ const UserPanel: React.FC = () => {
                     color: '#3A4060', fontSize: '12px', letterSpacing: '2px',
                     textTransform: 'uppercase',
                 }}>
-                    FİYATLAR BİLGİ AMAÇLIDIR • {userSettings.shopName}
+                    FİYATLAR BİLGİ AMAÇLIDIR • {displaySettings.shopName}
                 </div>
             </main>
 

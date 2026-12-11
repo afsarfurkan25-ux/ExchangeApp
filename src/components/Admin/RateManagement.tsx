@@ -1,5 +1,5 @@
 import React, { useRef } from 'react';
-import type { Rate, TickerItem } from '../../context/ExchangeContext';
+import type { Rate, TickerItem, Settings } from '../../context/ExchangeContext';
 
 // ─── Shared styles ─────────────────────────────────────────────────────────
 const inputStyle: React.CSSProperties = {
@@ -98,8 +98,8 @@ interface RateManagementProps {
     // Font size
     localFontSize: number;
     setLocalFontSize: (v: number) => void;
-    settings: { displayFontSize?: number; shopName: string; scrollingText: string;[key: string]: any };
-    updateSettings: (s: any) => void;
+    settings: Settings;
+    updateSettings: (s: Settings) => void;
 
     // Rates
     localRates: Rate[];

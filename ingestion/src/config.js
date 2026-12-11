@@ -1,8 +1,13 @@
 import 'dotenv/config';
 
-const required = (name) => {
+const isTestEnv = Boolean(process.env.VITEST || process.env.NODE_ENV === 'test');
+
+const required = (name, testFallback = '') => {
     const v = process.env[name];
-    if (!v) throw new Error(`Zorunlu ortam değişkeni eksik: ${name} (ingestion/.env dosyasına ekleyin)`);
+    if (!v) {
+        if (isTestEnv) return testFallback;
+        throw new Error(`Zorunlu ortam değişkeni eksik: ${name} (ingestion/.env dosyasına ekleyin)`);
+    }
     return v;
 };
 
@@ -19,6 +24,7 @@ const num = (name, fallback) => {
 const supabaseSecret = () => {
     const v = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
     if (!v) {
+        if (isTestEnv) return 'test_secret_key';
         throw new Error(
             'Supabase gizli anahtarı eksik. ingestion/.env içine SUPABASE_SECRET_KEY yazın ' +
             '(Dashboard > Project Settings > API Keys > Secret keys). ' +
@@ -32,12 +38,12 @@ const supabaseSecret = () => {
 };
 
 export const config = {
-    supabaseUrl: required('SUPABASE_URL').replace(/\/+$/, ''),
+    supabaseUrl: required('SUPABASE_URL', 'https://example.supabase.co').replace(/\/+$/, ''),
     supabaseKey: supabaseSecret(),
 
     altinapi: {
         url: (process.env.ALTINAPI_URL || 'https://altinapi.com').replace(/\/+$/, ''),
-        key: required('ALTINAPI_KEY'),
+        key: required('ALTINAPI_KEY', 'test_altinapi_key'),
         categories: (process.env.ALTINAPI_CATEGORIES || 'DOVIZ,MADEN,SARRAFIYE,GRAM ALTIN')
             .split(',').map((s) => s.trim()).filter(Boolean),
     },

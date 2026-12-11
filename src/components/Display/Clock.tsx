@@ -3,7 +3,7 @@ import { QRCodeSVG } from 'qrcode.react';
 import { useExchange } from '../../hooks/useExchange';
 
 const Clock: React.FC = () => {
-    const { settings, currentUser } = useExchange();
+    const { displaySettings } = useExchange();
     const [time, setTime] = useState(new Date());
     const [showingClock, setShowingClock] = useState(true);
 
@@ -29,18 +29,9 @@ const Clock: React.FC = () => {
 
     const days = ['Pazar', 'Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi'];
 
-    // Determine QR URL
-    let qrUrlToDisplay = settings?.qrUrl || "http://alkanmedya.com";
-    if (currentUser?.name) {
-        const userSettingsKey = `userPanelSettings_${currentUser.name}`;
-        const savedSettings = localStorage.getItem(userSettingsKey);
-        if (savedSettings) {
-            try {
-                const parsed = JSON.parse(savedSettings);
-                if (parsed.qrUrl) qrUrlToDisplay = parsed.qrUrl;
-            } catch { /* ignore */ }
-        }
-    }
+    // Determine QR URL (isolated per member via displaySettings, clamped to prevent QRCodeSVG RangeError)
+    const rawQr = displaySettings?.qrUrl?.trim() || "http://alkanmedya.com";
+    const qrUrlToDisplay = rawQr.length > 500 ? rawQr.slice(0, 500) : rawQr;
 
     // Create clock markers
     const markers = [];

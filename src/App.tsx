@@ -6,6 +6,7 @@ import { NotificationProvider } from './context/NotificationContext';
 import NotificationOverlay from './components/Shared/NotificationOverlay';
 import { useExchange } from './hooks/useExchange';
 import { usePresence } from './hooks/usePresence';
+import { useTvNavigation } from './hooks/useTvNavigation';
 import Header from './components/Display/Header';
 import RateTable from './components/Display/RateTable';
 import Clock from './components/Display/Clock';
@@ -62,7 +63,7 @@ const ProtectedRoute = ({ children, roles }: { children: React.ReactElement; rol
 const DisplayScreen: React.FC = () => {
   const context = useExchange();
   const navigate = useNavigate();
-  const { settings, rates, currentUser } = context;
+  const { displaySettings, displayRates, currentUser } = context;
 
   // Shortcut for Login / Panel: Alt + L
   useEffect(() => {
@@ -82,26 +83,10 @@ const DisplayScreen: React.FC = () => {
   // Real-time presence tracking
   usePresence(currentUser);
 
-  const getUserSettings = () => {
-    if (!currentUser?.name || currentUser.role === 'Admin') {
-      return { shopName: settings.shopName, scrollingText: settings.scrollingText };
-    }
-    const key = `userPanelSettings_${currentUser.name}`;
-    const saved = localStorage.getItem(key);
-    let savedScrollingText = settings.scrollingText;
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (parsed.scrollingText) savedScrollingText = parsed.scrollingText;
-      } catch { /* fall through */ }
-    }
-    return {
-      shopName: currentUser.shopName || `${currentUser.name.toUpperCase()} SARRAFİYE`,
-      scrollingText: savedScrollingText
-    };
+  const userSettings = {
+    shopName: displaySettings.shopName,
+    scrollingText: displaySettings.scrollingText,
   };
-
-  const userSettings = getUserSettings();
 
   // TV Mode & Ekran Uyku Engelleme (Wake Lock)
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -110,16 +95,18 @@ const DisplayScreen: React.FC = () => {
   const containerRef = useRef<HTMLDivElement>(null);
   const cursorTimeout = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
-  // 1. Android TV / Kiosk Ekran Uyku Koruması (Wake Lock API)
+  // 1. Android TV / Kiosk Ekran Uyku Koruması (Wake Lock API + Periyodik Teyit)
   useEffect(() => {
-    let wakeLockSentinel: any = null;
+    let wakeLockSentinel: WakeLockSentinel | null = null;
 
     const requestWakeLock = async () => {
       try {
-        if ('wakeLock' in navigator) {
-          wakeLockSentinel = await (navigator as any).wakeLock.request('screen');
+        if ('wakeLock' in navigator && navigator.wakeLock) {
+          if (!wakeLockSentinel || wakeLockSentinel.released) {
+            wakeLockSentinel = await navigator.wakeLock.request('screen');
+          }
         }
-      } catch (err) {
+      } catch {
         // Tarayıcı desteklemiyorsa veya arka plandaysa sessiz kal
       }
     };
@@ -132,8 +119,16 @@ const DisplayScreen: React.FC = () => {
       }
     };
 
+    // Bazı Android TV WebView sürümleri kilidi sessizce düşürür; 5 dakikada bir teyit et
+    const verifyInterval = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        requestWakeLock();
+      }
+    }, 300_000);
+
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
+      clearInterval(verifyInterval);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       if (wakeLockSentinel) {
         wakeLockSentinel.release().catch(() => {});
@@ -141,17 +136,24 @@ const DisplayScreen: React.FC = () => {
     };
   }, []);
 
-  // 2. 7/24 TV Bellek Temizliği (Her gece 04:00'te otomatik yenileme)
+  // 2. 7/24 TV Bellek Temizliği (Her gece 04:00'te güvenli yenileme — Çevrimdışıysa beyaz/dinozor ekranı engelle!)
   useEffect(() => {
     const checkNightlyReload = () => {
       const now = new Date();
-      // Gece 04:00 - 04:05 arasında günde yalnızca bir kez yenile
       if (now.getHours() === 4 && now.getMinutes() < 5) {
         const todayKey = now.toDateString();
         const lastReload = localStorage.getItem('tv_last_nightly_reload');
         if (lastReload !== todayKey) {
-          localStorage.setItem('tv_last_nightly_reload', todayKey);
-          window.location.reload();
+          const isLocalBundle =
+            window.location.protocol === 'file:' ||
+            Boolean(window.electronAPI) ||
+            Boolean((window as unknown as Record<string, unknown>).Capacitor);
+
+          // Web HTTP üzerindeyken internet kesikse reload yapma (tarayıcı hata ekranına düşmesin)
+          if (navigator.onLine || isLocalBundle) {
+            localStorage.setItem('tv_last_nightly_reload', todayKey);
+            window.location.reload();
+          }
         }
       }
     };
@@ -239,7 +241,7 @@ const DisplayScreen: React.FC = () => {
         padding: '8px'
       }}>
         {/* Left: Rate Table */}
-        <RateTable rates={rates.filter(r => r.isVisible !== false)} />
+        <RateTable rates={displayRates.filter(r => r.isVisible !== false)} />
 
         {/* Info Panel Overlay for mobile */}
         <div
@@ -352,17 +354,22 @@ const DisplayScreen: React.FC = () => {
           📊 Grafikler
         </button>
 
-        <span style={{
-          fontSize: '11px',
-          fontWeight: 700,
-          color: currentUser ? '#F5D56E' : 'rgba(212, 167, 49, 0.5)',
-          letterSpacing: '3px',
-          textTransform: 'uppercase',
-          cursor: 'pointer',
-          position: 'relative',
-          zIndex: 9999,
-          padding: '10px'
-        }}
+        <span
+          tabIndex={0}
+          role="button"
+          data-tv-focusable="true"
+          style={{
+            fontSize: '11px',
+            fontWeight: 700,
+            color: currentUser ? '#F5D56E' : 'rgba(212, 167, 49, 0.5)',
+            letterSpacing: '3px',
+            textTransform: 'uppercase',
+            cursor: 'pointer',
+            position: 'relative',
+            zIndex: 9999,
+            padding: '10px',
+            borderRadius: '6px',
+          }}
           className="footer-info-text"
           onClick={() => {
             if (currentUser) {
@@ -445,6 +452,8 @@ const DisplayScreen: React.FC = () => {
 };
 
 function App() {
+  useTvNavigation();
+
   return (
     <ExchangeProvider>
       <NotificationProvider>
