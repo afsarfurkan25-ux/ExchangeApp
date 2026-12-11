@@ -97,6 +97,7 @@ function createMockContext(overrides: Partial<ExchangeContextType> = {}): Exchan
         updateCurrentMemberProfile: vi.fn().mockResolvedValue(true),
         clearHistory: vi.fn().mockResolvedValue(undefined),
         refreshTables: vi.fn().mockResolvedValue(undefined),
+        refreshAllData: vi.fn().mockResolvedValue(undefined),
         authenticateUser: vi.fn().mockResolvedValue({ success: false, error: 'Kullanıcı adı veya şifre hatalı!' }),
         logoutUser: vi.fn().mockResolvedValue(undefined),
         lastUpdated: new Date('2026-11-16T09:00:00Z'),

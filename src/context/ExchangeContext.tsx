@@ -148,6 +148,8 @@ export interface ExchangeContextType {
     updateCurrentMemberProfile: (updates: { name: string; email?: string; shopName?: string }) => Promise<boolean>;
     clearHistory: () => Promise<void>;
     refreshTables: (tables: LazyTable[]) => Promise<void>;
+    /** Tüm verileri (fiyatlar, ayarlar, tablolar) tek seferde sunucudan tazeler */
+    refreshAllData: () => Promise<void>;
     authenticateUser: (username: string, password: string, rememberMe?: boolean) => Promise<{ success: boolean; error?: string; user?: Member }>;
     logoutUser: () => Promise<void>;
     lastUpdated: Date;
@@ -577,6 +579,13 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             }
         }));
     }, [fetchMembers, fetchHistoryLogs, fetchSessions, fetchActivities]);
+
+    const refreshAllData = useCallback(async () => {
+        await Promise.all([
+            refreshCore(),
+            refreshTables(['members', 'history_logs', 'user_sessions', 'activities'])
+        ]);
+    }, [refreshCore, refreshTables]);
 
     useEffect(() => {
         const init = async () => {
@@ -1312,6 +1321,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         updateCurrentMemberProfile,
         clearHistory,
         refreshTables,
+        refreshAllData,
         liveMarketRates,
         updateRateMargin,
         authenticateUser,
@@ -1324,7 +1334,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         rates, displayRates, settings, displaySettings, memberPreferences, updateMemberPreferences,
         tickerItems, members, liveRates, historyLogs, sessions, activities, currentUser,
         updateSettings, updateRates, updateTickerItems, updateMembers, updateMemberPassword,
-        updateCurrentMemberProfile, clearHistory, refreshTables, liveMarketRates, updateRateMargin,
+        updateCurrentMemberProfile, clearHistory, refreshTables, refreshAllData, liveMarketRates, updateRateMargin,
         authenticateUser, logoutUser, lastUpdated, isOffline, isStaleOrOffline, isAuthChecking,
     ]);
 

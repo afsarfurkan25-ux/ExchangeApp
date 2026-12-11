@@ -105,7 +105,8 @@ const Register: React.FC = () => {
                 password: hashedPassword,
                 role: 'Üye',
                 shop_name: shopName.trim(),
-                email: email.trim()
+                email: email.trim(),
+                status: 'Aktif'
             };
 
             const { error: dbError } = await supabase
@@ -121,15 +122,15 @@ const Register: React.FC = () => {
             }
 
             // Success
-            setSuccessMsg('Kayıt başarılı! Lütfen e-posta adresinize gönderilen doğrulama bağlantısına tıklayın.');
+            setSuccessMsg('Kayıt başarılı! Giriş ekranına yönlendiriliyorsunuz...');
 
             // Clear form
             setFirstName(''); setLastName(''); setUsername(''); setShopName('');
             setEmail(''); setPassword(''); setPasswordConfirm(''); setAcceptedTerms(false);
 
-            // Optional: Redirect after a few seconds
+            // Redirect after a short delay
             if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
-            redirectTimerRef.current = setTimeout(() => navigate('/login'), 3000);
+            redirectTimerRef.current = setTimeout(() => navigate('/login'), 1500);
 
         } catch (err: unknown) {
             console.error("Unexpected error:", err);
