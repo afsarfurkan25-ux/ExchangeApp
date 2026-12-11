@@ -27,17 +27,24 @@ const Clock: React.FC = () => {
     const [time, setTime] = useState(new Date());
     const [showingClock, setShowingClock] = useState(true);
 
+    // Yalnızca geçerli http:// veya https:// QR adresi tanımlanmışsa saat <-> QR dönüşümü yap (4.4 / SEC-09)
+    const rawQr = displaySettings?.qrUrl?.trim() || '';
+    const hasValidQr = /^https?:\/\/[^\s]+$/i.test(rawQr);
+    const qrUrlToDisplay = rawQr.length > 500 ? rawQr.slice(0, 500) : rawQr;
+    const effectiveShowClock = !hasValidQr || showingClock;
+
     useEffect(() => {
         const timer = setInterval(() => setTime(new Date()), 1000);
         return () => clearInterval(timer);
     }, []);
 
     useEffect(() => {
+        if (!hasValidQr) return;
         const viewTimer = setInterval(() => {
             setShowingClock(prev => !prev);
         }, 30000); // Toggle every 30 seconds
         return () => clearInterval(viewTimer);
-    }, []);
+    }, [hasValidQr]);
 
     const seconds = time.getSeconds();
     const minutes = time.getMinutes();
@@ -46,10 +53,6 @@ const Clock: React.FC = () => {
     const secondDeg = (seconds / 60) * 360;
     const minuteDeg = ((minutes + seconds / 60) / 60) * 360;
     const hourDeg = ((hours % 12 + minutes / 60) / 12) * 360;
-
-    // Determine QR URL (isolated per member via displaySettings, clamped to prevent QRCodeSVG RangeError)
-    const rawQr = displaySettings?.qrUrl?.trim() || "http://alkanmedya.com";
-    const qrUrlToDisplay = rawQr.length > 500 ? rawQr.slice(0, 500) : rawQr;
 
     return (
         <div style={{
@@ -69,13 +72,13 @@ const Clock: React.FC = () => {
             {/* Clock View */}
             <div style={{
                 transition: 'opacity 0.6s ease-in-out, transform 0.6s ease-in-out',
-                opacity: showingClock ? 1 : 0,
-                transform: showingClock ? 'scale(1)' : 'scale(0.95)',
-                position: showingClock ? 'relative' : 'absolute',
+                opacity: effectiveShowClock ? 1 : 0,
+                transform: effectiveShowClock ? 'scale(1)' : 'scale(0.95)',
+                position: effectiveShowClock ? 'relative' : 'absolute',
                 display: 'flex',
                 flexDirection: 'column',
                 alignItems: 'center',
-                pointerEvents: showingClock ? 'auto' : 'none'
+                pointerEvents: effectiveShowClock ? 'auto' : 'none'
             }}>
                 {/* Analog Clock */}
                 <div style={{
@@ -171,45 +174,47 @@ const Clock: React.FC = () => {
                 </div>
             </div>
 
-            {/* QR Code View */}
-            <div style={{
-                transition: 'opacity 0.6s ease-in-out, transform 0.6s ease-in-out',
-                opacity: showingClock ? 0 : 1,
-                transform: showingClock ? 'scale(0.95)' : 'scale(1)',
-                position: showingClock ? 'absolute' : 'relative',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'center',
-                pointerEvents: showingClock ? 'none' : 'auto',
-                top: 0, left: 0, right: 0, bottom: 0,
-            }}>
+            {/* QR Code View (yalnızca geçerli dükkan QR linki girilmişse render edilir) */}
+            {hasValidQr && (
                 <div style={{
-                    background: '#fff',
-                    padding: '8px',
-                    borderRadius: '8px',
-                    marginBottom: '15px',
-                    boxShadow: '0 4px 15px rgba(0,0,0,0.3)'
+                    transition: 'opacity 0.6s ease-in-out, transform 0.6s ease-in-out',
+                    opacity: effectiveShowClock ? 0 : 1,
+                    transform: effectiveShowClock ? 'scale(0.95)' : 'scale(1)',
+                    position: effectiveShowClock ? 'absolute' : 'relative',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    pointerEvents: effectiveShowClock ? 'none' : 'auto',
+                    top: 0, left: 0, right: 0, bottom: 0,
                 }}>
-                    <QRCodeSVG
-                        value={qrUrlToDisplay}
-                        size={130}
-                        level="M"
-                        includeMargin={false}
-                    />
+                    <div style={{
+                        background: '#fff',
+                        padding: '8px',
+                        borderRadius: '8px',
+                        marginBottom: '15px',
+                        boxShadow: '0 4px 15px rgba(0,0,0,0.3)'
+                    }}>
+                        <QRCodeSVG
+                            value={qrUrlToDisplay}
+                            size={130}
+                            level="M"
+                            includeMargin={false}
+                        />
+                    </div>
+                    <div style={{
+                        fontSize: '15px',
+                        color: '#F5D56E',
+                        fontWeight: 600,
+                        textAlign: 'center',
+                        lineHeight: '1.4',
+                        letterSpacing: '0.5px',
+                        textTransform: 'uppercase'
+                    }}>
+                        Bizi Telefondan<br />Takip Edin
+                    </div>
                 </div>
-                <div style={{
-                    fontSize: '15px',
-                    color: '#F5D56E',
-                    fontWeight: 600,
-                    textAlign: 'center',
-                    lineHeight: '1.4',
-                    letterSpacing: '0.5px',
-                    textTransform: 'uppercase'
-                }}>
-                    Bizi Telefondan<br />Takip Edin
-                </div>
-            </div>
+            )}
         </div>
     );
 };

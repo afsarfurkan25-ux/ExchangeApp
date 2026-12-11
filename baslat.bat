@@ -6,10 +6,7 @@ echo ===================================================
 echo.
 cd /d "%~dp0"
 
-echo Tarayici aciliyor: http://localhost:5173
-start http://localhost:5173
-
-echo Vite Dev Sunucusu calisiyor... (Kapatmak icin bu pencereyi kapatin)
-echo.
-npm run dev
+echo Vite Dev Sunucusu baslatiliyor... (Tarayici 3 sn icinde acilacak)
+start "" cmd /c "timeout /t 3 /nobreak >nul & start http://localhost:5173"
+call npm run dev
 pause

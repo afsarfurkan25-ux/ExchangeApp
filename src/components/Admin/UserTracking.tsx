@@ -234,9 +234,10 @@ const UserTracking: React.FC = () => {
             if (s.members?.role === 'Admin') rolLabel = 'admin';
             if (s.members?.role === 'Yönetici') rolLabel = 'yonetici';
 
-            const aktif = s.is_active && (nowMs - loginDate.getTime()) / 3600000 < 8;
+            // 08:00 - 20:00 (12+ saat) Android TV oturumlarını 8. saatte yapay olarak kapatma (5.4)
+            const aktif = Boolean(s.is_active && !logoutDate);
             const sure = aktif
-                ? 'Devam ediyor'
+                ? fmtDuration(Math.max(0, nowMs - loginDate.getTime())) + ' (Aktif)'
                 : logoutDate
                     ? fmtDuration(logoutDate.getTime() - loginDate.getTime())
                     : '—';
@@ -292,9 +293,7 @@ const UserTracking: React.FC = () => {
     return (
         <div id="ut-root">
             <style>{`
-                @import url('https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600&family=DM+Sans:wght@300;400;500;600&family=DM+Mono:wght@400;500&display=swap');
-
-                #ut-root { font-family: 'DM Sans', -apple-system, sans-serif; color: #e2e8f0; width: 100%; }
+                #ut-root { font-family: var(--font-sans, 'DM Sans', -apple-system, sans-serif); color: #e2e8f0; width: 100%; }
                 #ut-root * { box-sizing: border-box; }
 
                 /* ──── HEADER ──── */
@@ -641,7 +640,7 @@ const UserTracking: React.FC = () => {
                                 <div key={a.id} className="at-activity-row" style={{ animationDelay: `${i * 0.03}s` }}>
                                     <div className="at-act-time">{a.zaman}</div>
                                     <div className="at-act-icon">{a.ikon}</div>
-                                    <div className="at-act-text" dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(a.metin) }} />
+                                    <div className="at-act-text" dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(a.metin, { ALLOWED_TAGS: ['span'], ALLOWED_ATTR: ['class'] }) }} />
                                     {a.tip === 'giris' && <span className="at-act-badge at-b-giris">🔑 Giriş</span>}
                                     {a.tip === 'cikis' && <span className="at-act-badge at-b-cikis">🚪 Çıkış</span>}
                                     {a.tip === 'fiyat' && <span className="at-act-badge at-b-fiyat">✏️ Fiyat</span>}

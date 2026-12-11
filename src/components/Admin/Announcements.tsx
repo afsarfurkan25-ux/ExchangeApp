@@ -49,10 +49,8 @@ const Announcements: React.FC = () => {
 
     const handleClearAll = async () => {
         if (!window.confirm('Tüm duyuruları silmek istediğinize emin misiniz?')) return;
-        for (const a of announcements) {
-            await deleteAnnouncement(a.id);
-        }
-    }
+        await Promise.all(announcements.map(a => deleteAnnouncement(a.id)));
+    };
 
     const getTypeInfo = (t: string) => {
         switch (t) {
@@ -68,7 +66,6 @@ const Announcements: React.FC = () => {
         { id: 'Tüm Üyeler', icon: '👑', label: 'Tüm Üyeler' },
         { id: 'Yöneticiler', icon: '🛡️', label: 'Yöneticiler' },
         { id: 'Standart Üye', icon: '👤', label: 'Standart Üye' },
-        { id: 'Teknisyen', icon: '🔧', label: 'Teknisyen' }
     ];
 
     const types: AnnouncementType[] = ['onemli', 'uyari', 'bilgi', 'basari', 'duyuru'];

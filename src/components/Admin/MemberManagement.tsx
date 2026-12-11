@@ -257,7 +257,7 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
                                             <div className="member-avatar" style={{ background: getAvatarColor(member.name) }}>{initials}</div>
                                             <div style={{ width: '100%' }}>
                                                 <div className="member-name-input" style={{ padding: '2px 0' }}>{member.name}</div>
-                                                <div className="member-email">{member.username}@afsar.local</div>
+                                                <div className="member-email">{member.email || `${member.username}@kurmatik.local`}</div>
                                             </div>
                                         </div>
                                     </div>
@@ -364,20 +364,22 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
                                         return;
                                     }
                                     if (editPwNew) {
-                                        if (editPwNew.length < 8) { setEditPwError('Yeni şifre en az 8 karakter olmalı.'); return; }
+                                        const pwCheck = validatePasswordStrength(editPwNew);
+                                        if (!pwCheck.isValid) { setEditPwError(pwCheck.message); return; }
                                         if (editPwNew !== editPwConfirm) { setEditPwError('Şifreler eşleşmiyor.'); return; }
                                     }
                                     setEditPwSaving(true);
-                                    const { error: updErr } = await supabase
+                                    const { data: updRows, error: updErr } = await supabase
                                         .from('members')
                                         .update({
                                             name: editName.trim(),
                                             username: editUsername.trim(),
                                             shop_name: editShopName.trim() || null,
                                         })
-                                        .eq('id', editMemberId!);
-                                    if (updErr) {
-                                        setEditPwError('Bilgiler güncellenemedi: ' + updErr.message);
+                                        .eq('id', editMemberId!)
+                                        .select('id');
+                                    if (updErr || !updRows || updRows.length === 0) {
+                                        setEditPwError('Bilgiler güncellenemedi: ' + (updErr?.message || 'Yetki sınırı (RLS)'));
                                         setEditPwSaving(false);
                                         return;
                                     }

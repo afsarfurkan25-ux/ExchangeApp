@@ -19,7 +19,7 @@ import HistoryPanel from './HistoryPanel';
 import MemberManagement from './MemberManagement';
 import RateManagement from './RateManagement';
 import { supabase } from '../../supabaseClient';
-import { validateRateList } from '../../utils/priceGuard';
+import { validateRateList, parseTurkishPrice } from '../../utils/priceGuard';
 
 const Dashboard: React.FC = () => {
     const navigate = useNavigate();
@@ -40,6 +40,10 @@ const Dashboard: React.FC = () => {
         setIsRefreshing(true);
         try {
             await refreshAllData();
+            setSettingsDirty(false);
+            setRatesDirty(false);
+            setTickerDirty(false);
+            setMembersDirty(false);
             setRefreshSuccess(true);
             if (window.location.hostname.includes('vercel.app') || window.location.hostname.includes('kurmatik.net')) {
                 refreshTimersRef.current.push(setTimeout(() => {
@@ -58,9 +62,15 @@ const Dashboard: React.FC = () => {
     const [localShopName, setLocalShopName] = useState(settings.shopName);
     const [localTicker, setLocalTicker] = useState(settings.scrollingText);
     const [localQrUrl, setLocalQrUrl] = useState(settings.qrUrl || "");
+    const [localIsApiMode, setLocalIsApiMode] = useState<boolean>(Boolean(settings.isApiMode));
+    const [localMargin, setLocalMargin] = useState<string>(String(settings.margin ?? 0));
     const [localRates, setLocalRates] = useState(rates);
     const [localTickerItems, setLocalTickerItems] = useState(tickerItems);
     const [localMembers, setLocalMembers] = useState(members);
+    const [settingsDirty, setSettingsDirty] = useState(false);
+    const [ratesDirty, setRatesDirty] = useState(false);
+    const [tickerDirty, setTickerDirty] = useState(false);
+    const [membersDirty, setMembersDirty] = useState(false);
     const [activeTab, setActiveTab] = useState<'home' | 'rates' | 'members' | 'history' | 'user_tracking' | 'kar_hesaplama' | 'announcements'>('home');
     const [isSidebarOpen, setIsSidebarOpen] = useState(true);
 
@@ -73,7 +83,7 @@ const Dashboard: React.FC = () => {
 
     const animatePercent = () => {
         setPercentAnim(true);
-        setTimeout(() => setPercentAnim(false), 150);
+        refreshTimersRef.current.push(setTimeout(() => setPercentAnim(false), 150));
     };
 
     const handlePercentIncrease = () => {
@@ -104,8 +114,8 @@ const Dashboard: React.FC = () => {
     const [buyOverlayAnim, setBuyOverlayAnim] = useState(false);
     const [sellOverlayAnim, setSellOverlayAnim] = useState(false);
 
-    const animateBuy = () => { setBuyAnim(true); setTimeout(() => setBuyAnim(false), 150); };
-    const animateSell = () => { setSellAnim(true); setTimeout(() => setSellAnim(false), 150); };
+    const animateBuy = () => { setBuyAnim(true); refreshTimersRef.current.push(setTimeout(() => setBuyAnim(false), 150)); };
+    const animateSell = () => { setSellAnim(true); refreshTimersRef.current.push(setTimeout(() => setSellAnim(false), 150)); };
 
 
 
@@ -159,25 +169,9 @@ const Dashboard: React.FC = () => {
     const roleBadge = getRoleBadge(currentUser?.role || 'Admin');
 
     const parsePrice = (priceStr: string | number) => {
-        if (typeof priceStr === 'number') return priceStr;
-        let str = priceStr.toString().trim();
-        if (str === '' || str === '-') return 0;
-
-        // Handle Turkish format: 1.234,56 -> 1234.56
-        // If it contains both dot and comma, it's definitely Turkish grouping
-        if (str.includes('.') && str.includes(',')) {
-            str = str.replace(/\./g, '').replace(',', '.');
-        }
-        // If it contains only comma, it's likely the decimal separator
-        else if (str.includes(',')) {
-            // Check if it's like "1,000" (thousands) vs "1,00" (decimal)
-            // In Turkish "1.000,00" -> comma is decimal.
-            // If there's only one comma and it's 2 digits from end, it's decimal.
-            str = str.replace(',', '.');
-        }
-
-        const parsed = parseFloat(str);
-        return isNaN(parsed) ? 0 : parsed;
+        if (typeof priceStr === 'number') return Number.isFinite(priceStr) ? priceStr : 0;
+        const parsed = parseTurkishPrice(String(priceStr));
+        return parsed !== null ? parsed : 0;
     };
 
 
@@ -201,32 +195,42 @@ const Dashboard: React.FC = () => {
         }
     }, [activeTab, refreshTables]);
 
-    // Sync local editable states cleanly when context references update (no cascading effect)
+    // Sync local editable states cleanly when context references update (preserving unsaved dirty edits — BUG-01)
     const [prevMembers, setPrevMembers] = useState(members);
     if (prevMembers !== members) {
         setPrevMembers(members);
-        setLocalMembers(members);
+        if (!membersDirty) {
+            setLocalMembers(members);
+        }
     }
 
     const [prevSettings, setPrevSettings] = useState(settings);
     if (prevSettings !== settings) {
         setPrevSettings(settings);
-        setLocalShopName(settings.shopName);
-        setLocalTicker(settings.scrollingText);
-        setLocalQrUrl(settings.qrUrl || "");
-        setLocalFontSize(settings.displayFontSize || 100);
+        if (!settingsDirty) {
+            setLocalShopName(settings.shopName);
+            setLocalTicker(settings.scrollingText);
+            setLocalQrUrl(settings.qrUrl || "");
+            setLocalFontSize(settings.displayFontSize || 100);
+            setLocalIsApiMode(Boolean(settings.isApiMode));
+            setLocalMargin(String(settings.margin ?? 0));
+        }
     }
 
     const [prevRates, setPrevRates] = useState(rates);
     if (prevRates !== rates) {
         setPrevRates(rates);
-        setLocalRates(rates);
+        if (!ratesDirty) {
+            setLocalRates(rates);
+        }
     }
 
     const [prevTickerItems, setPrevTickerItems] = useState(tickerItems);
     if (prevTickerItems !== tickerItems) {
         setPrevTickerItems(tickerItems);
-        setLocalTickerItems(tickerItems);
+        if (!tickerDirty) {
+            setLocalTickerItems(tickerItems);
+        }
     }
 
 
@@ -307,37 +311,43 @@ const Dashboard: React.FC = () => {
         }
 
         setLocalRates(check.sanitized);
-        return await updateRates(check.sanitized);
+        const ok = await updateRates(check.sanitized);
+        if (ok) {
+            setRatesDirty(false);
+        }
+        return ok;
     };
 
     const handleBuySave = async () => {
         const amount = bulkBuyAmount;
         const newRates = localRates.map(rate => ({
             ...rate,
-            buy: (parsePrice(rate.buy) + amount).toFixed(2)
+            buy: (parsePrice(rate.buy) + amount).toFixed(2),
+            isManual: true,
         }));
         const ok = await saveCalculatedRates(newRates);
         if (!ok) return;
         setBulkBuyAmount(0);
         setBuyOverlayAnim(true);
-        setTimeout(() => setBuyOverlayAnim(false), 1500);
+        refreshTimersRef.current.push(setTimeout(() => setBuyOverlayAnim(false), 1500));
     };
 
     const handleSellSave = async () => {
         const amount = bulkSellAmount;
         const newRates = localRates.map(rate => ({
             ...rate,
-            sell: (parsePrice(rate.sell) + amount).toFixed(2)
+            sell: (parsePrice(rate.sell) + amount).toFixed(2),
+            isManual: true,
         }));
         const ok = await saveCalculatedRates(newRates);
         if (!ok) return;
         setBulkSellAmount(0);
         setSellOverlayAnim(true);
-        setTimeout(() => setSellOverlayAnim(false), 1500);
+        refreshTimersRef.current.push(setTimeout(() => setSellOverlayAnim(false), 1500));
     };
 
     const handleBulkUpdate = async () => {
-        const percentVal = parseFloat(bulkPercentage);
+        const percentVal = parseTurkishPrice(bulkPercentage) ?? NaN;
         if (isNaN(percentVal) || percentVal === 0) {
             alert('Lütfen 0\'dan farklı bir yüzde giriniz.');
             return;
@@ -374,28 +384,43 @@ const Dashboard: React.FC = () => {
             return {
                 ...rate,
                 buy: formatPrice(newBuy),
-                sell: formatPrice(newSell)
+                sell: formatPrice(newSell),
+                isManual: true,
             };
         });
 
         const ok = await saveCalculatedRates(newRates);
         if (!ok) return;
         setUpdateOverlayAnim(true);
-        setTimeout(() => setUpdateOverlayAnim(false), 1500);
+        refreshTimersRef.current.push(setTimeout(() => setUpdateOverlayAnim(false), 1500));
     };
 
     const handleSaveSettings = async () => {
-        // Önce kurların matematiksel geçerliliğini doğrula
+        const parsedMargin = Number(String(localMargin).replace(',', '.'));
+        if (!Number.isFinite(parsedMargin) || parsedMargin <= -100 || parsedMargin >= 100) {
+            alert('Merkez genel marj değeri -100 ile +100 arasında geçerli bir sayı olmalıdır.');
+            return;
+        }
+
+        // 1. Önce kurların matematiksel geçerliliğini doğrula ve kaydet
         const ratesOk = await saveCalculatedRates(localRates);
         if (!ratesOk) return;
 
-        updateSettings({
+        // 2. Merkez ayarları kaydet ve sonucu bekle
+        const settingsOk = await updateSettings({
             ...settings,
             shopName: localShopName,
             scrollingText: localTicker,
             qrUrl: localQrUrl,
             displayFontSize: localFontSize,
+            isApiMode: localIsApiMode,
+            margin: parsedMargin,
         });
+        if (!settingsOk) {
+            alert('Genel ayarlar veritabanına kaydedilemedi.');
+            return;
+        }
+        setSettingsDirty(false);
 
         if (currentUser?.name) {
             const userKey = `userPanelSettings_${currentUser.name}`;
@@ -407,8 +432,17 @@ const Dashboard: React.FC = () => {
             localStorage.setItem(userKey, JSON.stringify(userSettings));
         }
 
-        updateTickerItems(localTickerItems);
-        updateMembers(localMembers);
+        // 3. Alt bant verilerini kaydet ve sonucu bekle
+        const tickerOk = await updateTickerItems(localTickerItems);
+        if (!tickerOk) return;
+        setTickerDirty(false);
+
+        // 4. Yalnızca üyelerde değişiklik yapıldıysa üyeleri kaydet (gereksiz yazmayı önle)
+        if (membersDirty || activeTab === 'members') {
+            const membersOk = await updateMembers(localMembers);
+            if (!membersOk) return;
+            setMembersDirty(false);
+        }
 
         // Populate summary and show popup
         setSavePopupSummary(
@@ -431,6 +465,7 @@ const Dashboard: React.FC = () => {
             ...(field === 'buy' || field === 'sell' ? { isManual: true } : {}),
         };
         setLocalRates(newRates);
+        setRatesDirty(true);
     };
 
     // --- Item Reordering Logic ---
@@ -444,6 +479,7 @@ const Dashboard: React.FC = () => {
         [newRates[index], newRates[targetIndex]] = [newRates[targetIndex], newRates[index]];
 
         setLocalRates(newRates);
+        setRatesDirty(true);
     };
 
     const moveTicker = (index: number, direction: 'left' | 'right') => {
@@ -456,26 +492,25 @@ const Dashboard: React.FC = () => {
         [newItems[index], newItems[targetIndex]] = [newItems[targetIndex], newItems[index]];
 
         setLocalTickerItems(newItems);
+        setTickerDirty(true);
     };
 
     const handleTickerChange = (index: number, field: string, value: string | boolean) => {
         const newItems = [...localTickerItems];
         const updatedItem = { ...newItems[index], [field]: value };
 
-        // Auto-calculate direction and percentage if value changes
+        // Auto-calculate direction and percentage if value changes (Türkçe binlik/ondalık uyumlu — BUG-02)
         if (field === 'value') {
-            const newVal = parseFloat(value as string);
-            // Use existing value from DB if available, otherwise use 0 (for new items)
+            const newVal = parseTurkishPrice(String(value));
             const baseItem = tickerItems[index];
-            const baseVal = baseItem ? parseFloat(baseItem.value) : 0;
+            const baseVal = baseItem ? parseTurkishPrice(baseItem.value) : null;
 
-            if (!isNaN(newVal) && !isNaN(baseVal) && baseVal !== 0) {
+            if (newVal !== null && baseVal !== null && baseVal !== 0) {
                 const diff = newVal - baseVal;
                 const percent = (diff / baseVal) * 100;
                 updatedItem.isUp = diff >= 0;
                 updatedItem.change = (diff >= 0 ? '+' : '') + percent.toFixed(2) + '%';
             } else if (!baseItem) {
-                // New item, no base value to compare
                 updatedItem.change = '0.00%';
                 updatedItem.isUp = true;
             }
@@ -483,27 +518,29 @@ const Dashboard: React.FC = () => {
 
         newItems[index] = updatedItem;
         setLocalTickerItems(newItems);
+        setTickerDirty(true);
     };
 
 
 
     const handleAddRate = () => {
         const newRate: Rate = {
-            id: Math.floor(Math.random() * 2000000000), // Temporary ID until saved to DB
             name: 'Yeni Ürün',
             buy: '100.00',
             sell: '105.00',
-            type: 'gold', // Default type
+            type: 'gold',
             change: '0.00',
-            isVisible: true
+            isVisible: true,
         };
         setLocalRates([...localRates, newRate]);
+        setRatesDirty(true);
     };
 
     const handleDeleteRate = (index: number) => {
         if (window.confirm('Bu ürünü silmek istediğinize emin misiniz?')) {
             const newRates = localRates.filter((_, i) => i !== index);
             setLocalRates(newRates);
+            setRatesDirty(true);
         }
     };
 
@@ -511,43 +548,46 @@ const Dashboard: React.FC = () => {
         const newRates = [...localRates];
         newRates[index] = { ...newRates[index], isVisible: !newRates[index].isVisible };
         setLocalRates(newRates);
+        setRatesDirty(true);
     };
 
     // Ticker Management Handlers
     const handleAddTickerItem = () => {
         const newItem: TickerItem = {
-            name: '',
-            value: '0',
+            name: 'Yeni Veri',
+            value: '100.00',
             change: '0.00%',
             isUp: true,
-            isVisible: true
+            isVisible: true,
         };
         setLocalTickerItems([...localTickerItems, newItem]);
+        setTickerDirty(true);
     };
 
     const handleDeleteTickerItem = (index: number) => {
         const newItems = localTickerItems.filter((_, i) => i !== index);
         setLocalTickerItems(newItems);
+        setTickerDirty(true);
     };
 
     const handleToggleTickerItemVisibility = (index: number) => {
         const newItems = [...localTickerItems];
         newItems[index] = { ...newItems[index], isVisible: !newItems[index].isVisible };
         setLocalTickerItems(newItems);
+        setTickerDirty(true);
     };
 
 
 
     const handleMemberChange = (index: number, field: string, value: string) => {
-        // Prevent editing Admin User (username: admin)
         if (localMembers[index].username === 'admin' || localMembers[index].role === 'Admin') {
-            // Optional: Allow changing password maybe? For now lock everything as requested
             return;
         }
 
         const newMembers = [...localMembers];
         newMembers[index] = { ...newMembers[index], [field]: value };
         setLocalMembers(newMembers);
+        setMembersDirty(true);
     };
 
 
@@ -583,15 +623,11 @@ const Dashboard: React.FC = () => {
     };
 
     const handleLogout = async () => {
-        const wantsToQuit = window.confirm('Tamamen uygulamadan çıkmak istiyor musunuz?\n\nTamam = Uygulamayı Kapat\nİptal = Sadece Oturumu Kapat (Giriş Ekranına Dön)');
-
-        await logoutUser();
-
-        if (wantsToQuit) {
-            window.close();
-        } else {
-            navigate('/login');
+        if (!window.confirm('Oturumu kapatmak istediğinize emin misiniz?')) {
+            return;
         }
+        await logoutUser();
+        navigate('/login');
     };
 
     const toggleSelectMember = (id: string) => {
@@ -669,11 +705,15 @@ const Dashboard: React.FC = () => {
             setLocalTicker={setLocalTicker}
             localQrUrl={localQrUrl}
             setLocalQrUrl={setLocalQrUrl}
+            localIsApiMode={localIsApiMode}
+            setLocalIsApiMode={setLocalIsApiMode}
+            localMargin={localMargin}
+            setLocalMargin={setLocalMargin}
+            markSettingsDirty={() => setSettingsDirty(true)}
+            markRatesDirty={() => setRatesDirty(true)}
             handleSaveSettings={handleSaveSettings}
             localFontSize={localFontSize}
             setLocalFontSize={setLocalFontSize}
-            settings={settings}
-            updateSettings={updateSettings}
             localRates={localRates}
             setLocalRates={setLocalRates}
             handleRateChange={handleRateChange}
@@ -1058,7 +1098,10 @@ const Dashboard: React.FC = () => {
                     {activeTab === 'members' && (
                         <MemberManagement
                             localMembers={localMembers}
-                            setLocalMembers={setLocalMembers}
+                            setLocalMembers={(updater) => {
+                                setLocalMembers(updater);
+                                setMembersDirty(true);
+                            }}
                             selectedMemberIds={selectedMemberIds}
                             memberSearch={memberSearch}
                             setMemberSearch={setMemberSearch}

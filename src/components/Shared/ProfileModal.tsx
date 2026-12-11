@@ -3,6 +3,7 @@ import { useExchange } from '../../hooks/useExchange';
 import { supabase } from '../../supabaseClient';
 import { useNavigate } from 'react-router-dom';
 import * as bcrypt from 'bcryptjs';
+import { validateEmail } from '../../utils/validation';
 
 interface ProfileModalProps {
     isOpen: boolean;
@@ -88,6 +89,10 @@ const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) => {
             setInfoError('Ad Soyad boş bırakılamaz.');
             return;
         }
+        if (editEmail.trim() && !validateEmail(editEmail.trim())) {
+            setInfoError('Lütfen geçerli bir e-posta adresi girin.');
+            return;
+        }
 
         setInfoSaving(true);
         const success = await updateCurrentMemberProfile({
@@ -122,27 +127,42 @@ const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) => {
             return;
         }
 
-        // Şifre alanı güvenlik nedeniyle tarayıcı oturumunda saklanmaz; anlık olarak doğrula
-        let storedPw = currentUser.password;
-        if (!storedPw) {
-            const { data: pwRow } = await supabase
-                .from('members')
-                .select('password')
-                .eq('id', currentUser.id)
-                .maybeSingle();
-            storedPw = (pwRow?.password as string | undefined) || '';
+        // Eski şifreyi önce güvenli sunucu RPC fonksiyonu üzerinden doğrula (SEC-01 uyumu)
+        let oldPasswordMatch = false;
+        let rpcChecked = false;
+        if (typeof supabase.rpc === 'function') {
+            const { data: rpcRows, error: rpcErr } = await supabase.rpc('verify_member_credentials', {
+                p_identifier: currentUser.username,
+                p_password: pwOld,
+            });
+            if (!rpcErr) {
+                rpcChecked = true;
+                const rows = Array.isArray(rpcRows) ? rpcRows : (rpcRows ? [rpcRows] : []);
+                oldPasswordMatch = rows.length > 0;
+            }
         }
 
-        let oldPasswordMatch = false;
-        if (storedPw) {
-            const isHashed = storedPw.startsWith('$2');
-            oldPasswordMatch = isHashed
-                ? await bcrypt.compare(pwOld, storedPw)
-                : pwOld === storedPw;
-        } else {
-            const memberEmail = currentUser.email || `${currentUser.username}@kurmatik.local`;
-            const { data: authCheck } = await supabase.auth.signInWithPassword({ email: memberEmail, password: pwOld });
-            oldPasswordMatch = Boolean(authCheck?.user);
+        if (!rpcChecked) {
+            let storedPw = currentUser.password;
+            if (!storedPw) {
+                const { data: pwRow } = await supabase
+                    .from('members')
+                    .select('password')
+                    .eq('id', currentUser.id)
+                    .maybeSingle();
+                storedPw = (pwRow?.password as string | undefined) || '';
+            }
+
+            if (storedPw) {
+                const isHashed = storedPw.startsWith('$2');
+                oldPasswordMatch = isHashed
+                    ? await bcrypt.compare(pwOld, storedPw)
+                    : pwOld === storedPw;
+            } else {
+                const memberEmail = currentUser.email || `${currentUser.username}@kurmatik.local`;
+                const { data: authCheck } = await supabase.auth.signInWithPassword({ email: memberEmail, password: pwOld });
+                oldPasswordMatch = Boolean(authCheck?.user);
+            }
         }
 
         if (!oldPasswordMatch) {

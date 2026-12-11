@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import './PriceAlerts.css';
 import type { LiveMarketRate } from '../../context/ExchangeContext';
+import { useExchange } from '../../hooks/useExchange';
 
 interface PriceAlertsProps {
     /** Ingestion servisinin yazdığı ham piyasa kotaları (live_rates tablosu). */
@@ -36,6 +37,7 @@ interface ProductInfo {
     current: number;
     prev: number | null;
     change: number;
+    isStale: boolean;
 }
 
 interface PopupAlarmItem {
@@ -59,11 +61,14 @@ interface StoredAlarmRaw {
 }
 
 const PriceAlerts: React.FC<PriceAlertsProps> = ({ liveRates, lastUpdate, error }) => {
+    const { currentUser } = useExchange();
+    const alarmStorageKey = `price_alarms_${currentUser?.id || 'guest'}`;
+
     // State
     const [prices, setPrices] = useState<{ [key: string]: ProductInfo }>({});
     const [alarms, setAlarms] = useState<Alarm[]>(() => {
         try {
-            const savedAlarms = localStorage.getItem('price_alarms');
+            const savedAlarms = localStorage.getItem(alarmStorageKey) ?? localStorage.getItem('price_alarms');
             if (savedAlarms) {
                 const parsed = JSON.parse(savedAlarms) as StoredAlarmRaw[];
                 if (Array.isArray(parsed)) {
@@ -102,10 +107,10 @@ const PriceAlerts: React.FC<PriceAlertsProps> = ({ liveRates, lastUpdate, error 
     const prevPricesRef = useRef<{ [key: string]: number }>({});
     const initialLoadDone = useRef(false);
 
-    // Save alarms to localStorage
+    // Save alarms to localStorage (scoped per user)
     useEffect(() => {
-        localStorage.setItem('price_alarms', JSON.stringify(alarms));
-    }, [alarms]);
+        localStorage.setItem(alarmStorageKey, JSON.stringify(alarms));
+    }, [alarmStorageKey, alarms]);
 
     const sendPushNotification = useCallback((title: string, body: string) => {
         if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
@@ -240,22 +245,24 @@ const PriceAlerts: React.FC<PriceAlertsProps> = ({ liveRates, lastUpdate, error 
 
         const hasGram = px('HAS');
 
-        const definitions: { key: string; name: string; cat: string; val: number | null }[] = [
-            { key: 'HAS_GRAM',   name: '24 Ayar (Has) Gram', cat: 'Altın', val: hasGram },
-            { key: '22_AYAR',    name: '22 Ayar Bilezik',    cat: 'Altın', val: px('AYAR22') },
-            { key: '18_AYAR',    name: '18 Ayar',            cat: 'Altın', val: hasGram === null ? null : hasGram * 0.750 },
-            { key: '14_AYAR',    name: '14 Ayar',            cat: 'Altın', val: px('AYAR14') },
-            { key: 'GRAM_ALTIN', name: 'Gram Altın',         cat: 'Altın', val: hasGram },
-            { key: 'CEYREK',     name: 'Çeyrek Altın',       cat: 'Altın', val: px('CEYREK') },
-            { key: 'YARIM',      name: 'Yarım Altın',        cat: 'Altın', val: px('YARIM') },
-            { key: 'TAM',        name: 'Tam Altın',          cat: 'Altın', val: px('TAM') },
-            { key: 'CUMHURIYET', name: 'Cumhuriyet Altını',  cat: 'Altın', val: px('ATA') },
-            { key: 'ATA',        name: 'Ata Altın',          cat: 'Altın', val: px('ATA') },
-            { key: 'GREMSE',     name: 'Gremse (2.5)',       cat: 'Altın', val: px('GREMSE') },
-            { key: 'GUMUS',      name: 'Gümüş (Gram)',       cat: 'Gümüş', val: px('GUMUS') },
-            { key: 'USD',        name: 'Amerikan Doları',    cat: 'Döviz', val: px('USD') },
-            { key: 'EUR',        name: 'Euro',               cat: 'Döviz', val: px('EUR') },
-            { key: 'GBP',        name: 'İngiliz Sterlini',   cat: 'Döviz', val: px('GBP') },
+        const staleOf = (symbol: string): boolean => Boolean(bySymbol.get(symbol)?.is_stale);
+
+        const definitions: { key: string; name: string; cat: string; val: number | null; stale: boolean }[] = [
+            { key: 'HAS_GRAM',   name: '24 Ayar (Has) Gram', cat: 'Altın', val: hasGram, stale: staleOf('HAS') },
+            { key: '22_AYAR',    name: '22 Ayar Bilezik',    cat: 'Altın', val: px('AYAR22'), stale: staleOf('AYAR22') },
+            { key: '18_AYAR',    name: '18 Ayar',            cat: 'Altın', val: hasGram === null ? null : hasGram * 0.750, stale: staleOf('HAS') },
+            { key: '14_AYAR',    name: '14 Ayar',            cat: 'Altın', val: px('AYAR14'), stale: staleOf('AYAR14') },
+            { key: 'GRAM_ALTIN', name: 'Gram Altın',         cat: 'Altın', val: hasGram, stale: staleOf('HAS') },
+            { key: 'CEYREK',     name: 'Çeyrek Altın',       cat: 'Altın', val: px('CEYREK'), stale: staleOf('CEYREK') },
+            { key: 'YARIM',      name: 'Yarım Altın',        cat: 'Altın', val: px('YARIM'), stale: staleOf('YARIM') },
+            { key: 'TAM',        name: 'Tam Altın',          cat: 'Altın', val: px('TAM'), stale: staleOf('TAM') },
+            { key: 'CUMHURIYET', name: 'Cumhuriyet Altını',  cat: 'Altın', val: px('ATA'), stale: staleOf('ATA') },
+            { key: 'ATA',        name: 'Ata Altın',          cat: 'Altın', val: px('ATA'), stale: staleOf('ATA') },
+            { key: 'GREMSE',     name: 'Gremse (2.5)',       cat: 'Altın', val: px('GREMSE'), stale: staleOf('GREMSE') },
+            { key: 'GUMUS',      name: 'Gümüş (Gram)',       cat: 'Gümüş', val: px('GUMUS'), stale: staleOf('GUMUS') },
+            { key: 'USD',        name: 'Amerikan Doları',    cat: 'Döviz', val: px('USD'), stale: staleOf('USD') },
+            { key: 'EUR',        name: 'Euro',               cat: 'Döviz', val: px('EUR'), stale: staleOf('EUR') },
+            { key: 'GBP',        name: 'İngiliz Sterlini',   cat: 'Döviz', val: px('GBP'), stale: staleOf('GBP') },
         ].filter(d => d.val !== null);
 
         const newPrices: { [key: string]: ProductInfo } = {};
@@ -268,7 +275,8 @@ const PriceAlerts: React.FC<PriceAlertsProps> = ({ liveRates, lastUpdate, error 
                 cat: d.cat,
                 current: val,
                 prev: prev,
-                change: prev !== null && prev !== 0 ? ((val - prev) / prev) * 100 : 0
+                change: prev !== null && prev !== 0 ? ((val - prev) / prev) * 100 : 0,
+                isStale: d.stale,
             };
             prevPricesRef.current[d.key] = val;
         });
@@ -558,7 +566,11 @@ const PriceAlerts: React.FC<PriceAlertsProps> = ({ liveRates, lastUpdate, error 
                                                 </div>
                                             </div>
                                             <div className="pa-pt-durum">
-                                                <span className="pa-durum-badge pa-durum-live">CANLI</span>
+                                                {p.isStale ? (
+                                                    <span className="pa-durum-badge" style={{ background: 'rgba(245, 158, 11, 0.15)', color: '#F59E0B', border: '1px solid rgba(245, 158, 11, 0.35)' }}>BAYAT</span>
+                                                ) : (
+                                                    <span className="pa-durum-badge pa-durum-live">CANLI</span>
+                                                )}
                                             </div>
                                         </div>
                                     );

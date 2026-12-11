@@ -104,13 +104,14 @@ const RateTable: React.FC<RateTableProps> = ({ rates }) => {
     const goldRates = rates.filter(r => r.type === 'gold' && r.isVisible !== false);
     const currencyRates = rates.filter(r => r.type === 'currency' && r.isVisible !== false);
 
-    // Otomatik beslenen satırların ve ağ bağlantısının bayatlık durumu
-    const tracked = rates.filter(r => r.isStale !== undefined);
+    // Otomatik beslenen satırların, API modunun ve ağ bağlantısının gerçek durumu (BUG-08)
+    const tracked = rates.filter(r => Boolean(r.liveSymbol) && !r.isManual);
     const staleCount = tracked.filter(r => r.isStale).length;
     const liveStatus =
         isOffline ? { label: 'ÇEVRİMDIŞI — ÖNBELLEK', color: '#F59E0B', blink: true }
-        : isStaleOrOffline || (tracked.length > 0 && staleCount === tracked.length) ? { label: 'PİYASA KAPALI / ÇEVRİMDIŞI', color: '#F59E0B', blink: false }
-        : tracked.length === 0 ? { label: 'MANUEL', color: '#8B97B8', blink: false }
+        : isStaleOrOffline ? { label: 'PİYASA KAPALI / ÇEVRİMDIŞI', color: '#F59E0B', blink: false }
+        : !displaySettings.isApiMode ? { label: 'MANUEL MOD', color: '#8B97B8', blink: false }
+        : (tracked.length > 0 && staleCount === tracked.length) ? { label: 'PİYASA KAPALI / ÇEVRİMDIŞI', color: '#F59E0B', blink: false }
         : staleCount > 0 ? { label: 'KISMİ GECİKME', color: '#F59E0B', blink: true }
         : { label: 'CANLI', color: '#22C55E', blink: true };
 

@@ -2,7 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useExchange } from '../../hooks/useExchange';
 import { supabase } from '../../supabaseClient';
-import { validateEmail } from '../../utils/validation';
+import * as bcrypt from 'bcryptjs';
+import { validateEmail, validatePasswordStrength } from '../../utils/validation';
 
 const Login: React.FC = () => {
     const savedRememberMe = localStorage.getItem('kurmatik_remember_me') === 'true';
@@ -20,8 +21,29 @@ const Login: React.FC = () => {
     const [forgotPwStatus, setForgotPwStatus] = useState<{ type: 'success' | 'error' | null, message: string }>({ type: null, message: '' });
     const [forgotPwLoading, setForgotPwLoading] = useState(false);
 
+    // Password Recovery State (when user clicks the reset link from their email)
+    const [showResetModal, setShowResetModal] = useState(false);
+    const [resetNewPw, setResetNewPw] = useState('');
+    const [resetConfirmPw, setResetConfirmPw] = useState('');
+    const [resetStatus, setResetStatus] = useState<{ type: 'success' | 'error' | null; message: string }>({ type: null, message: '' });
+    const [resetLoading, setResetLoading] = useState(false);
+
     const navigate = useNavigate();
     const { currentUser, isAuthChecking, authenticateUser } = useExchange();
+
+    // Supabase PASSWORD_RECOVERY olayını yakala (e-posta bağlantısından dönüldüğünde)
+    useEffect(() => {
+        if (typeof supabase.auth?.onAuthStateChange !== 'function') return;
+        const { data: sub } = supabase.auth.onAuthStateChange((event) => {
+            if (event === 'PASSWORD_RECOVERY') {
+                setShowForgotPw(false);
+                setShowResetModal(true);
+            }
+        });
+        return () => {
+            sub?.subscription?.unsubscribe();
+        };
+    }, []);
 
     // Oturum zaten açıksa doğrudan panele yönlendir
     useEffect(() => {
@@ -100,6 +122,60 @@ const Login: React.FC = () => {
         } else {
             setForgotPwStatus({ type: 'success', message: 'Şifre sıfırlama bağlantısı e-posta adresinize gönderildi.' });
             setForgotPwEmail('');
+        }
+    };
+
+    const handleCompletePasswordReset = async (e: React.FormEvent) => {
+        e.preventDefault();
+        setResetStatus({ type: null, message: '' });
+
+        if (!resetNewPw || !resetConfirmPw) {
+            setResetStatus({ type: 'error', message: 'Lütfen yeni şifrenizi ve tekrarını girin.' });
+            return;
+        }
+        if (resetNewPw !== resetConfirmPw) {
+            setResetStatus({ type: 'error', message: 'Şifreler birbiriyle eşleşmiyor.' });
+            return;
+        }
+        const check = validatePasswordStrength(resetNewPw);
+        if (!check.isValid) {
+            setResetStatus({ type: 'error', message: check.message });
+            return;
+        }
+
+        setResetLoading(true);
+        try {
+            const { data: userRes, error: authErr } = await supabase.auth.updateUser({ password: resetNewPw });
+            if (authErr) {
+                setResetStatus({ type: 'error', message: 'Şifre güncellenemedi: ' + authErr.message });
+                setResetLoading(false);
+                return;
+            }
+
+            // members tablosundaki bcrypt şifresini de senkronize et (çift doğrulama tutarlılığı)
+            const authUser = userRes?.user;
+            if (authUser?.id || authUser?.email) {
+                const hashedPassword = await bcrypt.hash(resetNewPw, 10);
+                if (authUser.id) {
+                    await supabase.from('members').update({ password: hashedPassword }).eq('id', authUser.id);
+                }
+                if (authUser.email) {
+                    await supabase.from('members').update({ password: hashedPassword }).eq('email', authUser.email);
+                }
+            }
+
+            setResetStatus({ type: 'success', message: 'Şifreniz başarıyla güncellendi! Yeni şifrenizle giriş yapabilirsiniz.' });
+            setResetNewPw('');
+            setResetConfirmPw('');
+            setTimeout(() => {
+                setShowResetModal(false);
+                setResetStatus({ type: null, message: '' });
+            }, 1800);
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            setResetStatus({ type: 'error', message: 'Beklenmedik hata: ' + msg });
+        } finally {
+            setResetLoading(false);
         }
     };
 
@@ -485,6 +561,145 @@ const Login: React.FC = () => {
                                 onMouseOut={(e) => { e.currentTarget.style.filter = 'none'; }}
                             >
                                 {forgotPwLoading ? 'Gönderiliyor...' : 'Sıfırlama Linki Gönder'}
+                            </button>
+                        </form>
+                    </div>
+                </div>
+            )}
+
+            {/* Password Recovery Completion Modal */}
+            {showResetModal && (
+                <div style={{
+                    position: 'fixed',
+                    top: 0, left: 0, right: 0, bottom: 0,
+                    background: 'rgba(0,0,0,0.85)',
+                    backdropFilter: 'blur(4px)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    zIndex: 110
+                }}>
+                    <div style={{
+                        background: '#141C32',
+                        padding: '40px',
+                        borderRadius: '24px',
+                        border: '1px solid rgba(212, 167, 49, 0.25)',
+                        width: '100%',
+                        maxWidth: '440px',
+                        boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.7)',
+                        position: 'relative',
+                        textAlign: 'left'
+                    }}>
+                        <button
+                            type="button"
+                            onClick={() => { setShowResetModal(false); setResetStatus({ type: null, message: '' }); }}
+                            style={{
+                                position: 'absolute',
+                                top: '24px',
+                                right: '24px',
+                                background: 'rgba(255, 255, 255, 0.1)',
+                                border: 'none',
+                                borderRadius: '50%',
+                                width: '36px',
+                                height: '36px',
+                                color: '#8B97B8',
+                                cursor: 'pointer',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center'
+                            }}
+                        >
+                            ✕
+                        </button>
+
+                        <h3 style={{ color: '#F5D56E', margin: '0 0 12px 0', fontSize: '22px', fontWeight: 700 }}>
+                            Yeni Şifre Belirle
+                        </h3>
+                        <p style={{ color: '#C8D4E8', fontSize: '14px', marginBottom: '24px', lineHeight: 1.5 }}>
+                            Hesabınız için en az 8 karakter, büyük/küçük harf ve rakam içeren güçlü bir şifre belirleyin.
+                        </p>
+
+                        <form onSubmit={handleCompletePasswordReset} style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+                            <div>
+                                <label style={{ display: 'block', color: '#C8D4E8', fontSize: '12px', marginBottom: '8px', fontWeight: 700 }}>
+                                    YENİ ŞİFRE
+                                </label>
+                                <input
+                                    type="password"
+                                    required
+                                    value={resetNewPw}
+                                    onChange={(e) => setResetNewPw(e.target.value)}
+                                    placeholder="••••••••"
+                                    autoComplete="new-password"
+                                    style={{
+                                        width: '100%',
+                                        padding: '14px 16px',
+                                        background: '#f8fafc',
+                                        border: '2px solid rgba(212, 167, 49, 0.6)',
+                                        borderRadius: '12px',
+                                        color: '#0f172a',
+                                        outline: 'none',
+                                        boxSizing: 'border-box',
+                                        fontSize: '15px'
+                                    }}
+                                />
+                            </div>
+                            <div>
+                                <label style={{ display: 'block', color: '#C8D4E8', fontSize: '12px', marginBottom: '8px', fontWeight: 700 }}>
+                                    YENİ ŞİFRE TEKRAR
+                                </label>
+                                <input
+                                    type="password"
+                                    required
+                                    value={resetConfirmPw}
+                                    onChange={(e) => setResetConfirmPw(e.target.value)}
+                                    placeholder="••••••••"
+                                    autoComplete="new-password"
+                                    style={{
+                                        width: '100%',
+                                        padding: '14px 16px',
+                                        background: '#f8fafc',
+                                        border: '2px solid rgba(212, 167, 49, 0.6)',
+                                        borderRadius: '12px',
+                                        color: '#0f172a',
+                                        outline: 'none',
+                                        boxSizing: 'border-box',
+                                        fontSize: '15px'
+                                    }}
+                                />
+                            </div>
+
+                            {resetStatus.message && (
+                                <div style={{
+                                    padding: '12px',
+                                    borderRadius: '8px',
+                                    fontSize: '13px',
+                                    fontWeight: 600,
+                                    background: resetStatus.type === 'success' ? 'rgba(34, 197, 94, 0.1)' : 'rgba(239, 68, 68, 0.1)',
+                                    color: resetStatus.type === 'success' ? '#4ADE80' : '#F87171',
+                                    border: `1px solid ${resetStatus.type === 'success' ? 'rgba(34, 197, 94, 0.3)' : 'rgba(239, 68, 68, 0.3)'}`
+                                }}>
+                                    {resetStatus.message}
+                                </div>
+                            )}
+
+                            <button
+                                type="submit"
+                                disabled={resetLoading}
+                                style={{
+                                    width: '100%',
+                                    padding: '15px',
+                                    background: 'linear-gradient(135deg, #DFB13E, #B8860B)',
+                                    border: 'none',
+                                    borderRadius: '12px',
+                                    color: '#0a0e1a',
+                                    fontWeight: 700,
+                                    fontSize: '15px',
+                                    cursor: resetLoading ? 'not-allowed' : 'pointer',
+                                    opacity: resetLoading ? 0.7 : 1
+                                }}
+                            >
+                                {resetLoading ? 'Kaydediliyor...' : 'Yeni Şifreyi Kaydet'}
                             </button>
                         </form>
                     </div>

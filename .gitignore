@@ -10,7 +10,11 @@ lerna-debug.log*
 node_modules
 dist
 dist-ssr
+coverage
+coverage/
 *.local
+*.jks
+*.keystore
 
 # Environment variables
 .env
@@ -33,4 +37,3 @@ release
 release/
 build-release/
 *.exe
-!Kurmatik-Exchange-PC-Setup.exe

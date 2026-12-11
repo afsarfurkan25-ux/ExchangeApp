@@ -2,7 +2,8 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { ExchangeContext, type ExchangeContextType, type Rate, type Settings, type TickerItem, type Member } from '../../context/ExchangeContext';
+import { ExchangeContext, ExchangeProvider, type ExchangeContextType, type Rate, type Settings, type TickerItem, type Member } from '../../context/ExchangeContext';
+import { useExchange } from '../../hooks/useExchange';
 import { NotificationProvider } from '../../context/NotificationContext';
 import RateTable from '../Display/RateTable';
 import InfoCarousel from '../Display/InfoCarousel';
@@ -12,27 +13,41 @@ import Login from '../Admin/Login';
 import UserPanel from '../User/UserPanel';
 import Dashboard from '../Admin/Dashboard';
 
-// Supabase ağ isteklerini izole et (gerçek veritabanına dokunmadan çökmezlik testi)
+// Supabase ağ isteklerini izole et (gerçek veritabanına dokunmadan çökmezlik ve güvenlik testi)
+const mockRpc = vi.fn();
+const mockMemberLookupRow = { current: null as Record<string, unknown> | null };
+
 vi.mock('../../supabaseClient', () => {
-    const chain = {
-        select: () => chain,
-        eq: () => chain,
-        neq: () => chain,
-        or: () => chain,
-        in: () => chain,
-        order: () => chain,
-        limit: () => chain,
-        maybeSingle: () => Promise.resolve({ data: null, error: null }),
-        single: () => Promise.resolve({ data: null, error: null }),
-        insert: () => ({ select: () => ({ single: () => Promise.resolve({ data: null, error: null }) }), then: (cb: (v: { error: null }) => void) => cb({ error: null }) }),
-        update: () => chain,
-        upsert: () => Promise.resolve({ error: null }),
-        delete: () => chain,
-        then: (resolve: (val: { data: never[]; error: null }) => void) => resolve({ data: [], error: null }),
+    const makeChain = (table?: string) => {
+        const chain: Record<string, unknown> = {
+            select: () => chain,
+            eq: () => chain,
+            neq: () => chain,
+            or: () => chain,
+            in: () => chain,
+            order: () => chain,
+            limit: () => {
+                if (table === 'members' && mockMemberLookupRow.current) {
+                    return Promise.resolve({ data: [mockMemberLookupRow.current], error: null });
+                }
+                return chain;
+            },
+            maybeSingle: () => Promise.resolve({ data: null, error: null }),
+            single: () => Promise.resolve({ data: null, error: null }),
+            insert: () => ({ select: () => ({ single: () => Promise.resolve({ data: null, error: null }) }), then: (cb: (v: { error: null }) => void) => cb({ error: null }) }),
+            update: () => chain,
+            upsert: () => chain,
+            delete: () => chain,
+            then: (resolve: (val: { data: unknown[]; error: null }) => void) => resolve({ data: [{ id: 1 }], error: null }),
+        };
+        return chain;
     };
     return {
+        supabaseUrl: 'https://test.supabase.co',
+        supabaseKey: 'test-anon-key',
         supabase: {
-            from: () => chain,
+            from: (table: string) => makeChain(table),
+            rpc: (...args: unknown[]) => mockRpc(...args),
             channel: () => ({
                 on: function (this: unknown) { return this; },
                 subscribe: function (this: unknown) { return this; },
@@ -40,6 +55,7 @@ vi.mock('../../supabaseClient', () => {
             }),
             removeChannel: () => Promise.resolve('ok'),
             auth: {
+                onAuthStateChange: () => ({ data: { subscription: { unsubscribe: () => {} } } }),
                 signInWithPassword: () => Promise.resolve({ data: { user: null, session: null }, error: null }),
                 signUp: () => Promise.resolve({ data: { user: null }, error: null }),
                 signOut: () => Promise.resolve({ error: null }),
@@ -89,10 +105,10 @@ function createMockContext(overrides: Partial<ExchangeContextType> = {}): Exchan
         sessions: [],
         activities: [],
         currentUser: null,
-        updateSettings: vi.fn(),
+        updateSettings: vi.fn().mockResolvedValue(true),
         updateRates: vi.fn().mockResolvedValue(true),
-        updateTickerItems: vi.fn(),
-        updateMembers: vi.fn(),
+        updateTickerItems: vi.fn().mockResolvedValue(true),
+        updateMembers: vi.fn().mockResolvedValue(true),
         updateMemberPassword: vi.fn().mockResolvedValue(true),
         updateCurrentMemberProfile: vi.fn().mockResolvedValue(true),
         clearHistory: vi.fn().mockResolvedValue(undefined),
@@ -121,6 +137,9 @@ function renderWithProviders(ui: React.ReactElement, ctx: ExchangeContextType) {
 describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri', () => {
     beforeEach(() => {
         localStorage.clear();
+        sessionStorage.clear();
+        mockRpc.mockReset();
+        mockMemberLookupRow.current = null;
         vi.spyOn(window, 'alert').mockImplementation(() => {});
     });
 
@@ -348,5 +367,114 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
         } finally {
             vi.useRealTimers();
         }
+    });
+
+    it('Dashboard kirli form (dirty-form) koruması: 15 sn arka plan yenilemesi gelse dahi kullanıcının kaydetmediği girdi silinmez (BUG-01)', () => {
+        const adminUser: Member = {
+            id: 'admin-1',
+            name: 'Merkez Admin',
+            username: 'admin',
+            password: '',
+            role: 'Admin',
+            status: 'Aktif',
+        };
+        const initialCtx = createMockContext({ currentUser: adminUser });
+        const { rerender } = renderWithProviders(<Dashboard />, initialCtx);
+
+        fireEvent.click(screen.getByText(/Kur Güncelleme/i));
+
+        const shopInput = screen.getByDisplayValue('MERKEZ SARRAFİYE') as HTMLInputElement;
+        fireEvent.change(shopInput, { target: { value: 'YENİ SARRAF TASLAK' } });
+        expect(shopInput.value).toBe('YENİ SARRAF TASLAK');
+
+        // Arka planda 15 sn polling ile yeni settings referansı gelsin
+        const polledCtx = createMockContext({
+            currentUser: adminUser,
+            settings: { ...initialCtx.settings, shopName: 'SUNUCUDAN GELEN ESKİ İSİM' },
+        });
+        rerender(
+            <ExchangeContext.Provider value={polledCtx}>
+                <NotificationProvider>
+                    <MemoryRouter><Dashboard /></MemoryRouter>
+                </NotificationProvider>
+            </ExchangeContext.Provider>
+        );
+
+        // Kullanıcının yazmakta olduğu taslak metin KESİNLİKLE ezilmemeli!
+        expect((screen.getByDisplayValue('YENİ SARRAF TASLAK') as HTMLInputElement).value).toBe('YENİ SARRAF TASLAK');
+    });
+
+    it('RateTable manuel modda (isApiMode=false) yanıltıcı CANLI yerine MANUEL MOD rozeti gösterir ve Clock boş QR linkinde yabancı site reklamı yapmaz', () => {
+        const manualCtx = createMockContext({
+            displaySettings: {
+                ...createMockContext().displaySettings,
+                isApiMode: false,
+                qrUrl: '',
+            },
+        });
+
+        renderWithProviders(
+            <>
+                <RateTable rates={manualCtx.displayRates} />
+                <Clock />
+            </>,
+            manualCtx
+        );
+
+        expect(screen.getByText('MANUEL MOD')).toBeInTheDocument();
+        expect(screen.queryByText(/Takip Edin/i)).not.toBeInTheDocument();
+    });
+
+    it('Gerçek ExchangeProvider entegrasyon testi: boş şifreli satırda auth bypass açığını (SEC-03) kesin reddeder ve 5 hatalı denemede brute-force kilidi (SEC-06) uygular', async () => {
+        // Uzak veritabanında henüz RPC yokmuş gibi PGRST202 döndürerek tablo yedek yolunu ve boş şifre (password: "") korumasını sına
+        mockRpc.mockResolvedValue({ data: null, error: { code: 'PGRST202', message: 'Function not found' } });
+        mockMemberLookupRow.current = {
+            id: 'victim-admin',
+            name: 'Admin',
+            username: 'admin',
+            password: '', // Boş şifre kalıntısı — eskiden şifre kontrolünü atlıyordu!
+            role: 'Admin',
+            status: 'Aktif',
+        };
+
+        const box = { ctx: null as ExchangeContextType | null };
+        const handleCapture = (c: ExchangeContextType) => {
+            box.ctx = c;
+        };
+        const Probe: React.FC<{ onCapture: (c: ExchangeContextType) => void }> = ({ onCapture }) => {
+            const ctx = useExchange();
+            React.useEffect(() => {
+                onCapture(ctx);
+            }, [ctx, onCapture]);
+            return <div data-testid="probe">{ctx.tickerItems[0]?.value}</div>;
+        };
+
+        render(
+            <ExchangeProvider>
+                <Probe onCapture={handleCapture} />
+            </ExchangeProvider>
+        );
+
+        // defaultTickerItems Türkçe binlik nokta tuzağı içermemeli ('7076.00' olmalı, '7.076' değil — BUG-02)
+        expect(screen.getByTestId('probe').textContent).toBe('7076.00');
+        expect(box.ctx).not.toBeNull();
+
+        // 1..5 arası boş şifreli üyeye rastgele şifreyle giriş denemesi KESİNLİKLE reddedilmeli
+        for (let i = 1; i <= 5; i++) {
+            let res: { success: boolean; error?: string } = { success: true };
+            await act(async () => {
+                res = await box.ctx!.authenticateUser('admin', 'rastgeleSifre123');
+            });
+            expect(res.success).toBe(false);
+            expect(res.error).toBe('Kullanıcı adı veya şifre hatalı!');
+        }
+
+        // 6. ardışık denemede 30 sn brute-force kilidi devreye girmeli (SEC-06)
+        let lockedRes: { success: boolean; error?: string } = { success: true };
+        await act(async () => {
+            lockedRes = await box.ctx!.authenticateUser('admin', 'rastgeleSifre123');
+        });
+        expect(lockedRes.success).toBe(false);
+        expect(lockedRes.error).toMatch(/Çok fazla başarısız giriş denemesi/i);
     });
 });

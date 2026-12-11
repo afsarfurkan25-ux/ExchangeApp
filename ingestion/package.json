@@ -13,5 +13,8 @@
         "@supabase/supabase-js": "^2.98.0",
         "dotenv": "^17.3.1",
         "socket.io-client": "^4.8.1"
+    },
+    "overrides": {
+        "ws": "^8.23.2"
     }
 }

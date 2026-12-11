@@ -1,3 +1,4 @@
+import http from 'node:http';
 import { config } from './config.js';
 import { log } from './logger.js';
 import { Registry } from './registry.js';
@@ -8,9 +9,11 @@ import { createRestSource } from './sources/altinapiRest.js';
 
 const registry = new Registry();
 const writer = createWriter(registry);       // live_rates: ham piyasa kotaları
-const rateSync = createRateSync(registry);   // rates: marj uygulanmış, panoda görünen fiyatlar
+const rateSync = createRateSync(registry);   // rates + ticker_items: marj uygulanmış vitrin fiyatları
 
+const startedAt = Date.now();
 let lastSocketPayloadAt = Date.now();
+let lastAnyQuoteAt = 0;
 let shuttingDown = false;
 
 const sendHeartbeat = () => {
@@ -26,6 +29,9 @@ const ingest = (quotes) => {
     let accepted = 0;
     for (const q of quotes) {
         if (registry.accept(q)) accepted += 1;
+    }
+    if (accepted > 0) {
+        lastAnyQuoteAt = Date.now();
     }
     return accepted;
 };
@@ -86,6 +92,44 @@ for (const s of sources) s.start();
 writer.start();
 await rateSync.start();
 
+// ─── Yerel / Docker / Uptime Kuma Sağlık Kontrolü (/healthz — OPS-06) ─────────
+const healthPort = process.env.HEALTH_PORT !== undefined ? Number(process.env.HEALTH_PORT) : 9090;
+const healthHost = process.env.HEALTH_HOST || '127.0.0.1';
+let healthServer = null;
+
+if (Number.isFinite(healthPort) && healthPort > 0) {
+    healthServer = http.createServer((req, res) => {
+        if (req.url !== '/healthz' && req.url !== '/health') {
+            res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ ok: false, error: 'not_found' }));
+            return;
+        }
+        const now = Date.now();
+        const quotes = Array.from(registry.latest.values());
+        const freshCount = quotes.filter((q) => !q.is_stale).length;
+        const graceWarmup = now - startedAt < 45_000;
+        const silenceMs = lastAnyQuoteAt > 0 ? now - lastAnyQuoteAt : now - startedAt;
+        const healthy = !shuttingDown && (freshCount > 0 || (graceWarmup && quotes.length === 0)) && silenceMs <= 120_000;
+
+        res.writeHead(healthy ? 200 : 503, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({
+            ok: healthy,
+            uptimeSec: Math.round((now - startedAt) / 1000),
+            symbolsTotal: quotes.length,
+            symbolsFresh: freshCount,
+            lastQuoteAgoMs: lastAnyQuoteAt > 0 ? now - lastAnyQuoteAt : null,
+            socketConnected: socketSource.isConnected(),
+            rssMb: Number((process.memoryUsage().rss / (1024 * 1024)).toFixed(1)),
+        }));
+    });
+    healthServer.on('error', (err) => {
+        log.warn(`Healthz sunucusu (${healthHost}:${healthPort}) başlatılamadı:`, err.message);
+    });
+    healthServer.listen(healthPort, healthHost, () => {
+        log.info(`Healthz uç noktası aktif: http://${healthHost}:${healthPort}/healthz`);
+    });
+}
+
 const statusTimer = setInterval(() => {
     log.info('Durum:', JSON.stringify(registry.summary()));
 }, config.statusLogMs);
@@ -96,6 +140,10 @@ const shutdown = async (signal) => {
     log.info(`${signal} alındı, bekleyen kurlar yazılıp kapatılıyor...`);
     clearInterval(heartbeatTimer);
     clearInterval(statusTimer);
+    if (healthServer) {
+        healthServer.close();
+        healthServer = null;
+    }
     for (const s of sources) s.stop();
     rateSync.stop();
     await writer.stop();

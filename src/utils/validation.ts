@@ -1,26 +1,21 @@
 export const validateEmail = (email: string): boolean => {
-    // Standard basic email regex
     const re = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    return re.test(email);
+    return re.test(email.trim());
 };
 
-export const validatePasswordStrength = (password: string): { isValid: boolean, message: string } => {
+export const validatePasswordStrength = (password: string): { isValid: boolean; message: string } => {
     if (!password) {
         return { isValid: false, message: 'Şifre alanı boş bırakılamaz.' };
     }
-
-    if (password.length < 6) {
-        return { isValid: false, message: 'Şifre en az 6 karakter olmalıdır.' };
+    if (password.length < 8) {
+        return { isValid: false, message: 'Şifre en az 8 karakter olmalıdır.' };
     }
-
-    /* As user already has legacy users with maybe simple passwords, we shouldn't force insane complexity,
-       but enforcing at least one letter and one number is decent baseline */
-    const hasLetter = /[a-zA-Z]/.test(password);
+    const hasUpper = /[A-Z]/.test(password);
+    const hasLower = /[a-z]/.test(password);
     const hasNumber = /\d/.test(password);
 
-    if (!hasLetter || !hasNumber) {
-        return { isValid: false, message: 'Şifre en az bir harf ve bir rakam içermelidir.' };
+    if (!hasUpper || !hasLower || !hasNumber) {
+        return { isValid: false, message: 'Şifre en az bir büyük harf, bir küçük harf ve bir rakam içermelidir.' };
     }
-
     return { isValid: true, message: 'Geçerli' };
 };

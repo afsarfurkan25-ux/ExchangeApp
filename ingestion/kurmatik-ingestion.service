@@ -1,0 +1,21 @@
+[Unit]
+Description=Kurmatik Exchange 7/24 Canli Kur Toplayici (Ingestion Watchdog)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=kurmatik
+Group=kurmatik
+WorkingDirectory=/opt/kurmatik/ingestion
+EnvironmentFile=/opt/kurmatik/ingestion/.env
+ExecStart=/usr/bin/node /opt/kurmatik/ingestion/src/supervisor.js
+Restart=always
+RestartSec=3
+MemoryMax=400M
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

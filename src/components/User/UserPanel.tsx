@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useExchange } from '../../hooks/useExchange';
 import type { Rate, TickerItem } from '../../context/ExchangeContext';
+import { parseTurkishPrice } from '../../utils/priceGuard';
 import KarHesaplama from '../Admin/KarHesaplama';
 import NotificationBell from '../Shared/NotificationBell';
 import Announcements from '../Admin/Announcements';
@@ -15,6 +16,8 @@ const UserPanel: React.FC = () => {
     const {
         rates,
         displayRates,
+        settings,
+        updateSettings,
         displaySettings,
         memberPreferences,
         updateMemberPreferences,
@@ -53,9 +56,12 @@ const UserPanel: React.FC = () => {
                 }, 800));
                 return;
             }
+            setHasChanges(false);
+            setSettingsDirty(false);
             setLocalShopName(displaySettings.shopName);
             setLocalScrollingText(displaySettings.scrollingText);
             setLocalQrUrl(displaySettings.qrUrl || '');
+            setLocalFontSize(displaySettings.displayFontSize || 100);
             refreshTimersRef.current.push(setTimeout(() => setRefreshSuccess(false), 2500));
         } catch (e) {
             console.error('Veri yenileme hatası:', e);
@@ -69,6 +75,7 @@ const UserPanel: React.FC = () => {
 
     const [localRates, setLocalRates] = useState<Rate[]>(effectiveSourceRates);
     const [hasChanges, setHasChanges] = useState(false);
+    const [settingsDirty, setSettingsDirty] = useState(false);
     const [dropdownOpen, setDropdownOpen] = useState(false);
     const [activeView, setActiveView] = useState<'dashboard' | 'settings' | 'history' | 'kar_hesaplama' | 'piyasa_canli'>('dashboard');
     const [localShopName, setLocalShopName] = useState(displaySettings.shopName);
@@ -113,20 +120,22 @@ const UserPanel: React.FC = () => {
         refreshTables(['history_logs']);
     }, [refreshTables]);
 
-    // Sync isolated shop settings when displaySettings / memberPreferences load
+    // Sync isolated shop settings when displaySettings / memberPreferences load (preserving unsaved dirty edits — BUG-01)
     const [prevDispSettings, setPrevDispSettings] = useState(displaySettings);
     if (prevDispSettings !== displaySettings) {
         setPrevDispSettings(displaySettings);
-        setLocalShopName(displaySettings.shopName);
-        setLocalScrollingText(displaySettings.scrollingText);
-        setLocalQrUrl(displaySettings.qrUrl || '');
-        setLocalFontSize(displaySettings.displayFontSize || 100);
+        if (!settingsDirty) {
+            setLocalShopName(displaySettings.shopName);
+            setLocalScrollingText(displaySettings.scrollingText);
+            setLocalQrUrl(displaySettings.qrUrl || '');
+            setLocalFontSize(displaySettings.displayFontSize || 100);
+        }
     }
 
     const [prevMemberPrefs, setPrevMemberPrefs] = useState(memberPreferences);
     if (prevMemberPrefs !== memberPreferences) {
         setPrevMemberPrefs(memberPreferences);
-        if (memberPreferences) {
+        if (memberPreferences && !settingsDirty) {
             setLocalMarginType(memberPreferences.marginType || 'percent');
             setLocalMarginBuy(String(memberPreferences.marginBuy ?? 0));
             setLocalMarginSell(String(memberPreferences.marginSell ?? 0));
@@ -153,7 +162,11 @@ const UserPanel: React.FC = () => {
         const globalIndex = localRates.findIndex(r => r === goldItem);
         if (globalIndex !== -1) {
             const newRates = [...localRates];
-            newRates[globalIndex] = { ...newRates[globalIndex], [field]: value };
+            newRates[globalIndex] = {
+                ...newRates[globalIndex],
+                [field]: value,
+                ...(field === 'buy' || field === 'sell' ? { isManual: true } : {}),
+            };
             setLocalRates(newRates);
             setHasChanges(true);
         }
@@ -164,7 +177,11 @@ const UserPanel: React.FC = () => {
         const globalIndex = localRates.findIndex(r => r === currItem);
         if (globalIndex !== -1) {
             const newRates = [...localRates];
-            newRates[globalIndex] = { ...newRates[globalIndex], [field]: value };
+            newRates[globalIndex] = {
+                ...newRates[globalIndex],
+                [field]: value,
+                ...(field === 'buy' || field === 'sell' ? { isManual: true } : {}),
+            };
             setLocalRates(newRates);
             setHasChanges(true);
         }
@@ -175,10 +192,10 @@ const UserPanel: React.FC = () => {
         const updatedItem = { ...newItems[index], [field]: value };
 
         if (field === 'value') {
-            const newVal = parseFloat(value as string);
-            const baseVal = parseFloat(tickerItems[index]?.value || '0');
+            const newVal = parseTurkishPrice(String(value));
+            const baseVal = tickerItems[index] ? parseTurkishPrice(tickerItems[index].value) : null;
 
-            if (!isNaN(newVal) && !isNaN(baseVal) && baseVal !== 0) {
+            if (newVal !== null && baseVal !== null && baseVal !== 0) {
                 const diff = newVal - baseVal;
                 const percent = (diff / baseVal) * 100;
                 updatedItem.isUp = diff >= 0;
@@ -222,12 +239,11 @@ const UserPanel: React.FC = () => {
 
     const handleAddRate = (type: 'gold' | 'currency') => {
         const newRate: Rate = {
-            id: Math.floor(Math.random() * 2000000000),
             name: type === 'gold' ? 'Yeni Altın' : 'Yeni Döviz',
             buy: '100.00',
             sell: '105.00',
             type: type,
-            isVisible: true
+            isVisible: true,
         };
         setLocalRates([...localRates, newRate]);
         setHasChanges(true);
@@ -269,12 +285,11 @@ const UserPanel: React.FC = () => {
 
     const handleAddTickerItem = () => {
         const newItem: TickerItem = {
-            id: Math.floor(Math.random() * 2000000000),
             name: 'Yeni Veri',
             value: '100.00',
             change: '0.00%',
             isUp: true,
-            isVisible: true
+            isVisible: true,
         };
         setLocalTickerItems([...localTickerItems, newItem]);
         setHasChanges(true);
@@ -299,7 +314,8 @@ const UserPanel: React.FC = () => {
         if (!canEdit) return;
         const ok = await updateRates(localRates);
         if (ok) {
-            updateTickerItems(localTickerItems);
+            const tickerOk = await updateTickerItems(localTickerItems);
+            if (!tickerOk) return;
             setHasChanges(false);
             alert('Merkez kurlar ve alt bant verileri başarıyla güncellendi!');
         }
@@ -308,14 +324,32 @@ const UserPanel: React.FC = () => {
     const handleSaveSettings = async () => {
         if (!currentUser?.name) return;
 
-        const mBuy = Number(localMarginBuy);
-        const mSell = Number(localMarginSell);
+        const clampedFont = Math.max(70, Math.min(150, Number(localFontSize) || 100));
+
+        // Admin veya Yönetici /panel üzerinden genel ayar kaydettiğinde merkez ayarları güncelle (BUG-07)
+        if (canEdit) {
+            const ok = await updateSettings({
+                ...settings,
+                shopName: localShopName.trim() || settings.shopName,
+                scrollingText: localScrollingText,
+                qrUrl: localQrUrl.trim(),
+                displayFontSize: clampedFont,
+            });
+            if (!ok) {
+                alert('Merkez genel ayarlar kaydedilemedi.');
+                return;
+            }
+            setSettingsDirty(false);
+            alert('Merkez vitrin ayarları başarıyla güncellendi!');
+            return;
+        }
+
+        const mBuy = Number(String(localMarginBuy).replace(',', '.'));
+        const mSell = Number(String(localMarginSell).replace(',', '.'));
         if (!Number.isFinite(mBuy) || !Number.isFinite(mSell)) {
             alert('Dükkan alış ve satış marjı geçerli bir sayı olmalıdır!');
             return;
         }
-
-        const clampedFont = Math.max(70, Math.min(150, Number(localFontSize) || 100));
 
         // YALNIZCA bu üyenin kendi ekranını ve izole ayarlarını günceller.
         // Merkez kurlara ve diğer dükkanların ekranlarına ASLA dokunmaz!
@@ -334,19 +368,16 @@ const UserPanel: React.FC = () => {
             return;
         }
 
+        setSettingsDirty(false);
         alert('Dükkanınıza özel vitrin ve marj ayarları başarıyla kaydedildi! (Diğer dükkanlar ve merkez fiyatlar etkilenmez)');
     };
 
     const handleLogout = async () => {
-        const wantsToQuit = window.confirm('Tamamen uygulamadan çıkmak istiyor musunuz?\n\nTamam = Uygulamayı Kapat\nİptal = Sadece Oturumu Kapat (Giriş Ekranına Dön)');
-
-        await logoutUser();
-
-        if (wantsToQuit) {
-            window.close();
-        } else {
-            navigate('/login');
+        if (!window.confirm('Oturumu kapatmak istediğinize emin misiniz?')) {
+            return;
         }
+        await logoutUser();
+        navigate('/login');
     };
 
     const getRoleBadge = (role: string) => {
@@ -886,7 +917,16 @@ const UserPanel: React.FC = () => {
                                     <tbody>
                                         {goldRates.map((r, i) => (
                                             <tr key={i} style={{ borderBottom: '1px solid rgba(255,255,255,0.03)' }}>
-                                                <td style={{ ...panelTdStyle, color: '#C8D4E8', fontWeight: 600 }}>{r.name}</td>
+                                                <td style={{ ...panelTdStyle, color: '#C8D4E8', fontWeight: 600 }}>
+                                                    {canEdit ? (
+                                                        <input type="text" style={{ ...editableInputStyle, width: '100%', textAlign: 'left' }} value={r.name}
+                                                            onChange={(e) => handleGoldRateChange(i, 'name', e.target.value)}
+                                                            onFocus={(e) => e.target.style.borderColor = '#D4A731'}
+                                                            onBlur={(e) => e.target.style.borderColor = 'rgba(255, 255, 255, 0.08)'} />
+                                                    ) : (
+                                                        r.name
+                                                    )}
+                                                </td>
                                                 <td style={panelTdStyle}>
                                                     {canEdit ? (
                                                         <input type="text" style={{ ...editableInputStyle, color: '#4ADE80' }} value={r.buy}
@@ -1357,7 +1397,7 @@ const UserPanel: React.FC = () => {
                                 <input
                                     type="text"
                                     value={localShopName}
-                                    onChange={(e) => setLocalShopName(e.target.value)}
+                                    onChange={(e) => { setLocalShopName(e.target.value); setSettingsDirty(true); }}
                                     style={{
                                         width: '100%',
                                         padding: '14px 18px',
@@ -1384,7 +1424,7 @@ const UserPanel: React.FC = () => {
                                 }}>Bilgilendirme</label>
                                 <textarea
                                     value={localScrollingText}
-                                    onChange={(e) => setLocalScrollingText(e.target.value)}
+                                    onChange={(e) => { setLocalScrollingText(e.target.value); setSettingsDirty(true); }}
                                     style={{
                                         width: '100%',
                                         padding: '14px 18px',
@@ -1414,7 +1454,7 @@ const UserPanel: React.FC = () => {
                                 <input
                                     type="text"
                                     value={localQrUrl}
-                                    onChange={(e) => setLocalQrUrl(e.target.value)}
+                                    onChange={(e) => { setLocalQrUrl(e.target.value); setSettingsDirty(true); }}
                                     placeholder="Örn: https://instagram.com/dukkanadi"
                                     style={{
                                         width: '100%',
@@ -1447,7 +1487,7 @@ const UserPanel: React.FC = () => {
                                     max={140}
                                     step={5}
                                     value={localFontSize}
-                                    onChange={(e) => setLocalFontSize(Number(e.target.value))}
+                                    onChange={(e) => { setLocalFontSize(Number(e.target.value)); setSettingsDirty(true); }}
                                     style={{ width: '100%', accentColor: '#D4A731', cursor: 'pointer' }}
                                 />
                                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: '#5A6480', marginTop: '4px' }}>
@@ -1481,7 +1521,7 @@ const UserPanel: React.FC = () => {
                                                 type="number"
                                                 step={localMarginType === 'percent' ? '0.1' : '1'}
                                                 value={localMarginBuy}
-                                                onChange={(e) => setLocalMarginBuy(e.target.value)}
+                                                onChange={(e) => { setLocalMarginBuy(e.target.value); setSettingsDirty(true); }}
                                                 style={{
                                                     width: '100%', padding: '10px 12px', borderRadius: '8px',
                                                     background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(96,165,250,0.3)',
@@ -1497,7 +1537,7 @@ const UserPanel: React.FC = () => {
                                                 type="number"
                                                 step={localMarginType === 'percent' ? '0.1' : '1'}
                                                 value={localMarginSell}
-                                                onChange={(e) => setLocalMarginSell(e.target.value)}
+                                                onChange={(e) => { setLocalMarginSell(e.target.value); setSettingsDirty(true); }}
                                                 style={{
                                                     width: '100%', padding: '10px 12px', borderRadius: '8px',
                                                     background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(212,167,49,0.3)',
@@ -1511,7 +1551,7 @@ const UserPanel: React.FC = () => {
                                             </label>
                                             <select
                                                 value={localMarginType}
-                                                onChange={(e) => setLocalMarginType(e.target.value as 'percent' | 'amount')}
+                                                onChange={(e) => { setLocalMarginType(e.target.value as 'percent' | 'amount'); setSettingsDirty(true); }}
                                                 style={{
                                                     width: '100%', padding: '10px 12px', borderRadius: '8px',
                                                     background: '#0a0e1a', border: '1px solid rgba(255,255,255,0.15)',

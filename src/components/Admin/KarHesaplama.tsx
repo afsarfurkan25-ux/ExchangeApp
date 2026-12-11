@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useCallback, useEffect } from 'react';
+import { useExchange } from '../../hooks/useExchange';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 interface KalemItem {
@@ -112,16 +113,19 @@ function BarChart({ gelir, gider, kar }: { gelir: number; gider: number; kar: nu
 
 // ── Main Component ────────────────────────────────────────────────────────────
 const KarHesaplama: React.FC = () => {
+    const { currentUser } = useExchange();
+    const userScope = currentUser?.id || 'guest';
     const [dateFrom, setDateFrom] = useState(() => new Date().toISOString().slice(0, 10));
     const [dateTo, setDateTo] = useState(() => new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
     const [periyor, setPeriyor] = useState('Günlük');
+    const [savedFlash, setSavedFlash] = useState(false);
 
-    const STORAGE_KEY_GELIR = 'kurmatik_kar_gelirler';
-    const STORAGE_KEY_GIDER = 'kurmatik_kar_giderler';
+    const STORAGE_KEY_GELIR = `kurmatik_kar_gelirler_${userScope}`;
+    const STORAGE_KEY_GIDER = `kurmatik_kar_giderler_${userScope}`;
 
     const [gelirler, setGelirler] = useState<KalemItem[]>(() => {
         try {
-            const saved = localStorage.getItem(STORAGE_KEY_GELIR);
+            const saved = localStorage.getItem(STORAGE_KEY_GELIR) ?? localStorage.getItem('kurmatik_kar_gelirler');
             if (saved) return JSON.parse(saved);
         } catch { /* fallback */ }
         return [
@@ -132,7 +136,7 @@ const KarHesaplama: React.FC = () => {
     });
     const [giderler, setGiderler] = useState<KalemItem[]>(() => {
         try {
-            const saved = localStorage.getItem(STORAGE_KEY_GIDER);
+            const saved = localStorage.getItem(STORAGE_KEY_GIDER) ?? localStorage.getItem('kurmatik_kar_giderler');
             if (saved) return JSON.parse(saved);
         } catch { /* fallback */ }
         return [
@@ -148,7 +152,7 @@ const KarHesaplama: React.FC = () => {
         } catch (e) {
             console.error('Gelirler kaydedilemedi:', e);
         }
-    }, [gelirler]);
+    }, [STORAGE_KEY_GELIR, gelirler]);
 
     useEffect(() => {
         try {
@@ -156,7 +160,34 @@ const KarHesaplama: React.FC = () => {
         } catch (e) {
             console.error('Giderler kaydedilemedi:', e);
         }
-    }, [giderler]);
+    }, [STORAGE_KEY_GIDER, giderler]);
+
+    const handlePersistManual = useCallback(() => {
+        try {
+            localStorage.setItem(STORAGE_KEY_GELIR, JSON.stringify(gelirler));
+            localStorage.setItem(STORAGE_KEY_GIDER, JSON.stringify(giderler));
+            setSavedFlash(true);
+            setTimeout(() => setSavedFlash(false), 1500);
+        } catch (e) {
+            console.error('Kayıt hatası:', e);
+        }
+    }, [STORAGE_KEY_GELIR, STORAGE_KEY_GIDER, gelirler, giderler]);
+
+    const handlePeriodChange = useCallback((period: string) => {
+        setPeriyor(period);
+        const now = new Date();
+        const todayIso = now.toISOString().slice(0, 10);
+        if (period === 'Günlük') {
+            setDateFrom(todayIso);
+            setDateTo(todayIso);
+        } else if (period === 'Haftalık') {
+            setDateFrom(todayIso);
+            setDateTo(new Date(now.getTime() + 7 * 86400000).toISOString().slice(0, 10));
+        } else if (period === 'Aylık') {
+            setDateFrom(todayIso);
+            setDateTo(new Date(now.getTime() + 30 * 86400000).toISOString().slice(0, 10));
+        }
+    }, []);
 
     // ── Hesaplamalar ─────────────────────────────────────────────────────────
     const toplamGelir = useMemo(() => gelirler.reduce((s, g) => s + (g.tutar || 0), 0), [gelirler]);
@@ -206,7 +237,6 @@ const KarHesaplama: React.FC = () => {
     return (
         <div id="kh-root" style={{ fontFamily: "'DM Sans', -apple-system, sans-serif", color: '#e2e8f0' }}>
             <style>{`
-                @import url('https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600&display=swap');
                 #kh-root * { box-sizing: border-box; }
 
                 /* eyebrow */
@@ -295,7 +325,7 @@ const KarHesaplama: React.FC = () => {
                 <div>
                     <div className="kh-eyebrow">Kurmatik.net Admin</div>
                     <h1 className="kh-title">🍀 Kar Hesaplama</h1>
-                    <p className="kh-sub">Gelir ve gider kalemlerinizi girerek kar marjınızı hesaplayın. PDF raporu alın.</p>
+                    <p className="kh-sub">Gelir ve gider kalemlerinizi girerek kar marjınızı hesaplayın. CSV raporu alın.</p>
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', alignItems: 'flex-end' }}>
                     {/* date + hesapla */}
@@ -305,15 +335,16 @@ const KarHesaplama: React.FC = () => {
                         <span style={{ color: '#475569', fontSize: '12px' }}>—</span>
                         <input type="date" value={dateTo} onChange={e => setDateTo(e.target.value)}
                             style={{ width: 'auto', background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '8px', padding: '7px 10px', color: '#e2e8f0', fontSize: '13px', outline: 'none', fontFamily: 'inherit' }} />
-                        <button style={{ padding: '8px 18px', borderRadius: '8px', border: 'none', background: 'linear-gradient(135deg,#c9a227,#e8c547)', color: '#000', fontWeight: 700, fontSize: '13px', cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap' }}>
-                            Hesapla
+                        <button type="button" onClick={handlePersistManual} style={{ padding: '8px 18px', borderRadius: '8px', border: 'none', background: 'linear-gradient(135deg,#c9a227,#e8c547)', color: '#000', fontWeight: 700, fontSize: '13px', cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap' }}>
+                            {savedFlash ? 'Kaydedildi ✓' : 'Hesapla'}
                         </button>
                     </div>
                     {/* period tabs */}
                     <div className="kh-ptabs">
-                        {['PERİYOT', 'Günlük', 'Haftalık', 'Aylık', 'Özel'].map(t => (
-                            <button key={t} className={`kh-ptab${periyor === t ? ' kh-active' : ''}`}
-                                onClick={() => setPeriyor(t)}>{t}</button>
+                        <span style={{ padding: '7px 12px', fontSize: '11px', fontWeight: 700, color: '#64748b', background: 'rgba(255,255,255,0.02)', borderRight: '1px solid rgba(255,255,255,0.08)', letterSpacing: '0.8px' }}>PERİYOT</span>
+                        {['Günlük', 'Haftalık', 'Aylık', 'Özel'].map(t => (
+                            <button key={t} type="button" className={`kh-ptab${periyor === t ? ' kh-active' : ''}`}
+                                onClick={() => handlePeriodChange(t)}>{t}</button>
                         ))}
                     </div>
                 </div>
@@ -388,7 +419,7 @@ const KarHesaplama: React.FC = () => {
                                         </td>
                                         <td className="kh-td">
                                             <input type="number" value={g.tutar || ''}
-                                                onChange={e => updGelir(g.id, 'tutar', parseFloat(e.target.value) || 0)}
+                                                onChange={e => updGelir(g.id, 'tutar', Math.max(0, parseFloat(e.target.value) || 0))}
                                                 placeholder="0" min="0" />
                                         </td>
                                         <td className="kh-td">
@@ -417,8 +448,10 @@ const KarHesaplama: React.FC = () => {
                                 <div style={{ fontSize: '12px', color: '#475569', marginTop: '2px' }}>Sabit ve değişken giderlerinizi girin</div>
                             </div>
                             <div style={{ display: 'flex', gap: '8px' }}>
-                                <button className="kh-save-btn">KAYDET</button>
-                                <button className="kh-add-btn" onClick={addGider}>+ EKLE</button>
+                                <button type="button" className="kh-save-btn" onClick={handlePersistManual}>
+                                    {savedFlash ? 'KAYDEDİLDİ ✓' : 'KAYDET'}
+                                </button>
+                                <button type="button" className="kh-add-btn" onClick={addGider}>+ EKLE</button>
                             </div>
                         </div>
                         <table className="kh-t">
@@ -440,7 +473,7 @@ const KarHesaplama: React.FC = () => {
                                         </td>
                                         <td className="kh-td">
                                             <input type="number" value={g.tutar || ''}
-                                                onChange={e => updGider(g.id, 'tutar', parseFloat(e.target.value) || 0)}
+                                                onChange={e => updGider(g.id, 'tutar', Math.max(0, parseFloat(e.target.value) || 0))}
                                                 placeholder="0" min="0" />
                                         </td>
                                         <td className="kh-td">

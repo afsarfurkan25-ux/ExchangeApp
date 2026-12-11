@@ -21,21 +21,27 @@ const supabase = createClient(config.supabaseUrl, config.supabaseKey, {
 export function createRateSync(registry) {
     let settings = null;
     let rows = [];
+    let tickerRows = [];
     let configTimer = null;
     let syncTimer = null;
     let inFlight = false;
 
     const loadConfig = async () => {
-        const [s, r] = await Promise.all([
+        const [s, r, t] = await Promise.all([
             supabase.from('settings').select('is_api_mode, margin, margin_sell, margin_type').limit(1).maybeSingle(),
             supabase.from('rates').select('id, name, buy, sell, is_stale, live_symbol, is_manual, margin_type, margin_buy, margin_sell'),
+            supabase.from('ticker_items').select('id, name, value, change, is_up, live_symbol'),
         ]);
 
         if (s.error) { log.error('settings okunamadı:', s.error.message); return; }
         if (r.error) { log.error('rates okunamadı:', r.error.message); return; }
+        if (t.error && t.error.code !== '42703') {
+            log.warn('ticker_items okunamadı (live_symbol sütunu henüz eklenmemiş olabilir):', t.error.message);
+        }
 
         settings = s.data ?? null;
         rows = r.data ?? [];
+        tickerRows = t.error ? [] : (t.data ?? []);
     };
 
     const sync = async () => {
@@ -88,36 +94,83 @@ export function createRateSync(registry) {
             });
         }
 
-        if (updates.length === 0) return;
+        const tickerUpdates = [];
+        for (const tRow of tickerRows) {
+            if (!tRow.live_symbol) continue;
+            const quote = registry.latest.get(tRow.live_symbol);
+            if (!quote) continue;
+
+            const priced = applyMargin(quote, resolveMargin({}, settings));
+            const rawSell = priced ? priced.sell : Number(quote.ask);
+            const sellNum = Number(rawSell.toFixed(2));
+            if (!Number.isFinite(sellNum) || sellNum <= 0) continue;
+
+            const valStr = sellNum.toFixed(2);
+            const pctNum = quote.change_pct === null || quote.change_pct === undefined ? 0 : Number(quote.change_pct);
+            const safePct = Number.isFinite(pctNum) ? pctNum : 0;
+            const isUp = safePct >= 0;
+            const changeFormatted = `${isUp ? '+' : ''}${safePct.toFixed(2)}%`;
+
+            if (tRow.value === valStr && tRow.change === changeFormatted && Boolean(tRow.is_up) === isUp) continue;
+
+            tickerUpdates.push({
+                rowRef: tRow,
+                id: tRow.id,
+                value: valStr,
+                change: changeFormatted,
+                is_up: isUp,
+            });
+        }
+
+        if (updates.length === 0 && tickerUpdates.length === 0) return;
 
         inFlight = true;
         try {
-            // .eq('is_manual', false): Admin 30 sn'lik ayar yenileme penceresi içinde bir satırı elle kilitlediyse asla ezme!
-            const results = await Promise.all(
-                updates.map((u) => {
-                    const { id, rowRef: _rowRef, ...fields } = u;
-                    return supabase.from('rates').update(fields).eq('id', id).eq('is_manual', false);
-                })
-            );
-            let succeededCount = 0;
-            results.forEach((res, idx) => {
-                if (!res.error) {
-                    const u = updates[idx];
-                    u.rowRef.buy = u.buy;
-                    u.rowRef.sell = u.sell;
-                    u.rowRef.is_stale = u.is_stale;
-                    succeededCount += 1;
+            if (updates.length > 0) {
+                // .eq('is_manual', false): Admin 30 sn'lik ayar yenileme penceresi içinde bir satırı elle kilitlediyse asla ezme!
+                const results = await Promise.all(
+                    updates.map((u) => {
+                        const { id, rowRef: _rowRef, ...fields } = u;
+                        return supabase.from('rates').update(fields).eq('id', id).eq('is_manual', false);
+                    })
+                );
+                let succeededCount = 0;
+                results.forEach((res, idx) => {
+                    if (!res.error) {
+                        const u = updates[idx];
+                        u.rowRef.buy = u.buy;
+                        u.rowRef.sell = u.sell;
+                        u.rowRef.is_stale = u.is_stale;
+                        succeededCount += 1;
+                    }
+                });
+                const failed = results.filter((r) => r.error);
+                if (failed.length > 0) {
+                    log.error(`rates güncellenemedi (${failed.length}/${updates.length}):`, failed[0].error.message);
+                } else {
+                    log.info(`rates güncellendi: ${succeededCount} satır`);
                 }
-            });
-            const failed = results.filter((r) => r.error);
-            if (failed.length > 0) {
-                log.error(`rates güncellenemedi (${failed.length}/${updates.length}):`, failed[0].error.message);
-            } else {
-                log.info(`rates güncellendi: ${succeededCount} satır`);
+                if (skipped.kilitli > 0) log.info(`  (${skipped.kilitli} satır elle kilitli, atlandı)`);
             }
-            if (skipped.kilitli > 0) log.info(`  (${skipped.kilitli} satır elle kilitli, atlandı)`);
+
+            if (tickerUpdates.length > 0) {
+                const tResults = await Promise.all(
+                    tickerUpdates.map((tu) => {
+                        const { id, rowRef: _rowRef, ...fields } = tu;
+                        return supabase.from('ticker_items').update(fields).eq('id', id);
+                    })
+                );
+                tResults.forEach((res, idx) => {
+                    if (!res.error) {
+                        const tu = tickerUpdates[idx];
+                        tu.rowRef.value = tu.value;
+                        tu.rowRef.change = tu.change;
+                        tu.rowRef.is_up = tu.is_up;
+                    }
+                });
+            }
         } catch (err) {
-            log.error('rates yazma hatası:', err.message);
+            log.error('rates/ticker_items yazma hatası:', err.message);
         } finally {
             inFlight = false;
         }

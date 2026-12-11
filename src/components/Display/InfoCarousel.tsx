@@ -5,28 +5,17 @@ import { parseTurkishPrice } from '../../utils/priceGuard';
 interface ChartSlide {
     title: string;
     icon: string;
+    buyPrice: string;
     currentPrice: string;
+    spreadPct: string;
     change: string;
     isUp: boolean;
     data: number[];
+    hasRealHistory: boolean;
 }
 
-// Deterministik haftalık eğri: Her fiyat tikinde Math.random() ile Android TV Mali GPU'sunda
-// SVG filtre dokularının (feGaussianBlur) gereksiz yere yeniden tahsis edilip şişmesini önler.
-const generateMockData = (basePrice: number, volatility: number, seedIdx: number): number[] => {
-    const points: number[] = [];
-    for (let i = 0; i < 28; i++) {
-        const trend = (i / 28) * volatility * basePrice * 2;
-        const pseudoWave = Math.sin((seedIdx + 1) * 2.3 + i * 1.37) * 0.5 + Math.cos(i * 0.73) * 0.35;
-        const noise = pseudoWave * volatility * basePrice * 0.45;
-        const price = basePrice * (1 - volatility * 2) + trend + noise;
-        points.push(price);
-    }
-    return points;
-};
-
 const InfoCarousel: React.FC = () => {
-    const { displayRates } = useExchange();
+    const { displayRates, historyLogs } = useExchange();
     const [currentSlide, setCurrentSlide] = useState(0);
     const [isAnimating, setIsAnimating] = useState(false);
     const [slideDirection, setSlideDirection] = useState<'left' | 'right'>('left');
@@ -48,25 +37,47 @@ const InfoCarousel: React.FC = () => {
             { name: 'Gümüş (Gram)', icon: '🥈' },
         ];
 
-        return targetRates.map((target, idx) => {
+        return targetRates.map((target) => {
             const rate = displayRates.find(r => r.name === target.name);
             if (!rate || rate.isVisible === false) return null;
 
-            const price = parseTurkishPrice(rate.sell) ?? 0;
-            if (price <= 0) return null;
-            const changeVal = parseFloat(rate.change || '0');
-            const isUp = Number.isFinite(changeVal) ? changeVal >= 0 : true;
+            const sellNum = parseTurkishPrice(rate.sell) ?? 0;
+            const buyNum = parseTurkishPrice(rate.buy) ?? 0;
+            if (sellNum <= 0) return null;
+
+            const normalizedChange = String(rate.change ?? '0').replace('%', '').replace(',', '.');
+            const changeVal = parseFloat(normalizedChange);
+            const safeChange = Number.isFinite(changeVal) ? changeVal : 0;
+            const isUp = safeChange >= 0;
+            const spreadPct = buyNum > 0 ? (((sellNum - buyNum) / buyNum) * 100).toFixed(2) : '0.00';
+
+            // Yalnızca gerçek history_logs verisi (>= 2 kayıt) varsa grafik çiz; sentetik dalga üretme (BUG-09)
+            const historyPoints = historyLogs
+                .filter((log) => log.item_name === target.name)
+                .slice(0, 28)
+                .reverse()
+                .map((log) => parseTurkishPrice(log.new_sell || log.new_buy || '') ?? 0)
+                .filter((v) => v > 0);
+
+            if (historyPoints.length >= 1 && historyPoints[historyPoints.length - 1] !== sellNum) {
+                historyPoints.push(sellNum);
+            }
+
+            const hasRealHistory = historyPoints.length >= 2;
 
             return {
                 title: target.name,
                 icon: target.icon,
+                buyPrice: rate.buy,
                 currentPrice: rate.sell,
-                change: `${isUp ? '+' : ''}${(Number.isFinite(changeVal) ? changeVal : 0).toFixed(2)}%`,
-                isUp: isUp,
-                data: generateMockData(price, 0.02, idx),
+                spreadPct,
+                change: `${isUp ? '+' : ''}${safeChange.toFixed(2)}%`,
+                isUp,
+                data: hasRealHistory ? historyPoints : [],
+                hasRealHistory,
             };
         }).filter((s): s is ChartSlide => s !== null);
-    }, [displayRates]);
+    }, [displayRates, historyLogs]);
 
     const nextSlide = useCallback(() => {
         if (slides.length <= 1) return;
@@ -266,19 +277,19 @@ const InfoCarousel: React.FC = () => {
                             <div style={{
                                 fontSize: '10px',
                                 color: '#5A6480',
-                                fontFamily: "'JetBrains Mono', monospace",
-                            }}>Son 1 Hafta</div>
+                                fontFamily: 'var(--font-mono)',
+                            }}>{slide.hasRealHistory ? 'Gerçek Fiyat Geçmişi' : 'Güncel Vitrin Özeti'}</div>
                         </div>
                     </div>
                     <div style={{ textAlign: 'right' }}>
                         <div style={{
-                            fontFamily: "'JetBrains Mono', monospace",
+                            fontFamily: 'var(--font-mono)',
                             fontSize: '16px',
                             fontWeight: 700,
                             color: '#C8D4E8',
                         }}>₺{slide.currentPrice}</div>
                         <div style={{
-                            fontFamily: "'JetBrains Mono', monospace",
+                            fontFamily: 'var(--font-mono)',
                             fontSize: '12px',
                             fontWeight: 700,
                             color: slide.isUp ? '#22C55E' : '#EF4444',
@@ -288,19 +299,36 @@ const InfoCarousel: React.FC = () => {
                     </div>
                 </div>
 
-                {/* Chart */}
+                {/* Chart or Honest Live Summary */}
                 <div style={{
                     flex: 1,
                     background: 'rgba(10, 14, 26, 0.6)',
                     borderRadius: '10px',
                     border: '1px solid rgba(212, 167, 49, 0.08)',
-                    padding: '8px 4px 0',
+                    padding: slide.hasRealHistory ? '8px 4px 0' : '12px 14px',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
                     minHeight: '140px'
                 }}>
-                    {renderChart(slide.data, slide.isUp)}
+                    {slide.hasRealHistory ? (
+                        renderChart(slide.data, slide.isUp, safeSlideIndex)
+                    ) : (
+                        <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 12px', borderRadius: '8px', background: 'rgba(59, 130, 246, 0.08)', border: '1px solid rgba(59, 130, 246, 0.18)' }}>
+                                <span style={{ fontSize: '11px', fontWeight: 700, color: '#8B97B8', letterSpacing: '0.8px' }}>ALIŞ</span>
+                                <span style={{ fontFamily: 'var(--font-mono)', fontSize: '15px', fontWeight: 700, color: '#7EB8FF' }}>₺{slide.buyPrice}</span>
+                            </div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 12px', borderRadius: '8px', background: 'rgba(245, 213, 110, 0.08)', border: '1px solid rgba(245, 213, 110, 0.2)' }}>
+                                <span style={{ fontSize: '11px', fontWeight: 700, color: '#8B97B8', letterSpacing: '0.8px' }}>SATIŞ</span>
+                                <span style={{ fontFamily: 'var(--font-mono)', fontSize: '15px', fontWeight: 700, color: '#F5D56E' }}>₺{slide.currentPrice}</span>
+                            </div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0 4px', fontSize: '11px', color: '#5A6480' }}>
+                                <span>Alış / Satış Makası</span>
+                                <span style={{ fontFamily: 'var(--font-mono)', color: '#C8D4E8', fontWeight: 600 }}>%{slide.spreadPct}</span>
+                            </div>
+                        </div>
+                    )}
                 </div>
             </div>
 

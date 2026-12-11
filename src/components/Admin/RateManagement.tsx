@@ -1,5 +1,5 @@
 import React, { useRef } from 'react';
-import type { Rate, TickerItem, Settings } from '../../context/ExchangeContext';
+import type { Rate, TickerItem } from '../../context/ExchangeContext';
 
 // ─── Shared styles ─────────────────────────────────────────────────────────
 const inputStyle: React.CSSProperties = {
@@ -93,13 +93,17 @@ interface RateManagementProps {
     setLocalTicker: (v: string) => void;
     localQrUrl: string;
     setLocalQrUrl: (v: string) => void;
+    localIsApiMode: boolean;
+    setLocalIsApiMode: (v: boolean) => void;
+    localMargin: string;
+    setLocalMargin: (v: string) => void;
+    markSettingsDirty: () => void;
+    markRatesDirty: () => void;
     handleSaveSettings: () => void;
 
     // Font size
     localFontSize: number;
     setLocalFontSize: (v: number) => void;
-    settings: Settings;
-    updateSettings: (s: Settings) => void;
 
     // Rates
     localRates: Rate[];
@@ -148,8 +152,11 @@ const RateManagement: React.FC<RateManagementProps> = ({
     localShopName, setLocalShopName,
     localTicker, setLocalTicker,
     localQrUrl, setLocalQrUrl,
+    localIsApiMode, setLocalIsApiMode,
+    localMargin, setLocalMargin,
+    markSettingsDirty, markRatesDirty,
     handleSaveSettings,
-    localFontSize, setLocalFontSize, settings, updateSettings,
+    localFontSize, setLocalFontSize,
     localRates, setLocalRates,
     handleRateChange, handleAddRate, handleDeleteRate, handleToggleRateVisibility, moveRate,
     bulkBuyAmount, setBulkBuyAmount,
@@ -206,7 +213,7 @@ const RateManagement: React.FC<RateManagementProps> = ({
                             type="text"
                             style={inputStyle}
                             value={localShopName}
-                            onChange={(e) => setLocalShopName(e.target.value)}
+                            onChange={(e) => { setLocalShopName(e.target.value); markSettingsDirty(); }}
                         />
                     </div>
                     <div>
@@ -215,7 +222,7 @@ const RateManagement: React.FC<RateManagementProps> = ({
                             type="text"
                             style={inputStyle}
                             value={localQrUrl}
-                            onChange={(e) => setLocalQrUrl(e.target.value)}
+                            onChange={(e) => { setLocalQrUrl(e.target.value); markSettingsDirty(); }}
                             placeholder="Örn: https://instagram.com/dukkanadi"
                         />
                     </div>
@@ -224,8 +231,42 @@ const RateManagement: React.FC<RateManagementProps> = ({
                         <textarea
                             style={{ ...inputStyle, minHeight: '80px', resize: 'vertical' }}
                             value={localTicker}
-                            onChange={(e) => setLocalTicker(e.target.value)}
+                            onChange={(e) => { setLocalTicker(e.target.value); markSettingsDirty(); }}
                         />
+                    </div>
+                    <div style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
+                        gap: '16px',
+                        padding: '16px 20px',
+                        borderRadius: '12px',
+                        background: 'rgba(212, 167, 49, 0.06)',
+                        border: '1px solid rgba(212, 167, 49, 0.2)',
+                    }}>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                            <label style={{ ...labelStyle, marginBottom: 0, color: '#F5D56E' }}>
+                                CANLI PİYASA OTOMASYONU (API MODU)
+                            </label>
+                            <label style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer', color: '#E2E8F0', fontSize: '14px', fontWeight: 600 }}>
+                                <input
+                                    type="checkbox"
+                                    checked={localIsApiMode}
+                                    onChange={(e) => { setLocalIsApiMode(e.target.checked); markSettingsDirty(); }}
+                                    style={{ width: '18px', height: '18px', accentColor: '#D4A731', cursor: 'pointer' }}
+                                />
+                                <span>{localIsApiMode ? 'Aktif — Canlı kurlar otomatik güncellenir' : 'Kapalı — Manuel fiyat modu'}</span>
+                            </label>
+                        </div>
+                        <div>
+                            <label style={{ ...labelStyle, color: '#F5D56E' }}>MERKEZ GENEL MARJ (%)</label>
+                            <input
+                                type="number"
+                                step="0.1"
+                                style={{ ...inputStyle, padding: '10px 14px' }}
+                                value={localMargin}
+                                onChange={(e) => { setLocalMargin(e.target.value); markSettingsDirty(); }}
+                            />
+                        </div>
                     </div>
                     <button onClick={handleSaveSettings} style={saveButtonStyle}>
                         AYARLARI KAYDET
@@ -246,30 +287,20 @@ const RateManagement: React.FC<RateManagementProps> = ({
                             </div>
                             <div style={{ display: 'flex', gap: '4px' }}>
                                 <button
+                                    type="button"
                                     onClick={() => {
                                         const newVal = Math.max(50, localFontSize - 5);
                                         setLocalFontSize(newVal);
-                                        updateSettings({
-                                            ...settings,
-                                            shopName: localShopName,
-                                            scrollingText: localTicker,
-                                            qrUrl: localQrUrl,
-                                            displayFontSize: newVal,
-                                        });
+                                        markSettingsDirty();
                                     }}
                                     style={{ background: 'rgba(255,255,255,0.05)', color: '#C8D4E8', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '4px', width: '28px', height: '28px', cursor: 'pointer', fontSize: '16px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
                                 >-</button>
                                 <button
+                                    type="button"
                                     onClick={() => {
                                         const newVal = Math.min(200, localFontSize + 5);
                                         setLocalFontSize(newVal);
-                                        updateSettings({
-                                            ...settings,
-                                            shopName: localShopName,
-                                            scrollingText: localTicker,
-                                            qrUrl: localQrUrl,
-                                            displayFontSize: newVal,
-                                        });
+                                        markSettingsDirty();
                                     }}
                                     style={{ background: 'rgba(255,255,255,0.05)', color: '#C8D4E8', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '4px', width: '28px', height: '28px', cursor: 'pointer', fontSize: '16px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
                                 >+</button>
@@ -405,6 +436,7 @@ const RateManagement: React.FC<RateManagementProps> = ({
                                                     const newRates = [...localRates];
                                                     newRates[index] = { ...newRates[index], type: e.target.value as 'gold' | 'currency' };
                                                     setLocalRates(newRates);
+                                                    markRatesDirty();
                                                 }}
                                             >
                                                 <option value="gold" style={{ background: '#0a0e1a' }}>🥇 Altın</option>
@@ -453,6 +485,11 @@ const RateManagement: React.FC<RateManagementProps> = ({
                         </table>
                     </div>
                 </div>{/* /resizable wrapper */}
+                <div style={{ marginTop: '20px', display: 'flex', justifyContent: 'flex-end' }}>
+                    <button type="button" onClick={handleSaveSettings} style={saveButtonStyle}>
+                        DEĞİŞİKLİKLERİ KAYDET
+                    </button>
+                </div>
             </section>
 
             {/* Alt Bant Veri Yönetimi */}
@@ -524,6 +561,11 @@ const RateManagement: React.FC<RateManagementProps> = ({
                             ))}
                         </tbody>
                     </table>
+                </div>
+                <div style={{ marginTop: '20px', display: 'flex', justifyContent: 'flex-end' }}>
+                    <button type="button" onClick={handleSaveSettings} style={saveButtonStyle}>
+                        ALT BANT VERİLERİNİ KAYDET
+                    </button>
                 </div>
             </section>
         </div>

@@ -83,6 +83,7 @@ CREATE TABLE IF NOT EXISTS public.ticker_items (
     change TEXT NOT NULL DEFAULT '0.00%',
     is_up BOOLEAN NOT NULL DEFAULT true,
     is_visible BOOLEAN NOT NULL DEFAULT true,
+    live_symbol TEXT,
     order_index INTEGER NOT NULL DEFAULT 0,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -91,6 +92,7 @@ ALTER TABLE public.ticker_items
     ADD COLUMN IF NOT EXISTS change TEXT NOT NULL DEFAULT '0.00%',
     ADD COLUMN IF NOT EXISTS is_up BOOLEAN NOT NULL DEFAULT true,
     ADD COLUMN IF NOT EXISTS is_visible BOOLEAN NOT NULL DEFAULT true,
+    ADD COLUMN IF NOT EXISTS live_symbol TEXT,
     ADD COLUMN IF NOT EXISTS order_index INTEGER NOT NULL DEFAULT 0;
 
 -- 2.4. ÜYELER VE KULLANICILAR (members)
@@ -249,11 +251,18 @@ BEGIN
         NEW.password := extensions.crypt(NEW.password, extensions.gen_salt('bf', 10));
     END IF;
 
-    -- Yetki yükseltme koruması: Admin olmayan bir istemci kimliğini, rolünü, durumunu veya başkasının e-postasını değiştiremez
+    -- Yetki yükseltme koruması: Admin olmayan bir istemci kimliğini, rolünü, durumunu, kullanıcı adını veya e-postasını değiştiremez
     IF TG_OP = 'UPDATE' AND coalesce(auth.role(), '') <> 'service_role' THEN
-        IF OLD.id <> NEW.id OR OLD.role <> NEW.role OR OLD.status <> NEW.status THEN
+        IF OLD.role = 'Admin' OR NEW.role = 'Admin' THEN
+            IF NOT public.is_strict_admin() THEN
+                RAISE EXCEPTION 'Yetkisiz işlem: Admin rolü üzerinde yalnızca tam yetkili Admin işlem yapabilir.';
+            END IF;
+        END IF;
+
+        IF OLD.id <> NEW.id OR OLD.role <> NEW.role OR OLD.status <> NEW.status
+           OR OLD.username <> NEW.username THEN
             IF NOT public.is_admin_or_manager() THEN
-                RAISE EXCEPTION 'Yetkisiz işlem: Kullanıcı kimliği, rolü veya durumu yalnızca Admin tarafından değiştirilebilir.';
+                RAISE EXCEPTION 'Yetkisiz işlem: Kullanıcı kimliği, kullanıcı adı, rolü veya durumu yalnızca yönetici tarafından değiştirilebilir.';
             END IF;
         END IF;
     END IF;
@@ -326,8 +335,28 @@ AS $$
     SELECT m.id
     FROM public.members m
     WHERE m.id = auth.uid()::text
-       OR lower(coalesce(m.email, m.username || '@kurmatik.local')) = lower(coalesce(auth.jwt()->>'email', ''))
+       OR (
+           auth.role() = 'authenticated'
+           AND lower(coalesce(m.email, m.username || '@kurmatik.local')) = lower(coalesce(auth.jwt()->>'email', ''))
+       )
+    ORDER BY (m.id = auth.uid()::text) DESC, m.created_at ASC
     LIMIT 1;
+$$;
+
+CREATE OR REPLACE FUNCTION public.is_strict_admin()
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+    SELECT EXISTS (
+        SELECT 1
+        FROM public.members m
+        WHERE m.id = public.current_member_id()
+          AND m.role = 'Admin'
+          AND m.status = 'Aktif'
+    );
 $$;
 
 CREATE OR REPLACE FUNCTION public.is_admin_or_manager()
@@ -340,10 +369,94 @@ AS $$
     SELECT EXISTS (
         SELECT 1
         FROM public.members m
-        WHERE (m.id = auth.uid()::text OR lower(coalesce(m.email, m.username || '@kurmatik.local')) = lower(coalesce(auth.jwt()->>'email', '')))
+        WHERE m.id = public.current_member_id()
           AND m.role IN ('Admin', 'Yönetici')
           AND m.status = 'Aktif'
     );
+$$;
+
+-- Sunucu Taraflı Güvenli Giriş Doğrulama RPC'si (Parola hash'ini tarayıcıya ASLA döndürmez!)
+CREATE OR REPLACE FUNCTION public.verify_member_credentials(p_identifier TEXT, p_password TEXT)
+RETURNS TABLE (
+    id TEXT,
+    name TEXT,
+    username TEXT,
+    role TEXT,
+    status TEXT,
+    shop_name TEXT,
+    email TEXT
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_member public.members%ROWTYPE;
+    v_clean TEXT := trim(coalesce(p_identifier, ''));
+BEGIN
+    IF v_clean = '' OR coalesce(p_password, '') = '' THEN
+        RETURN;
+    END IF;
+
+    SELECT * INTO v_member
+    FROM public.members m
+    WHERE lower(m.username) = lower(v_clean)
+       OR (m.email IS NOT NULL AND lower(m.email) = lower(v_clean))
+    ORDER BY (lower(m.username) = lower(v_clean)) DESC
+    LIMIT 1;
+
+    IF NOT FOUND OR v_member.password IS NULL OR v_member.password = '' THEN
+        RETURN;
+    END IF;
+
+    IF v_member.password ~ '^\$2[aby]\$' THEN
+        IF extensions.crypt(p_password, v_member.password) <> v_member.password THEN
+            RETURN;
+        END IF;
+    ELSE
+        IF v_member.password <> p_password THEN
+            RETURN;
+        END IF;
+        -- Düz metin kalıntısı varsa anında Bcrypt'e yükselt
+        UPDATE public.members
+        SET password = extensions.crypt(p_password, extensions.gen_salt('bf', 10))
+        WHERE public.members.id = v_member.id;
+    END IF;
+
+    RETURN QUERY
+    SELECT v_member.id, v_member.name, v_member.username, v_member.role, v_member.status, v_member.shop_name, v_member.email;
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.verify_member_credentials(TEXT, TEXT) TO anon, authenticated;
+
+-- Yetim Oturum ve 90 Günlük Log Temizleme Fonksiyonu
+CREATE OR REPLACE FUNCTION public.cleanup_stale_sessions_and_logs()
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+    -- Elektrik kesintisi sonrası kalp atışı 5 dakikayı aşmış yetim oturumları kapat
+    UPDATE public.user_presence
+    SET is_online = false
+    WHERE is_online = true AND last_seen < now() - interval '5 minutes';
+
+    UPDATE public.user_sessions s
+    SET is_active = false,
+        logout_time = coalesce(s.logout_time, now())
+    WHERE s.is_active = true
+      AND EXISTS (
+          SELECT 1 FROM public.user_presence p
+          WHERE p.member_id = s.member_id
+            AND p.last_seen < now() - interval '5 minutes'
+      );
+
+    DELETE FROM public.history_logs WHERE created_at < now() - interval '90 days';
+    DELETE FROM public.activities WHERE created_at < now() - interval '90 days';
+    DELETE FROM public.user_sessions WHERE is_active = false AND login_time < now() - interval '30 days';
+END;
 $$;
 
 -- Tüm tablolarda RLS'i etkinleştir
@@ -399,9 +512,13 @@ CREATE POLICY "ticker_select_public" ON public.ticker_items
 CREATE POLICY "ticker_write_admin" ON public.ticker_items
     FOR ALL USING (public.is_admin_or_manager()) WITH CHECK (public.is_admin_or_manager());
 
--- 4.3. members: Kimse dışarıdan üye silemez; yalnızca Admin silebilir veya üye kendi profilini güncelleyebilir
+-- 4.3. members: Anonim parola hash sızıntısı kapatıldı; Admin harici hiç kimse Admin silemez
+REVOKE SELECT (password) ON public.members FROM anon;
 CREATE POLICY "members_select_auth_lookup" ON public.members
-    FOR SELECT USING (true);
+    FOR SELECT USING (
+        public.is_admin_or_manager()
+        OR (auth.role() = 'authenticated' AND id = public.current_member_id())
+    );
 CREATE POLICY "members_insert_policy" ON public.members
     FOR INSERT WITH CHECK (
         public.is_admin_or_manager()
@@ -417,7 +534,10 @@ CREATE POLICY "members_update_policy" ON public.members
         OR (auth.role() = 'authenticated' AND id = public.current_member_id())
     );
 CREATE POLICY "members_delete_admin_only" ON public.members
-    FOR DELETE USING (public.is_admin_or_manager());
+    FOR DELETE USING (
+        public.is_strict_admin()
+        OR (public.is_admin_or_manager() AND role <> 'Admin')
+    );
 
 -- 4.4. member_settings (Kiracı İzolasyonu): Her kuyumcu YALNIZCA kendi dükkan ayarını okuyup değiştirebilir!
 CREATE POLICY "member_settings_isolated" ON public.member_settings
@@ -470,9 +590,12 @@ CREATE POLICY "sessions_update_own_or_admin" ON public.user_sessions
 CREATE POLICY "sessions_delete_admin_only" ON public.user_sessions
     FOR DELETE USING (public.is_admin_or_manager());
 
--- 4.7. user_presence: Yalnızca kendi online bilgisini güncelleyebilir
+-- 4.7. user_presence: Üye yalnızca kendi kaydını görebilir/yazabilir; Admin tümünü izler
 CREATE POLICY "presence_select_authenticated" ON public.user_presence
-    FOR SELECT USING (auth.role() = 'authenticated');
+    FOR SELECT USING (
+        public.is_admin_or_manager()
+        OR (auth.role() = 'authenticated' AND member_id = public.current_member_id())
+    );
 CREATE POLICY "presence_write_own_or_admin" ON public.user_presence
     FOR INSERT WITH CHECK (
         public.is_admin_or_manager()
@@ -486,18 +609,24 @@ CREATE POLICY "presence_update_own_or_admin" ON public.user_presence
 CREATE POLICY "presence_delete_admin_only" ON public.user_presence
     FOR DELETE USING (public.is_admin_or_manager());
 
--- 4.8. history_logs & activities: Yalnızca oturum açmış yetkili istemciler ekleyebilir; YALNIZCA Admin silebilir!
+-- 4.8. history_logs & activities: Sahte denetim kaydı basılması ve yabancı aktivite okunması engellendi
 CREATE POLICY "history_select_authenticated" ON public.history_logs
     FOR SELECT USING (auth.role() = 'authenticated');
 CREATE POLICY "history_insert_authenticated" ON public.history_logs
-    FOR INSERT WITH CHECK (auth.role() = 'authenticated');
+    FOR INSERT WITH CHECK (public.is_admin_or_manager());
 CREATE POLICY "history_delete_admin_only" ON public.history_logs
     FOR DELETE USING (public.is_admin_or_manager());
 
 CREATE POLICY "activities_select_authenticated" ON public.activities
-    FOR SELECT USING (auth.role() = 'authenticated');
+    FOR SELECT USING (
+        public.is_admin_or_manager()
+        OR (auth.role() = 'authenticated' AND member_id = public.current_member_id())
+    );
 CREATE POLICY "activities_insert_authenticated" ON public.activities
-    FOR INSERT WITH CHECK (auth.role() = 'authenticated');
+    FOR INSERT WITH CHECK (
+        public.is_admin_or_manager()
+        OR (auth.role() = 'authenticated' AND member_id = public.current_member_id())
+    );
 CREATE POLICY "activities_delete_admin_only" ON public.activities
     FOR DELETE USING (public.is_admin_or_manager());
 
@@ -541,13 +670,13 @@ VALUES (
 )
 ON CONFLICT (id) DO NOTHING;
 
--- Varsayılan Admin Kullanıcısı (Şifre Bcrypt ile korunmaktadır)
+-- Varsayılan Admin Kullanıcısı (Sabit bilinen test hash'i yerine her kurulumda benzersiz kriptografik Bcrypt üretilir)
 INSERT INTO public.members (id, name, username, password, role, status, email)
 VALUES (
     '00000000-0000-0000-0000-000000000001',
     'Merkez Yönetici',
     'admin',
-    '$2a$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi',
+    extensions.crypt(gen_random_uuid()::text, extensions.gen_salt('bf', 10)),
     'Admin',
     'Aktif',
     'admin@kurmatik.local'
@@ -575,13 +704,29 @@ SELECT * FROM (VALUES
 ) AS seed(name, buy, sell, type, change, is_visible, live_symbol, order_index)
 WHERE NOT EXISTS (SELECT 1 FROM public.rates LIMIT 1);
 
--- Eğer ticker_items tablosu boşsa varsayılan alt bant kalemlerini ekle
-INSERT INTO public.ticker_items (name, value, change, is_up, is_visible, order_index)
+-- Eğer ticker_items tablosu boşsa varsayılan alt bant kalemlerini canlı sembolleriyle ekle
+INSERT INTO public.ticker_items (name, value, change, is_up, is_visible, live_symbol, order_index)
 SELECT * FROM (VALUES
-    ('Gram Altın', '7076.00', '+0.00%', true, true, 1),
-    ('Çeyrek',     '11955.00','+0.00%', true, true, 2),
-    ('Tam Altın',  '47675.00','+0.00%', true, true, 3),
-    ('USD/TRY',    '43.73',   '+0.00%', true, true, 4),
-    ('EUR/TRY',    '51.83',   '+0.00%', true, true, 5)
-) AS seed(name, value, change, is_up, is_visible, order_index)
+    ('Gram Altın', '7076.00', '+0.00%', true, true, 'HAS',    1),
+    ('Çeyrek',     '11955.00','+0.00%', true, true, 'CEYREK', 2),
+    ('Tam Altın',  '47675.00','+0.00%', true, true, 'TAM',    3),
+    ('USD/TRY',    '43.73',   '+0.00%', true, true, 'USD',    4),
+    ('EUR/TRY',    '51.83',   '+0.00%', true, true, 'EUR',    5)
+) AS seed(name, value, change, is_up, is_visible, live_symbol, order_index)
 WHERE NOT EXISTS (SELECT 1 FROM public.ticker_items LIMIT 1);
+
+UPDATE public.ticker_items SET live_symbol = 'HAS'    WHERE live_symbol IS NULL AND lower(name) LIKE '%gram altın%';
+UPDATE public.ticker_items SET live_symbol = 'CEYREK' WHERE live_symbol IS NULL AND lower(name) LIKE '%çeyrek%';
+UPDATE public.ticker_items SET live_symbol = 'TAM'    WHERE live_symbol IS NULL AND lower(name) LIKE '%tam altın%';
+UPDATE public.ticker_items SET live_symbol = 'USD'    WHERE live_symbol IS NULL AND (lower(name) LIKE '%usd%' OR lower(name) LIKE '%dolar%');
+UPDATE public.ticker_items SET live_symbol = 'EUR'    WHERE live_symbol IS NULL AND (lower(name) LIKE '%eur%' OR lower(name) LIKE '%euro%');
+
+-- pg_cron etkinse otomatik gece/5 dk yetim oturum ve log temizliğini zamanla (etkin değilse sessizce atla)
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_cron') THEN
+        PERFORM cron.schedule('kurmatik-session-log-cleanup', '*/15 * * * *', 'SELECT public.cleanup_stale_sessions_and_logs();');
+    END IF;
+EXCEPTION WHEN OTHERS THEN
+    NULL;
+END $$;

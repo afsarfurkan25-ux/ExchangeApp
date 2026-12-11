@@ -47,6 +47,7 @@ export interface TickerItem {
     change: string;
     isUp: boolean;
     isVisible?: boolean;
+    liveSymbol?: string | null;
 }
 
 export type UserRole = 'Admin' | 'Yönetici' | 'Üye';
@@ -142,10 +143,10 @@ export interface ExchangeContextType {
     sessions: UserSession[];
     activities: Activity[];
     currentUser: Member | null;
-    updateSettings: (newSettings: Settings) => void;
+    updateSettings: (newSettings: Settings) => Promise<boolean>;
     updateRates: (newRates: Rate[]) => Promise<boolean>;
-    updateTickerItems: (newItems: TickerItem[]) => void;
-    updateMembers: (newMembers: Member[]) => void;
+    updateTickerItems: (newItems: TickerItem[]) => Promise<boolean>;
+    updateMembers: (newMembers: Member[]) => Promise<boolean>;
     updateMemberPassword: (memberId: string, newPassword: string) => Promise<boolean>;
     updateCurrentMemberProfile: (updates: { name: string; email?: string; shopName?: string }) => Promise<boolean>;
     clearHistory: () => Promise<void>;
@@ -193,11 +194,11 @@ const defaultRates: Rate[] = [
 ];
 
 const defaultTickerItems: TickerItem[] = [
-    { id: 1, name: 'Gram Altın', value: '7.076', change: '+2.56%', isUp: true, isVisible: true },
-    { id: 2, name: 'Çeyrek', value: '11.955', change: '-0.41%', isUp: false, isVisible: true },
-    { id: 3, name: 'Tam Altın', value: '47.675', change: '+0.41%', isUp: true, isVisible: true },
-    { id: 4, name: 'USD/TRY', value: '43.7339', change: '+0.10%', isUp: true, isVisible: true },
-    { id: 5, name: 'EUR/TRY', value: '51.8339', change: '-0.15%', isUp: false, isVisible: true },
+    { id: 1, name: 'Gram Altın', value: '7076.00', change: '+2.56%', isUp: true, isVisible: true, liveSymbol: 'HAS' },
+    { id: 2, name: 'Çeyrek', value: '11955.00', change: '-0.41%', isUp: false, isVisible: true, liveSymbol: 'CEYREK' },
+    { id: 3, name: 'Tam Altın', value: '47675.00', change: '+0.41%', isUp: true, isVisible: true, liveSymbol: 'TAM' },
+    { id: 4, name: 'USD/TRY', value: '43.73', change: '+0.10%', isUp: true, isVisible: true, liveSymbol: 'USD' },
+    { id: 5, name: 'EUR/TRY', value: '51.83', change: '-0.15%', isUp: false, isVisible: true, liveSymbol: 'EUR' },
 ];
 
 /** Oturum nesnesinde şifre hash'inin bile tarayıcı belleğinde/localStorage'da saklanmasını engeller. */
@@ -249,6 +250,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
     const currentUserIdRef = useRef<string | null>(null);
     const activeChannelRef = useRef<RealtimeChannel | null>(null);
     const accessTokenRef = useRef<string | null>(null);
+    const failedAuthRef = useRef<{ count: number; lockedUntil: number }>({ count: 0, lockedUntil: 0 });
 
     // Tüm rotalarda (/, /admin, /panel) çevrimiçi kalp atışını sürdür
     usePresence(currentUser);
@@ -318,10 +320,13 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
     }, [currentUser, settings, memberPreferences]);
 
     const displayRates = useMemo<Rate[]>(() => {
+        // Sunucudan bozuk veri gelse bile vitrinde NaN / <=0 / alış > satış gösterilmesini kesin engelle,
+        // ancak Admin panelindeki ham 'rates' dizisini koru ki geçici hatalı satır kayıtta kalıcı silinmesin (BUG-06).
+        const baseValid = rates.filter((r) => validateRateRow(r).valid);
         if (!currentUser || currentUser.role === 'Admin' || currentUser.role === 'Yönetici') {
-            return rates;
+            return baseValid;
         }
-        return applyMemberIsolationToRates(rates, memberPreferences);
+        return applyMemberIsolationToRates(baseValid, memberPreferences).filter((r) => validateRateRow(r).valid);
     }, [currentUser, rates, memberPreferences]);
 
     // Offline status listeners
@@ -380,10 +385,59 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             const savedUserStr = localStorage.getItem('currentUser');
             const sessionId = localStorage.getItem('currentSessionId');
             const isPersistent = localStorage.getItem('kurmatik_session_persistent') === 'true';
+            const tabAlive = sessionStorage.getItem('kurmatik_tab_alive') === '1';
 
             if (savedUserStr) {
                 try {
-                    const savedUser = stripSensitiveMemberFields(JSON.parse(savedUserStr) as Member);
+                    let savedUser = stripSensitiveMemberFields(JSON.parse(savedUserStr) as Member);
+
+                    // "Beni Hatırla" seçilmemişse ve tarayıcı/uygulama tamamen kapatılıp yeniden açılmışsa oturumu sonlandır
+                    if (!isPersistent && !tabAlive) {
+                        onMemberLogout(savedUser, sessionId).catch(() => {});
+                        await supabase.auth?.signOut?.().catch(() => {});
+                        localStorage.removeItem('currentUser');
+                        localStorage.removeItem('currentSessionId');
+                        localStorage.removeItem('kurmatik_session_persistent');
+                        setCurrentUser(null);
+                        setIsAuthChecking(false);
+                        return;
+                    }
+
+                    // Çevrimiçiyken üyenin güncel durumunu ve rolünü doğrula (Pasif yapılmışsa anında düşür)
+                    try {
+                        const { data: liveMember, error: memberErr } = await supabase
+                            .from('members')
+                            .select('id, name, username, role, status, shop_name, email')
+                            .eq('id', savedUser.id)
+                            .maybeSingle();
+
+                        if (!memberErr && liveMember) {
+                            if (liveMember.status === 'Pasif') {
+                                onMemberLogout(savedUser, sessionId).catch(() => {});
+                                await supabase.auth?.signOut?.().catch(() => {});
+                                localStorage.removeItem('currentUser');
+                                localStorage.removeItem('currentSessionId');
+                                localStorage.removeItem('kurmatik_session_persistent');
+                                sessionStorage.removeItem('kurmatik_tab_alive');
+                                setCurrentUser(null);
+                                setIsAuthChecking(false);
+                                return;
+                            }
+                            savedUser = stripSensitiveMemberFields({
+                                ...savedUser,
+                                name: String(liveMember.name ?? savedUser.name),
+                                username: String(liveMember.username ?? savedUser.username),
+                                role: (liveMember.role as UserRole) ?? savedUser.role,
+                                status: 'Aktif',
+                                shopName: (liveMember.shop_name as string | undefined) ?? savedUser.shopName,
+                                email: (liveMember.email as string | undefined) ?? savedUser.email,
+                            });
+                            localStorage.setItem('currentUser', JSON.stringify(savedUser));
+                        }
+                    } catch {
+                        // Ağ veya RLS kısıtında mevcut yerel oturumla devam et
+                    }
+
                     const isUuid = sessionId ? /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sessionId) : false;
 
                     if (sessionId && isUuid) {
@@ -395,19 +449,23 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
 
                         if (!error && data) {
                             if (data.is_active) {
+                                sessionStorage.setItem('kurmatik_tab_alive', '1');
                                 setCurrentUser(savedUser);
                                 await loadPreferencesForMember(savedUser);
                             } else {
                                 localStorage.removeItem('currentUser');
                                 localStorage.removeItem('currentSessionId');
                                 localStorage.removeItem('kurmatik_session_persistent');
+                                sessionStorage.removeItem('kurmatik_tab_alive');
                                 setCurrentUser(null);
                             }
                         } else if (error) {
                             console.warn('Oturum doğrulama sırasında ağ sorunu, yerel oturum korunuyor:', error);
+                            sessionStorage.setItem('kurmatik_tab_alive', '1');
                             setCurrentUser(savedUser);
                             await loadPreferencesForMember(savedUser);
                         } else if (isPersistent) {
+                            sessionStorage.setItem('kurmatik_tab_alive', '1');
                             setCurrentUser(savedUser);
                             await loadPreferencesForMember(savedUser);
                             onMemberLogin(savedUser).then(s => {
@@ -416,9 +474,11 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                         } else {
                             localStorage.removeItem('currentUser');
                             localStorage.removeItem('currentSessionId');
+                            sessionStorage.removeItem('kurmatik_tab_alive');
                             setCurrentUser(null);
                         }
                     } else if (isPersistent) {
+                        sessionStorage.setItem('kurmatik_tab_alive', '1');
                         setCurrentUser(savedUser);
                         await loadPreferencesForMember(savedUser);
                         onMemberLogin(savedUser).then(s => {
@@ -427,12 +487,14 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     } else {
                         localStorage.removeItem('currentUser');
                         localStorage.removeItem('currentSessionId');
+                        sessionStorage.removeItem('kurmatik_tab_alive');
                         setCurrentUser(null);
                     }
                 } catch (error) {
                     console.error('Error parsing or verifying session:', error);
                     localStorage.removeItem('currentUser');
                     localStorage.removeItem('currentSessionId');
+                    sessionStorage.removeItem('kurmatik_tab_alive');
                     setCurrentUser(null);
                 }
             }
@@ -490,16 +552,17 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     marginType: (r.margin_type as 'percent' | 'amount' | null) ?? null,
                     marginBuy: r.margin_buy !== null && r.margin_buy !== undefined ? Number(r.margin_buy) : null,
                     marginSell: r.margin_sell !== null && r.margin_sell !== undefined ? Number(r.margin_sell) : null,
-                }))
-                // Sunucudan bozuk veri gelse bile vitrinde NaN / 0 / alış > satış gösterme!
-                .filter((r) => validateRateRow(r).valid);
+                }));
 
             if (mapped.length > 0) {
                 const nowIso = new Date().toISOString();
                 setRates(mapped);
                 setLastUpdated(new Date(nowIso));
-                await offlineCache.saveCore('rates', mapped);
-                await offlineCache.saveCore('lastSyncedAt', nowIso);
+                const validForCache = mapped.filter((r) => validateRateRow(r).valid);
+                if (validForCache.length > 0) {
+                    await offlineCache.saveCore('rates', validForCache);
+                    await offlineCache.saveCore('lastSyncedAt', nowIso);
+                }
             }
         }
     }, []);
@@ -518,6 +581,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 change: String(t.change ?? '0.00%'),
                 isUp: Boolean(t.is_up),
                 isVisible: t.is_visible !== false,
+                liveSymbol: (t.live_symbol as string | null) ?? null,
             }));
             setTickerItems(mapped);
             await offlineCache.saveCore('tickerItems', mapped);
@@ -794,18 +858,19 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
     }, []);
 
     // ─── Merkez Ayarlar (YALNIZCA Admin / Yönetici) ──────────────────────────
-    const updateSettings = useCallback(async (newSettings: Settings) => {
+    const updateSettings = useCallback(async (newSettings: Settings): Promise<boolean> => {
         if (!currentUser || (currentUser.role !== 'Admin' && currentUser.role !== 'Yönetici')) {
             console.error('Merkez ayarları yalnızca Admin veya Yönetici değiştirebilir.');
             alert('Bu işlem için Admin veya Yönetici yetkisi gereklidir.');
-            return;
+            return false;
         }
 
         const prevSettings = settingsRef.current;
         setSettings(newSettings);
 
         try {
-            const { error } = await supabase.from('settings').update({
+            const { data, error } = await supabase.from('settings').upsert({
+                id: 1,
                 shop_name: newSettings.shopName,
                 scrolling_text: newSettings.scrollingText,
                 info_panel_text: newSettings.infoPanelText,
@@ -814,22 +879,24 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 margin_sell: newSettings.margin,
                 display_font_size: newSettings.displayFontSize,
                 qr_url: newSettings.qrUrl,
-            }).eq('id', 1);
+            }, { onConflict: 'id' }).select('id');
 
-            if (error) {
-                console.error('Error updating settings:', error);
+            if (error || !data || data.length === 0) {
+                console.error('Error updating settings:', error ?? '0 rows affected (RLS)');
                 setSettings(prevSettings);
-            } else {
-                await offlineCache.saveCore('settings', newSettings);
-                activeChannelRef.current?.send({
-                    type: 'broadcast',
-                    event: 'data-update',
-                    payload: { type: 'settings' },
-                });
+                return false;
             }
+            await offlineCache.saveCore('settings', newSettings);
+            activeChannelRef.current?.send({
+                type: 'broadcast',
+                event: 'data-update',
+                payload: { type: 'settings' },
+            });
+            return true;
         } catch (error) {
             console.error('Unexpected error updating settings:', error);
             setSettings(prevSettings);
+            return false;
         }
     }, [currentUser]);
 
@@ -972,21 +1039,21 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
     }, [rates, currentUser, fetchRates]);
 
     // ─── Merkez Alt Bant (YALNIZCA Admin / Yönetici) ─────────────────────────
-    const updateTickerItems = useCallback(async (newItems: TickerItem[]) => {
+    const updateTickerItems = useCallback(async (newItems: TickerItem[]): Promise<boolean> => {
         if (!currentUser || (currentUser.role !== 'Admin' && currentUser.role !== 'Yönetici')) {
             console.error('Alt bant verilerini yalnızca Admin veya Yönetici değiştirebilir.');
-            return;
+            return false;
         }
 
         for (const item of newItems) {
             if (!item.name || !item.name.trim()) {
                 alert('Alt bant ürün adı boş bırakılamaz.');
-                return;
+                return false;
             }
             const parsed = parseTurkishPrice(item.value);
             if (parsed === null || parsed < 0) {
                 alert(`"${item.name}" alt bant değeri geçerli bir pozitif sayı olmalıdır (${item.value}).`);
-                return;
+                return false;
             }
         }
 
@@ -1001,6 +1068,9 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     old_sell: null,
                     new_buy: newI.value || null,
                     new_sell: null,
+                    user_name: currentUser.name,
+                    user_role: currentUser.role,
+                    source: 'manuel',
                 });
             }
         });
@@ -1022,6 +1092,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     is_up: item.isUp,
                     order_index: index + 1,
                     is_visible: item.isVisible !== false,
+                    live_symbol: item.liveSymbol ?? null,
                 };
                 if (item.id !== undefined) {
                     existingRows.push({ id: item.id, ...payload });
@@ -1035,7 +1106,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 if (error) {
                     console.error('Error updating ticker items:', error);
                     alert('Alt bant verileri kaydedilirken hata oluştu: ' + error.message);
-                    return;
+                    return false;
                 }
             }
 
@@ -1044,7 +1115,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 if (insErr) {
                     console.error('Error inserting ticker items:', insErr);
                     alert('Yeni alt bant verisi eklenirken hata oluştu: ' + insErr.message);
-                    return;
+                    return false;
                 }
             }
 
@@ -1075,10 +1146,12 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 event: 'data-update',
                 payload: { type: 'ticker' },
             });
+            return true;
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             console.error('Unexpected error updating ticker items:', err);
             alert('Beklenmedik hata: ' + msg);
+            return false;
         }
     }, [tickerItems, currentUser, fetchTickerItems]);
 
@@ -1177,10 +1250,10 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
     }, [currentUser, memberPreferences, rates]);
 
     // ─── Üyeler Yönetimi (Zorunlu Bcrypt Hash Koruması + ID Tabanlı Upsert & Silme) ───
-    const updateMembers = useCallback(async (newMembers: Member[]) => {
+    const updateMembers = useCallback(async (newMembers: Member[]): Promise<boolean> => {
         if (!currentUser || (currentUser.role !== 'Admin' && currentUser.role !== 'Yönetici')) {
             alert('Üye yönetimi için Admin veya Yönetici yetkisi gereklidir.');
-            return;
+            return false;
         }
 
         try {
@@ -1192,6 +1265,13 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             const idsToDelete = Array.from(existingPwMap.keys()).filter(
                 (id) => !keptIds.has(id) && id !== currentUser.id
             );
+
+            for (const m of newMembers) {
+                if (!m.password && (!m.id || !existingPwMap.get(m.id))) {
+                    alert(`"${m.name || m.username}" üyesi için geçerli bir şifre belirlenmelidir.`);
+                    return false;
+                }
+            }
 
             const dbMembers = await Promise.all(
                 newMembers.map(async (m) => {
@@ -1220,7 +1300,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 if (error) {
                     console.error('Error updating members:', error);
                     alert('Üyeler kaydedilirken hata oluştu: ' + error.message);
-                    return;
+                    return false;
                 }
             }
 
@@ -1245,18 +1325,24 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     })
                 )
             );
+            return true;
         } catch (error) {
             console.error('Unexpected error updating members:', error);
             alert('Bir hata oluştu: ' + error);
+            return false;
         }
     }, [currentUser]);
 
     const updateMemberPassword = useCallback(async (memberId: string, newPassword: string): Promise<boolean> => {
         try {
             const hashedPassword = await bcrypt.hash(newPassword, 10);
-            const { error } = await supabase.from('members').update({ password: hashedPassword }).eq('id', memberId);
-            if (error) {
-                console.error('Error updating password:', error);
+            const { data, error } = await supabase
+                .from('members')
+                .update({ password: hashedPassword })
+                .eq('id', memberId)
+                .select('id');
+            if (error || !data || data.length === 0) {
+                console.error('Error updating password:', error ?? '0 rows affected (RLS)');
                 return false;
             }
             return true;
@@ -1269,14 +1355,14 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
     const updateCurrentMemberProfile = useCallback(async (updates: { name: string; email?: string; shopName?: string }): Promise<boolean> => {
         if (!currentUser) return false;
         try {
-            const { error } = await supabase.from('members').update({
+            const { data, error } = await supabase.from('members').update({
                 name: updates.name,
                 email: updates.email,
                 shop_name: updates.shopName,
-            }).eq('id', currentUser.id);
+            }).eq('id', currentUser.id).select('id');
 
-            if (error) {
-                console.error('Error updating profile:', error);
+            if (error || !data || data.length === 0) {
+                console.error('Error updating profile:', error ?? '0 rows affected (RLS)');
                 return false;
             }
 
@@ -1343,13 +1429,14 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             }
         }
 
-        const { error } = await supabase
+        const { data, error } = await supabase
             .from('rates')
             .update({ margin_type: marginType, margin_buy: marginBuy, margin_sell: marginSell })
-            .eq('id', rateId);
+            .eq('id', rateId)
+            .select('id');
 
-        if (error) {
-            console.error('Marj güncellenemedi:', error);
+        if (error || !data || data.length === 0) {
+            console.error('Marj güncellenemedi:', error ?? '0 rows affected (RLS)');
             return false;
         }
 
@@ -1369,59 +1456,137 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             return { success: false, error: 'Kullanıcı adı ve şifre zorunludur.' };
         }
 
-        const lookup = async (column: 'username' | 'email') => {
-            const { data, error } = await supabase
-                .from('members')
-                .select('*')
-                .eq(column, cleanIdentifier)
-                .limit(1);
-            if (error) {
-                console.error(`Error looking up member by ${column}:`, error);
-                return null;
+        // Kaba kuvvet (Brute-Force) koruması: ardışık 5 hatalı denemede 30 sn bekleme (SEC-06)
+        const nowMs = Date.now();
+        if (failedAuthRef.current.lockedUntil > nowMs) {
+            const secsLeft = Math.ceil((failedAuthRef.current.lockedUntil - nowMs) / 1000);
+            return {
+                success: false,
+                error: `Çok fazla başarısız giriş denemesi. Lütfen ${secsLeft} saniye sonra tekrar deneyin.`,
+            };
+        }
+
+        const recordAuthFailure = () => {
+            failedAuthRef.current.count += 1;
+            if (failedAuthRef.current.count >= 5) {
+                failedAuthRef.current.lockedUntil = Date.now() + 30_000;
+                failedAuthRef.current.count = 0;
             }
-            return data?.[0] ?? null;
         };
 
-        const row = (await lookup('username')) ?? (await lookup('email'));
-        if (!row) {
-            return { success: false, error: 'Kullanıcı bulunamadı!' };
+        let safeMember: Member | null = null;
+        let legacyPlaintextUpgradeId: string | null = null;
+
+        // 1. Birincil Güvenli Yol: Sunucu tarafı SECURITY DEFINER RPC ile bcrypt doğrulaması (şifre hash'leri ağdan asla dönmez — SEC-01/SEC-06)
+        let rpcAvailable = false;
+        if (typeof supabase.rpc === 'function') {
+            const { data: rpcData, error: rpcError } = await supabase.rpc('verify_member_credentials', {
+                p_identifier: cleanIdentifier,
+                p_password: password,
+            });
+
+            if (!rpcError) {
+                rpcAvailable = true;
+                const rpcRows = Array.isArray(rpcData) ? rpcData : (rpcData ? [rpcData] : []);
+                const matched = rpcRows[0] as Record<string, unknown> | undefined;
+                if (!matched) {
+                    recordAuthFailure();
+                    return { success: false, error: 'Kullanıcı adı veya şifre hatalı!' };
+                }
+                if (matched.status === 'Pasif') {
+                    return { success: false, error: 'Hesabınız pasif durumdadır. Yöneticinizle iletişime geçin.' };
+                }
+                safeMember = stripSensitiveMemberFields({
+                    id: String(matched.id),
+                    name: String(matched.name ?? ''),
+                    username: String(matched.username ?? ''),
+                    password: '',
+                    role: (matched.role as UserRole) ?? 'Üye',
+                    status: (matched.status as 'Aktif' | 'Pasif') ?? 'Aktif',
+                    shopName: (matched.shop_name as string | undefined) ?? undefined,
+                    email: (matched.email as string | undefined) ?? undefined,
+                    organization_id: (matched.organization_id as string | undefined) ?? undefined,
+                    app_role: (matched.app_role as 'admin' | 'user' | undefined) ?? undefined,
+                });
+            } else if (rpcError.code !== 'PGRST202' && rpcError.code !== '42883') {
+                console.warn('RPC verify_member_credentials uyarısı, tablo yedeği deneniyor:', rpcError.message);
+            }
         }
 
-        const fullMember: Member = { ...row, shopName: row.shop_name };
-        const safeMember = stripSensitiveMemberFields(fullMember);
+        // 2. Geriye Dönük Uyumluluk Yolu (Uzak veritabanına henüz yeni schema.sql RPC fonksiyonu uygulanmamışsa)
+        if (!rpcAvailable) {
+            const lookup = async (column: 'username' | 'email') => {
+                const { data, error } = await supabase
+                    .from('members')
+                    .select('*')
+                    .eq(column, cleanIdentifier)
+                    .limit(1);
+                if (error) {
+                    console.error(`Error looking up member by ${column}:`, error);
+                    return null;
+                }
+                return data?.[0] ?? null;
+            };
 
-        if (fullMember.status === 'Pasif') {
-            return { success: false, error: 'Hesabınız pasif durumdadır. Yöneticinizle iletişime geçin.' };
-        }
+            const row = (await lookup('username')) ?? (await lookup('email'));
+            if (!row) {
+                recordAuthFailure();
+                return { success: false, error: 'Kullanıcı adı veya şifre hatalı!' };
+            }
 
-        const memberEmail = fullMember.email || `${fullMember.username}@kurmatik.local`;
+            const fullMember: Member = { ...row, shopName: row.shop_name };
 
-        // Önce members tablosundaki güncel şifre hash'ini doğrula (Admin şifre sıfırladığında
-        // eski iptal edilmiş Supabase Auth şifresiyle giriş yapılmasını kesin engeller!)
-        const isHashed = Boolean(fullMember.password?.startsWith('$2'));
-        if (fullMember.password) {
+            // KRİTİK GÜVENLİK KORUMASI (SEC-03): Şifre alanı boş veya null ise girişi KESİNLİKLE reddet!
+            if (!fullMember.password || !String(fullMember.password).trim()) {
+                recordAuthFailure();
+                return { success: false, error: 'Kullanıcı adı veya şifre hatalı!' };
+            }
+
+            const isHashed = Boolean(fullMember.password.startsWith('$2'));
             const memberTableMatch = isHashed
                 ? await bcrypt.compare(password, fullMember.password)
                 : fullMember.password === password;
             if (!memberTableMatch) {
+                recordAuthFailure();
                 return { success: false, error: 'Kullanıcı adı veya şifre hatalı!' };
             }
+
+            if (fullMember.status === 'Pasif') {
+                return { success: false, error: 'Hesabınız pasif durumdadır. Yöneticinizle iletişime geçin.' };
+            }
+
+            if (!isHashed) {
+                legacyPlaintextUpgradeId = fullMember.id;
+            }
+            safeMember = stripSensitiveMemberFields(fullMember);
         }
 
-        // 1. Supabase Auth oturumu açmayı dene
+        if (!safeMember) {
+            recordAuthFailure();
+            return { success: false, error: 'Kullanıcı adı veya şifre hatalı!' };
+        }
+
+        // Başarılı doğrulama — brute-force sayacını sıfırla
+        failedAuthRef.current = { count: 0, lockedUntil: 0 };
+
+        const memberEmail = safeMember.email || `${safeMember.username}@kurmatik.local`;
+
+        // 3. Supabase Auth JWT oturumu açmayı dene
         const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
             email: memberEmail,
             password,
         });
 
-        if (authData.user && authData.session) {
+        if (authData?.user && authData?.session) {
             accessTokenRef.current = authData.session.access_token;
-            if (fullMember.password && !isHashed) {
+            if (legacyPlaintextUpgradeId) {
+                const targetId = legacyPlaintextUpgradeId;
                 bcrypt.hash(password, 10).then(hashed => {
-                    supabase.from('members').update({ password: hashed }).eq('id', fullMember.id);
+                    supabase.from('members').update({ password: hashed }).eq('id', targetId);
                 }).catch(() => {});
             }
 
+            sessionStorage.setItem('kurmatik_tab_alive', '1');
             setCurrentUser(safeMember);
             localStorage.setItem('currentUser', JSON.stringify(safeMember));
             if (rememberMe) {
@@ -1447,18 +1612,16 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             return { success: false, error: 'Lütfen mailinizi doğrulayın.' };
         }
 
-        // Düz metin şifre kalıntısı varsa bcrypt ile hash'le
-        if (fullMember.password && !isHashed) {
+        if (legacyPlaintextUpgradeId) {
             try {
                 const upgradedHash = await bcrypt.hash(password, 10);
-                await supabase.from('members').update({ password: upgradedHash }).eq('id', fullMember.id);
+                await supabase.from('members').update({ password: upgradedHash }).eq('id', legacyPlaintextUpgradeId);
             } catch (e) {
                 console.error('Legacy şifre bcrypt yükseltme hatası:', e);
             }
         }
 
-        // 2. Henüz Supabase Auth'ta kaydı yoksa otomatik taşı; zaten kayıtlıysa (örn. Admin şifreyi sıfırladıysa)
-        // members tablosundaki yeni bcrypt şifresi zaten doğrulandığı için kullanıcıyı kilitleme!
+        // 4. Henüz Supabase Auth'ta kaydı yoksa otomatik taşı
         try {
             const { data: signUpData } = await supabase.auth.signUp({
                 email: memberEmail,
@@ -1471,6 +1634,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             console.error('Arka planda göç/migration uyarısı:', e);
         }
 
+        sessionStorage.setItem('kurmatik_tab_alive', '1');
         setCurrentUser(safeMember);
         localStorage.setItem('currentUser', JSON.stringify(safeMember));
         if (rememberMe) {
@@ -1508,6 +1672,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         localStorage.removeItem('currentUser');
         localStorage.removeItem('currentSessionId');
         localStorage.removeItem('kurmatik_session_persistent');
+        sessionStorage.removeItem('kurmatik_tab_alive');
     }, [currentUser]);
 
     const contextValue = useMemo(() => ({

@@ -1,0 +1,47 @@
+name: Kurmatik Exchange CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Typecheck, Lint, Security Audit, Tests & Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Install ingestion dependencies
+        run: npm --prefix ingestion ci
+
+      - name: Production dependency security audit (0 vulnerabilities required)
+        run: |
+          npm audit --omit=dev
+          npm --prefix ingestion audit --omit=dev
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: ESLint strict zero-warning check
+        run: npm run lint
+
+      - name: Vitest test suite (unit, UI resilience & 12-hour TV endurance)
+        run: npx vitest run
+
+      - name: Production Vite bundle build
+        run: npm run build
