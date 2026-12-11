@@ -1,6 +1,8 @@
-import { supabase } from '../supabaseClient';
+import { supabase, supabaseUrl, supabaseKey } from '../supabaseClient';
+import type { RealtimeChannel } from '@supabase/supabase-js';
 import React, { useState, useEffect, type ReactNode, createContext, useMemo, useCallback, useRef } from 'react';
-import { onMemberLogin, onMemberLogout } from '../lib/authHelpers';
+import { onMemberLogin, onMemberLogout, escapeHtml } from '../lib/authHelpers';
+import { usePresence } from '../hooks/usePresence';
 import * as bcrypt from 'bcryptjs';
 import {
     validateRateList,
@@ -244,6 +246,27 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
     const [fetchFailed, setFetchFailed] = useState(false);
     const [isAuthChecking, setIsAuthChecking] = useState(true);
     const settingsRef = useRef<Settings>(defaultSettings);
+    const currentUserIdRef = useRef<string | null>(null);
+    const activeChannelRef = useRef<RealtimeChannel | null>(null);
+    const accessTokenRef = useRef<string | null>(null);
+
+    // Tüm rotalarda (/, /admin, /panel) çevrimiçi kalp atışını sürdür
+    usePresence(currentUser);
+
+    useEffect(() => {
+        currentUserIdRef.current = currentUser?.id ?? null;
+    }, [currentUser]);
+
+    useEffect(() => {
+        if (typeof supabase.auth?.onAuthStateChange === 'function') {
+            const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+                accessTokenRef.current = session?.access_token ?? null;
+            });
+            return () => {
+                sub?.subscription?.unsubscribe();
+            };
+        }
+    }, []);
 
     useEffect(() => {
         settingsRef.current = settings;
@@ -253,8 +276,14 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         const pick = (symbol: string) => liveMarketRates.find(l => l.symbol === symbol);
         const has = pick('HAS');
         const ons = pick('ONS');
-        const fmt = (n: number | undefined) => (n === undefined ? '—' : n.toFixed(2));
-        const pct = (n: number | null | undefined) => (n === null || n === undefined ? '0.00' : n.toFixed(2));
+        const fmt = (n: unknown) => {
+            const num = typeof n === 'number' ? n : Number(n);
+            return n === null || n === undefined || n === '' || !Number.isFinite(num) ? '—' : num.toFixed(2);
+        };
+        const pct = (n: unknown) => {
+            const num = typeof n === 'number' ? n : Number(n);
+            return n === null || n === undefined || n === '' || !Number.isFinite(num) ? '0.00' : num.toFixed(2);
+        };
         return {
             has: fmt(has?.ask),
             ons: fmt(ons?.ask),
@@ -263,16 +292,17 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         };
     }, [liveMarketRates]);
 
-    // Piyasa Kapalı / Çevrimdışı tespiti
+    // Piyasa Kapalı / Çevrimdışı tespiti (manuel modda yanıltıcı bayat uyarısı vermez)
     const isStaleOrOffline = useMemo(() => {
         if (isOffline || fetchFailed) return true;
-        const tracked = rates.filter(r => r.liveSymbol || r.isStale !== undefined);
+        if (!settings.isApiMode) return false;
+        const tracked = rates.filter(r => Boolean(r.liveSymbol) && !r.isManual);
         if (tracked.length > 0 && tracked.every(r => r.isStale)) return true;
         return false;
-    }, [isOffline, fetchFailed, rates]);
+    }, [isOffline, fetchFailed, settings.isApiMode, rates]);
 
     // Kiracı (Multi-Tenant) İzolasyonu:
-    // Üye rolündeki kuyumcu giriş yaptığında YALNIZCA kendi ekranı etkilenir.
+    // Üye rolündeki kuyumcu giriş yaptığında YALNIZCA kendi ekranı etkilenir (boş metin/QR temizlemesi merkez veriyi sızdırmaz).
     const displaySettings = useMemo<Settings>(() => {
         if (!currentUser || currentUser.role === 'Admin' || currentUser.role === 'Yönetici') {
             return settings;
@@ -281,8 +311,8 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         return {
             ...settings,
             shopName: prefs.shopName || currentUser.shopName || settings.shopName,
-            scrollingText: prefs.scrollingText || settings.scrollingText,
-            qrUrl: prefs.qrUrl || settings.qrUrl,
+            scrollingText: prefs.scrollingText ?? settings.scrollingText,
+            qrUrl: prefs.qrUrl ?? settings.qrUrl,
             displayFontSize: prefs.displayFontSize || settings.displayFontSize,
         };
     }, [currentUser, settings, memberPreferences]);
@@ -315,6 +345,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
 
         const cached = await offlineCache.loadMemberPrefs(member.id);
         const fallback = cached ?? buildDefaultMemberPrefs(member, settingsRef.current);
+        if (currentUserIdRef.current && currentUserIdRef.current !== member.id) return;
         setMemberPreferences(fallback);
 
         try {
@@ -324,7 +355,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 .eq('member_id', member.id)
                 .maybeSingle();
 
-            if (!error && data) {
+            if (!error && data && (!currentUserIdRef.current || currentUserIdRef.current === member.id)) {
                 const remotePrefs: MemberShopPreferences = {
                     shopName: data.shop_name || member.shopName || fallback.shopName,
                     scrollingText: data.scrolling_text ?? fallback.scrollingText,
@@ -419,6 +450,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             setFetchFailed(true);
             return;
         }
+        setFetchFailed(false);
         if (data) {
             const loaded: Settings = {
                 shopName: data.shop_name,
@@ -499,7 +531,19 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             return;
         }
         if (data) {
-            const typed = data as LiveMarketRate[];
+            const typed: LiveMarketRate[] = (data as Record<string, unknown>[])
+                .map((r) => ({
+                    symbol: String(r.symbol ?? ''),
+                    bid: Number(r.bid),
+                    ask: Number(r.ask),
+                    change_pct: r.change_pct !== null && r.change_pct !== undefined ? Number(r.change_pct) : null,
+                    category: (r.category as string | null) ?? null,
+                    source: String(r.source ?? ''),
+                    is_stale: Boolean(r.is_stale),
+                    fetched_at: String(r.fetched_at ?? ''),
+                    updated_at: String(r.updated_at ?? ''),
+                }))
+                .filter((r) => Boolean(r.symbol) && Number.isFinite(r.bid) && Number.isFinite(r.ask));
             setLiveMarketRates(typed);
             await offlineCache.saveCore('liveMarketRates', typed);
         }
@@ -513,10 +557,12 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         }
         if (data) {
             setMembers(
-                data.map((m: Record<string, unknown>) => ({
-                    ...(m as unknown as Member),
-                    shopName: (m.shop_name as string | undefined) ?? undefined,
-                }))
+                data.map((m: Record<string, unknown>) =>
+                    stripSensitiveMemberFields({
+                        ...(m as unknown as Member),
+                        shopName: (m.shop_name as string | undefined) ?? undefined,
+                    })
+                )
             );
         }
     }, []);
@@ -562,13 +608,25 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
 
     // Ağ kesintisinde (modem açık ama internet yokken navigator.onLine=true kaldığında)
     // asılı kalan isteklerin 12 saat boyunca bellekte yığılmasını (OOM) kesin olarak engeller.
+    // İstek yığılmasını (OOM) önlerken uçuş sırasında gelen Realtime bildirimlerini
+    // düşürmemek için kuyruk birleştirme (trailing coalescing) + 15 sn zaman aşımı koruması
     const inFlightTablesRef = useRef<Set<string>>(new Set());
+    const pendingTablesRef = useRef<Set<string>>(new Set());
 
     const runDeduped = useCallback(async (key: string, fn: () => Promise<void>) => {
-        if (inFlightTablesRef.current.has(key)) return;
+        if (inFlightTablesRef.current.has(key)) {
+            pendingTablesRef.current.add(key);
+            return;
+        }
         inFlightTablesRef.current.add(key);
         try {
-            await fn();
+            do {
+                pendingTablesRef.current.delete(key);
+                await Promise.race([
+                    fn(),
+                    new Promise<void>((resolve) => setTimeout(resolve, 15_000)),
+                ]);
+            } while (pendingTablesRef.current.has(key));
         } finally {
             inFlightTablesRef.current.delete(key);
         }
@@ -607,11 +665,16 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             //    İnternet kesik başlasa bile son geçerli kurlar ekranda olur, beyaz ekran veya sahte fiyat çıkmaz.
             try {
                 const cached = await offlineCache.loadSnapshot();
-                if (cached.rates && cached.rates.length > 0) setRates(cached.rates);
+                if (cached.rates && cached.rates.length > 0) {
+                    const validCachedRates = cached.rates.filter((r) => validateRateRow(r).valid);
+                    if (validCachedRates.length > 0) setRates(validCachedRates);
+                }
                 if (cached.tickerItems && cached.tickerItems.length > 0) setTickerItems(cached.tickerItems);
                 if (cached.settings) setSettings(cached.settings);
                 if (cached.liveMarketRates && cached.liveMarketRates.length > 0) setLiveMarketRates(cached.liveMarketRates);
-                if (cached.lastSyncedAt) setLastUpdated(new Date(cached.lastSyncedAt));
+                if (cached.lastSyncedAt && !Number.isNaN(Date.parse(cached.lastSyncedAt))) {
+                    setLastUpdated(new Date(cached.lastSyncedAt));
+                }
             } catch (e) {
                 console.error('Error loading offline cache:', e);
             }
@@ -623,12 +686,13 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         init();
 
         const realtimeOk = { current: false };
-        let channelGen = 0;
         let disconnectedTicks = 0;
+        let reconnecting = false;
+        let unmounted = false;
 
+        // Tüm istemcilerin aynı 'exchange-core' konusunu dinlemesini sağla (broadcast uyumu)
         const createCoreChannel = () => {
-            channelGen += 1;
-            return supabase.channel(`exchange-core-${channelGen}`)
+            const ch = supabase.channel('exchange-core')
                 .on('postgres_changes', { event: '*', schema: 'public', table: 'settings' }, () => refreshCore('settings'))
                 .on('postgres_changes', { event: '*', schema: 'public', table: 'rates' }, () => refreshCore('rates'))
                 .on('postgres_changes', { event: '*', schema: 'public', table: 'ticker_items' }, () => refreshCore('ticker_items'))
@@ -642,12 +706,28 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                         console.warn('Supabase realtime durumu:', status);
                     }
                 });
+            activeChannelRef.current = ch;
+            return ch;
         };
 
-        let activeChannel = createCoreChannel();
+        const reconnectCoreChannel = async () => {
+            if (reconnecting || unmounted) return;
+            reconnecting = true;
+            try {
+                if (activeChannelRef.current) {
+                    await supabase.removeChannel(activeChannelRef.current).catch(() => {});
+                    activeChannelRef.current = null;
+                }
+                if (!unmounted) {
+                    createCoreChannel();
+                }
+            } finally {
+                reconnecting = false;
+            }
+        };
 
-        // 08:00-20:00 (ve 7/24) Android TV & Kiosk Dayanıklılık Watchdog'u:
-        // Yedek yoklama + kopan WebSocket kanalını 60 sn sonra kendi kendine yeniden kurma
+        createCoreChannel();
+
         let heartbeatCounter = 0;
         const pollInterval = setInterval(() => {
             if (!navigator.onLine) return;
@@ -659,8 +739,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 disconnectedTicks++;
                 if (disconnectedTicks >= 4) {
                     disconnectedTicks = 0;
-                    supabase.removeChannel(activeChannel).catch(() => {});
-                    activeChannel = createCoreChannel();
+                    reconnectCoreChannel();
                 }
             }
         }, 15000);
@@ -669,37 +748,39 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             refreshCore();
             if (!realtimeOk.current) {
                 disconnectedTicks = 0;
-                supabase.removeChannel(activeChannel).catch(() => {});
-                activeChannel = createCoreChannel();
+                reconnectCoreChannel();
             }
         };
         window.addEventListener('online', handleNetworkOnline);
 
         return () => {
-            supabase.removeChannel(activeChannel);
+            unmounted = true;
+            if (activeChannelRef.current) {
+                supabase.removeChannel(activeChannelRef.current);
+                activeChannelRef.current = null;
+            }
             clearInterval(pollInterval);
             window.removeEventListener('online', handleNetworkOnline);
         };
     }, [refreshCore]);
 
-    // Sekme / Pencere kapatılırken yalnızca kendi oturumunu güvenli PATCH ile kapat
+    // Sekme / Pencere kapatılırken yalnızca kendi oturumunu yetkili JWT ile kapat
     useEffect(() => {
         const handleBeforeUnload = () => {
             const sessionId = localStorage.getItem('currentSessionId');
             const isPersistent = localStorage.getItem('kurmatik_session_persistent') === 'true';
             if (!sessionId || isPersistent) return;
 
-            const baseUrl = (import.meta.env.VITE_SUPABASE_URL || 'https://sptmzqontngwkdqyhvdg.supabase.co').replace(/\/+$/, '');
-            const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || 'sb_publishable_oCgFRkEYm91EGrGSGu6lDg_37jS2TZl';
+            const bearerToken = accessTokenRef.current || supabaseKey;
 
             try {
-                fetch(`${baseUrl}/rest/v1/user_sessions?id=eq.${encodeURIComponent(sessionId)}`, {
+                fetch(`${supabaseUrl}/rest/v1/user_sessions?id=eq.${encodeURIComponent(sessionId)}`, {
                     method: 'PATCH',
                     keepalive: true,
                     headers: {
                         'Content-Type': 'application/json',
-                        apikey: anonKey,
-                        Authorization: `Bearer ${anonKey}`,
+                        apikey: supabaseKey,
+                        Authorization: `Bearer ${bearerToken}`,
                     },
                     body: JSON.stringify({ is_active: false, logout_time: new Date().toISOString() }),
                 }).catch(() => {});
@@ -720,8 +801,8 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             return;
         }
 
+        const prevSettings = settingsRef.current;
         setSettings(newSettings);
-        await offlineCache.saveCore('settings', newSettings);
 
         try {
             const { error } = await supabase.from('settings').update({
@@ -730,14 +811,17 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 info_panel_text: newSettings.infoPanelText,
                 is_api_mode: newSettings.isApiMode,
                 margin: newSettings.margin,
+                margin_sell: newSettings.margin,
                 display_font_size: newSettings.displayFontSize,
                 qr_url: newSettings.qrUrl,
             }).eq('id', 1);
 
             if (error) {
                 console.error('Error updating settings:', error);
+                setSettings(prevSettings);
             } else {
-                supabase.channel('exchange-core').send({
+                await offlineCache.saveCore('settings', newSettings);
+                activeChannelRef.current?.send({
                     type: 'broadcast',
                     event: 'data-update',
                     payload: { type: 'settings' },
@@ -745,6 +829,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             }
         } catch (error) {
             console.error('Unexpected error updating settings:', error);
+            setSettings(prevSettings);
         }
     }, [currentUser]);
 
@@ -756,13 +841,12 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             return false;
         }
 
-        // Matematiksel doğrulama (NaN, <= 0, Alış > Satış KESİN ENGEL!)
         const validation = validateRateList(newRates);
         if (!validation.valid) {
             alert('Fiyat Güvenlik Koruması — Kayıt Engellendi:\n\n• ' + validation.errors.join('\n• '));
             return false;
         }
-        const safeRates = validation.sanitized;
+        const safeRates = validation.sanitized.map((r) => ({ ...r, isStale: false }));
 
         const historyInserts: Record<string, unknown>[] = [];
         const activityInserts: Record<string, unknown>[] = [];
@@ -790,22 +874,61 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     user_name: currentUser.name,
                     type: 'fiyat',
                     icon: '✏️',
-                    text_content: `<span class="ak-isim">${currentUser.name}</span> → <span class="ak-urun">${newR.name}</span> güncelledi: Alış ${oldR.buy}→${newR.buy}, Satış ${oldR.sell}→${newR.sell}`,
+                    text_content: `<span class="ak-isim">${escapeHtml(currentUser.name)}</span> → <span class="ak-urun">${escapeHtml(newR.name)}</span> güncelledi: Alış ${escapeHtml(oldR.buy)}→${escapeHtml(newR.buy)}, Satış ${escapeHtml(oldR.sell)}→${escapeHtml(newR.sell)}`,
                 });
             }
         });
 
-        const nowIso = new Date().toISOString();
-        setRates(safeRates);
-        setLastUpdated(new Date(nowIso));
-        await offlineCache.saveCore('rates', safeRates);
-        await offlineCache.saveCore('lastSyncedAt', nowIso);
-
         try {
             const { data: existingRates } = await supabase.from('rates').select('id');
             const existingIds = (existingRates ?? []).map((r: { id: number }) => r.id);
-            const newIds = safeRates.map(r => r.id).filter((id): id is number => id !== undefined);
-            const idsToDelete = existingIds.filter(id => !newIds.includes(id));
+            const keptIds = safeRates.map(r => r.id).filter((id): id is number => id !== undefined);
+            const idsToDelete = existingIds.filter(id => !keptIds.includes(id));
+
+            // PostgREST karma anahtar (id: undefined + id: number) hatasını (23502) önlemek için mevcut ve yeni satırları ayır
+            const existingRows: Record<string, unknown>[] = [];
+            const newRows: Record<string, unknown>[] = [];
+
+            safeRates.forEach((r, index) => {
+                const basePayload = {
+                    name: r.name,
+                    buy: r.buy,
+                    sell: r.sell,
+                    type: r.type,
+                    order_index: index + 1,
+                    is_visible: r.isVisible !== false,
+                    is_stale: false,
+                    change: r.change || '0.00',
+                    live_symbol: r.liveSymbol ?? null,
+                    is_manual: r.isManual ?? false,
+                    margin_type: r.marginType ?? null,
+                    margin_buy: r.marginBuy ?? null,
+                    margin_sell: r.marginSell ?? null,
+                };
+                if (r.id !== undefined) {
+                    existingRows.push({ id: r.id, ...basePayload });
+                } else {
+                    newRows.push(basePayload);
+                }
+            });
+
+            if (existingRows.length > 0) {
+                const { error } = await supabase.from('rates').upsert(existingRows, { onConflict: 'id' });
+                if (error) {
+                    console.error('Error updating existing rates:', error);
+                    alert('Fiyatlar kaydedilirken hata oluştu: ' + error.message);
+                    return false;
+                }
+            }
+
+            if (newRows.length > 0) {
+                const { error: insertErr } = await supabase.from('rates').insert(newRows);
+                if (insertErr) {
+                    console.error('Error inserting new rates:', insertErr);
+                    alert('Yeni ürün eklenirken hata oluştu: ' + insertErr.message);
+                    return false;
+                }
+            }
 
             if (idsToDelete.length > 0) {
                 const { error: deleteError } = await supabase.from('rates').delete().in('id', idsToDelete);
@@ -815,27 +938,14 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 }
             }
 
-            const dbRates = safeRates.map((r, index) => ({
-                id: r.id,
-                name: r.name,
-                buy: r.buy,
-                sell: r.sell,
-                type: r.type,
-                order_index: index + 1,
-                is_visible: r.isVisible !== false,
-                change: r.change || '0.00',
-                live_symbol: r.liveSymbol ?? null,
-                is_manual: r.isManual ?? false,
-                margin_type: r.marginType ?? null,
-                margin_buy: r.marginBuy ?? null,
-                margin_sell: r.marginSell ?? null,
-            }));
+            const nowIso = new Date().toISOString();
+            setRates(safeRates);
+            setLastUpdated(new Date(nowIso));
+            await offlineCache.saveCore('rates', safeRates);
+            await offlineCache.saveCore('lastSyncedAt', nowIso);
 
-            const { error } = await supabase.from('rates').upsert(dbRates);
-            if (error) {
-                console.error('Error updating rates:', error);
-                alert('Fiyatlar kaydedilirken hata oluştu: ' + error.message);
-                return false;
+            if (newRows.length > 0) {
+                await fetchRates();
             }
 
             if (historyInserts.length > 0) {
@@ -847,7 +957,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 if (actError) console.error('Error saving activities:', actError);
             }
 
-            supabase.channel('exchange-core').send({
+            activeChannelRef.current?.send({
                 type: 'broadcast',
                 event: 'data-update',
                 payload: { type: 'rates' },
@@ -859,7 +969,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             alert('Beklenmedik hata: ' + msg);
             return false;
         }
-    }, [rates, currentUser]);
+    }, [rates, currentUser, fetchRates]);
 
     // ─── Merkez Alt Bant (YALNIZCA Admin / Yönetici) ─────────────────────────
     const updateTickerItems = useCallback(async (newItems: TickerItem[]) => {
@@ -868,8 +978,11 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             return;
         }
 
-        // Sayısal değer doğrulaması (NaN engeli)
         for (const item of newItems) {
+            if (!item.name || !item.name.trim()) {
+                alert('Alt bant ürün adı boş bırakılamaz.');
+                return;
+            }
             const parsed = parseTurkishPrice(item.value);
             if (parsed === null || parsed < 0) {
                 alert(`"${item.name}" alt bant değeri geçerli bir pozitif sayı olmalıdır (${item.value}).`);
@@ -892,17 +1005,48 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             }
         });
 
-        const nowIso = new Date().toISOString();
-        setTickerItems(newItems);
-        setLastUpdated(new Date(nowIso));
-        await offlineCache.saveCore('tickerItems', newItems);
-        await offlineCache.saveCore('lastSyncedAt', nowIso);
-
         try {
             const { data: existingItems } = await supabase.from('ticker_items').select('id');
             const existingIds = (existingItems ?? []).map((t: { id: number }) => t.id);
-            const newIds = newItems.map(t => t.id).filter((id): id is number => id !== undefined);
-            const idsToDelete = existingIds.filter(id => !newIds.includes(id));
+            const keptIds = newItems.map(t => t.id).filter((id): id is number => id !== undefined);
+            const idsToDelete = existingIds.filter(id => !keptIds.includes(id));
+
+            const existingRows: Record<string, unknown>[] = [];
+            const newRows: Record<string, unknown>[] = [];
+
+            newItems.forEach((item, index) => {
+                const payload = {
+                    name: item.name.trim(),
+                    value: item.value,
+                    change: item.change,
+                    is_up: item.isUp,
+                    order_index: index + 1,
+                    is_visible: item.isVisible !== false,
+                };
+                if (item.id !== undefined) {
+                    existingRows.push({ id: item.id, ...payload });
+                } else {
+                    newRows.push(payload);
+                }
+            });
+
+            if (existingRows.length > 0) {
+                const { error } = await supabase.from('ticker_items').upsert(existingRows, { onConflict: 'id' });
+                if (error) {
+                    console.error('Error updating ticker items:', error);
+                    alert('Alt bant verileri kaydedilirken hata oluştu: ' + error.message);
+                    return;
+                }
+            }
+
+            if (newRows.length > 0) {
+                const { error: insErr } = await supabase.from('ticker_items').insert(newRows);
+                if (insErr) {
+                    console.error('Error inserting ticker items:', insErr);
+                    alert('Yeni alt bant verisi eklenirken hata oluştu: ' + insErr.message);
+                    return;
+                }
+            }
 
             if (idsToDelete.length > 0) {
                 const { error: deleteError } = await supabase.from('ticker_items').delete().in('id', idsToDelete);
@@ -912,37 +1056,31 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 }
             }
 
-            const dbItems = newItems.map((item, index) => ({
-                id: item.id,
-                name: item.name,
-                value: item.value,
-                change: item.change,
-                is_up: item.isUp,
-                order_index: index + 1,
-                is_visible: item.isVisible !== false,
-            }));
+            const nowIso = new Date().toISOString();
+            setTickerItems(newItems);
+            setLastUpdated(new Date(nowIso));
+            await offlineCache.saveCore('tickerItems', newItems);
+            await offlineCache.saveCore('lastSyncedAt', nowIso);
 
-            const { error } = await supabase.from('ticker_items').upsert(dbItems);
-            if (error) {
-                console.error('Error updating ticker items:', error);
-                alert('Alt bant verileri kaydedilirken hata oluştu: ' + error.message);
-            } else {
-                if (historyInserts.length > 0) {
-                    const { error: histError } = await supabase.from('history_logs').insert(historyInserts);
-                    if (histError) console.error('Error saving history logs:', histError);
-                }
-                supabase.channel('exchange-core').send({
-                    type: 'broadcast',
-                    event: 'data-update',
-                    payload: { type: 'ticker' },
-                });
+            if (newRows.length > 0) {
+                await fetchTickerItems();
             }
+
+            if (historyInserts.length > 0) {
+                const { error: histError } = await supabase.from('history_logs').insert(historyInserts);
+                if (histError) console.error('Error saving history logs:', histError);
+            }
+            activeChannelRef.current?.send({
+                type: 'broadcast',
+                event: 'data-update',
+                payload: { type: 'ticker' },
+            });
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             console.error('Unexpected error updating ticker items:', err);
             alert('Beklenmedik hata: ' + msg);
         }
-    }, [tickerItems, currentUser]);
+    }, [tickerItems, currentUser, fetchTickerItems]);
 
     // ─── Üye İzole Dükkan Ayarları & Kişisel Marj (Merkez Fiyatlara ASLA Dokunmaz!) ───
     const updateMemberPreferences = useCallback(async (
@@ -1038,7 +1176,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         return { ok: true };
     }, [currentUser, memberPreferences, rates]);
 
-    // ─── Üyeler Yönetimi (Zorunlu Bcrypt Hash Koruması) ───────────────────────
+    // ─── Üyeler Yönetimi (Zorunlu Bcrypt Hash Koruması + ID Tabanlı Upsert & Silme) ───
     const updateMembers = useCallback(async (newMembers: Member[]) => {
         if (!currentUser || (currentUser.role !== 'Admin' && currentUser.role !== 'Yönetici')) {
             alert('Üye yönetimi için Admin veya Yönetici yetkisi gereklidir.');
@@ -1046,32 +1184,67 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         }
 
         try {
-            // Hiçbir şifre düz metin olarak veritabanına GİREMEZ!
-            const hashedMembers: Member[] = await Promise.all(
+            const { data: existingRows } = await supabase.from('members').select('id, password');
+            const existingPwMap = new Map<string, string>(
+                (existingRows ?? []).map((r: { id: string; password: string }) => [r.id, r.password])
+            );
+            const keptIds = new Set(newMembers.map((m) => m.id).filter(Boolean));
+            const idsToDelete = Array.from(existingPwMap.keys()).filter(
+                (id) => !keptIds.has(id) && id !== currentUser.id
+            );
+
+            const dbMembers = await Promise.all(
                 newMembers.map(async (m) => {
-                    if (m.password && !m.password.startsWith('$2')) {
-                        const hashedPassword = await bcrypt.hash(m.password, 10);
-                        return { ...m, password: hashedPassword };
+                    const memberId = m.id || crypto.randomUUID();
+                    let pw = m.password;
+                    if (!pw) {
+                        pw = existingPwMap.get(memberId) || '';
+                    } else if (!pw.startsWith('$2')) {
+                        pw = await bcrypt.hash(pw, 10);
                     }
-                    return m;
+                    return {
+                        id: memberId,
+                        name: m.name,
+                        username: m.username,
+                        password: pw,
+                        role: m.role,
+                        status: m.status,
+                        shop_name: m.shopName ?? null,
+                        email: m.email ?? null,
+                    };
                 })
             );
 
-            setMembers(hashedMembers);
-
-            const dbMembers = hashedMembers.map((m) => {
-                const { shopName, ...rest } = m;
-                return {
-                    ...rest,
-                    shop_name: shopName,
-                };
-            });
-
-            const { error } = await supabase.from('members').upsert(dbMembers, { onConflict: 'username' });
-            if (error) {
-                console.error('Error updating members:', error);
-                alert('Üyeler kaydedilirken hata oluştu: ' + error.message);
+            if (dbMembers.length > 0) {
+                const { error } = await supabase.from('members').upsert(dbMembers, { onConflict: 'id' });
+                if (error) {
+                    console.error('Error updating members:', error);
+                    alert('Üyeler kaydedilirken hata oluştu: ' + error.message);
+                    return;
+                }
             }
+
+            if (idsToDelete.length > 0) {
+                const { error: delErr } = await supabase.from('members').delete().in('id', idsToDelete);
+                if (delErr) {
+                    console.error('Error deleting removed members:', delErr);
+                }
+            }
+
+            setMembers(
+                dbMembers.map((m) =>
+                    stripSensitiveMemberFields({
+                        id: m.id,
+                        name: m.name,
+                        username: m.username,
+                        password: '',
+                        role: m.role,
+                        status: m.status,
+                        shopName: m.shop_name ?? undefined,
+                        email: m.email ?? undefined,
+                    })
+                )
+            );
         } catch (error) {
             console.error('Unexpected error updating members:', error);
             alert('Bir hata oluştu: ' + error);
@@ -1086,7 +1259,6 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 console.error('Error updating password:', error);
                 return false;
             }
-            setMembers(prev => prev.map(m => m.id === memberId ? { ...m, password: hashedPassword } : m));
             return true;
         } catch (error) {
             console.error('Unexpected error updating password:', error);
@@ -1224,15 +1396,27 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
 
         const memberEmail = fullMember.email || `${fullMember.username}@kurmatik.local`;
 
-        // 1. Supabase Auth doğrulaması
+        // Önce members tablosundaki güncel şifre hash'ini doğrula (Admin şifre sıfırladığında
+        // eski iptal edilmiş Supabase Auth şifresiyle giriş yapılmasını kesin engeller!)
+        const isHashed = Boolean(fullMember.password?.startsWith('$2'));
+        if (fullMember.password) {
+            const memberTableMatch = isHashed
+                ? await bcrypt.compare(password, fullMember.password)
+                : fullMember.password === password;
+            if (!memberTableMatch) {
+                return { success: false, error: 'Kullanıcı adı veya şifre hatalı!' };
+            }
+        }
+
+        // 1. Supabase Auth oturumu açmayı dene
         const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
             email: memberEmail,
             password,
         });
 
         if (authData.user && authData.session) {
-            // Eski düz metin şifre kalıntısı varsa anında bcrypt ile ez
-            if (fullMember.password && !fullMember.password.startsWith('$2')) {
+            accessTokenRef.current = authData.session.access_token;
+            if (fullMember.password && !isHashed) {
                 bcrypt.hash(password, 10).then(hashed => {
                     supabase.from('members').update({ password: hashed }).eq('id', fullMember.id);
                 }).catch(() => {});
@@ -1263,18 +1447,8 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             return { success: false, error: 'Lütfen mailinizi doğrulayın.' };
         }
 
-        // 2. Bcrypt & Legacy Göç Desteği
-        const isHashed = Boolean(fullMember.password?.startsWith('$2'));
-        const passwordMatch = isHashed
-            ? await bcrypt.compare(password, fullMember.password)
-            : fullMember.password === password;
-
-        if (!passwordMatch) {
-            return { success: false, error: 'Kullanıcı adı veya şifre hatalı!' };
-        }
-
-        // Düz metin şifre tespit edildiyse DERHAL bcrypt ile hash'leyip veritabanında ez!
-        if (!isHashed) {
+        // Düz metin şifre kalıntısı varsa bcrypt ile hash'le
+        if (fullMember.password && !isHashed) {
             try {
                 const upgradedHash = await bcrypt.hash(password, 10);
                 await supabase.from('members').update({ password: upgradedHash }).eq('id', fullMember.id);
@@ -1283,20 +1457,18 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             }
         }
 
+        // 2. Henüz Supabase Auth'ta kaydı yoksa otomatik taşı; zaten kayıtlıysa (örn. Admin şifreyi sıfırladıysa)
+        // members tablosundaki yeni bcrypt şifresi zaten doğrulandığı için kullanıcıyı kilitleme!
         try {
-            const { error: signUpErr } = await supabase.auth.signUp({
+            const { data: signUpData } = await supabase.auth.signUp({
                 email: memberEmail,
                 password,
             });
-
-            if (signUpErr && signUpErr.message.includes('already registered')) {
-                return {
-                    success: false,
-                    error: 'Hesabınız yeni güvenliğe taşındığı için eski şifreniz geçersizdir. Lütfen en güncel (yeni) şifrenizi giriniz.',
-                };
+            if (signUpData?.session?.access_token) {
+                accessTokenRef.current = signUpData.session.access_token;
             }
         } catch (e) {
-            console.error('Arka planda göç/migration başarısız:', e);
+            console.error('Arka planda göç/migration uyarısı:', e);
         }
 
         setCurrentUser(safeMember);

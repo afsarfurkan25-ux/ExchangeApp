@@ -183,8 +183,11 @@ const Dashboard: React.FC = () => {
 
     // Piyasa verisi artık live_rates tablosundan realtime geliyor;
     // eskiden localhost proxy'sine üç ayrı istek atılıyordu.
-    const lastHomeUpdate = liveMarketRates.length > 0
-        ? new Date(Math.max(...liveMarketRates.map(l => new Date(l.updated_at).getTime())))
+    const validLiveTimestamps = liveMarketRates
+        .map(l => Date.parse(l.updated_at))
+        .filter(Number.isFinite);
+    const lastHomeUpdate = validLiveTimestamps.length > 0
+        ? new Date(Math.max(...validLiveTimestamps))
         : null;
 
     // Yönetim panelinin ihtiyaç duyduğu tablolar; panel açıldığında veya sekmeye girildiğinde
@@ -235,7 +238,7 @@ const Dashboard: React.FC = () => {
         if (historySearch) {
             const searchLower = historySearch.toLowerCase();
             filtered = filtered.filter(log =>
-                log.item_name.toLowerCase().includes(searchLower) ||
+                (log.item_name || '').toLowerCase().includes(searchLower) ||
                 (log.user_name && log.user_name.toLowerCase().includes(searchLower))
             );
         }
@@ -246,7 +249,7 @@ const Dashboard: React.FC = () => {
             filtered = filtered.filter(log => log.source === historySourceFilter);
         }
         if (historyDateFilter) {
-            filtered = filtered.filter(log => log.created_at.startsWith(historyDateFilter));
+            filtered = filtered.filter(log => (log.created_at || '').startsWith(historyDateFilter));
         }
 
         // Group by batch_id or timestamp
@@ -579,14 +582,13 @@ const Dashboard: React.FC = () => {
         }
     };
 
-    const handleLogout = () => {
-        // Custom prompt logic for Electron
+    const handleLogout = async () => {
         const wantsToQuit = window.confirm('Tamamen uygulamadan çıkmak istiyor musunuz?\n\nTamam = Uygulamayı Kapat\nİptal = Sadece Oturumu Kapat (Giriş Ekranına Dön)');
 
-        logoutUser();
+        await logoutUser();
 
         if (wantsToQuit) {
-            window.close(); // Ask browser window to close (Quits app in Electron)
+            window.close();
         } else {
             navigate('/login');
         }

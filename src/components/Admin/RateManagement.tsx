@@ -164,9 +164,17 @@ const RateManagement: React.FC<RateManagementProps> = ({
 }) => {
     const tableContainerRef = useRef<HTMLDivElement>(null);
     const [tableWidth, setTableWidth] = React.useState<number | null>(null);
+    const dragCleanupRef = useRef<(() => void) | null>(null);
+
+    React.useEffect(() => {
+        return () => {
+            dragCleanupRef.current?.();
+        };
+    }, []);
 
     const startResize = React.useCallback((e: React.MouseEvent, side: 'left' | 'right') => {
         e.preventDefault();
+        dragCleanupRef.current?.();
         const startX = e.clientX;
         const startWidth = tableContainerRef.current?.offsetWidth ?? 800;
         const onMouseMove = (mv: MouseEvent) => {
@@ -179,7 +187,9 @@ const RateManagement: React.FC<RateManagementProps> = ({
         const onMouseUp = () => {
             document.removeEventListener('mousemove', onMouseMove);
             document.removeEventListener('mouseup', onMouseUp);
+            dragCleanupRef.current = null;
         };
+        dragCleanupRef.current = onMouseUp;
         document.addEventListener('mousemove', onMouseMove);
         document.addEventListener('mouseup', onMouseUp);
     }, []);
@@ -239,7 +249,13 @@ const RateManagement: React.FC<RateManagementProps> = ({
                                     onClick={() => {
                                         const newVal = Math.max(50, localFontSize - 5);
                                         setLocalFontSize(newVal);
-                                        updateSettings({ ...settings, displayFontSize: newVal });
+                                        updateSettings({
+                                            ...settings,
+                                            shopName: localShopName,
+                                            scrollingText: localTicker,
+                                            qrUrl: localQrUrl,
+                                            displayFontSize: newVal,
+                                        });
                                     }}
                                     style={{ background: 'rgba(255,255,255,0.05)', color: '#C8D4E8', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '4px', width: '28px', height: '28px', cursor: 'pointer', fontSize: '16px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
                                 >-</button>
@@ -247,7 +263,13 @@ const RateManagement: React.FC<RateManagementProps> = ({
                                     onClick={() => {
                                         const newVal = Math.min(200, localFontSize + 5);
                                         setLocalFontSize(newVal);
-                                        updateSettings({ ...settings, displayFontSize: newVal });
+                                        updateSettings({
+                                            ...settings,
+                                            shopName: localShopName,
+                                            scrollingText: localTicker,
+                                            qrUrl: localQrUrl,
+                                            displayFontSize: newVal,
+                                        });
                                     }}
                                     style={{ background: 'rgba(255,255,255,0.05)', color: '#C8D4E8', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '4px', width: '28px', height: '28px', cursor: 'pointer', fontSize: '16px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
                                 >+</button>

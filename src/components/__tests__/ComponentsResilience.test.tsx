@@ -159,32 +159,40 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
     });
 
     it('InfoCarousel aktif slayt açıkken ürün sayısı aniden azalsa bile (indeks taşması) asla çökmez', () => {
-        const fullCtx = createMockContext();
-        const { rerender } = renderWithProviders(<InfoCarousel />, fullCtx);
+        vi.useFakeTimers();
+        try {
+            const fullCtx = createMockContext();
+            const { rerender } = renderWithProviders(<InfoCarousel />, fullCtx);
 
-        // 4. slayta geçiş butonuna tıkla
-        const dots = screen.getAllByRole('button');
-        expect(dots.length).toBeGreaterThanOrEqual(4);
-        fireEvent.click(dots[3]);
+            // 4. slayta geçiş butonuna tıkla ve 500ms animasyon zamanlayıcısını gerçekten ilerlet!
+            const dots = screen.getAllByRole('button');
+            expect(dots.length).toBeGreaterThanOrEqual(4);
+            fireEvent.click(dots[3]);
+            act(() => {
+                vi.advanceTimersByTime(600);
+            });
 
-        // Ürünlerin 4 tanesi gizlensin, sadece 1 ürün kalsın -> indeks taşması çökmemeli!
-        const singleRateCtx = createMockContext({
-            displayRates: [fullCtx.displayRates[0]],
-        });
+            // Ürünlerin 4 tanesi gizlensin, sadece 1 ürün kalsın -> currentSlide=3 iken slides.length=1 taşması çökmemeli!
+            const singleRateCtx = createMockContext({
+                displayRates: [fullCtx.displayRates[0]],
+            });
 
-        expect(() => {
-            rerender(
-                <ExchangeContext.Provider value={singleRateCtx}>
-                    <NotificationProvider>
-                        <MemoryRouter>
-                            <InfoCarousel />
-                        </MemoryRouter>
-                    </NotificationProvider>
-                </ExchangeContext.Provider>
-            );
-        }).not.toThrow();
+            expect(() => {
+                rerender(
+                    <ExchangeContext.Provider value={singleRateCtx}>
+                        <NotificationProvider>
+                            <MemoryRouter>
+                                <InfoCarousel />
+                            </MemoryRouter>
+                        </NotificationProvider>
+                    </ExchangeContext.Provider>
+                );
+            }).not.toThrow();
 
-        expect(screen.getByText('Gram Altın')).toBeInTheDocument();
+            expect(screen.getByText('Gram Altın')).toBeInTheDocument();
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('Login bileşeni boş formu engeller ve hatalı girişte çökmeden uyarı gösterir', async () => {

@@ -4,43 +4,45 @@ import type { Member } from '../context/ExchangeContext';
 
 export function usePresence(currentUser: Member | null) {
     const pingIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+    const memberId = currentUser?.id ?? null;
+    const memberName = currentUser?.name ?? '';
+    const memberRole = currentUser?.role ?? 'Üye';
 
     useEffect(() => {
-        // If no user is logged in, do not ping
-        if (!currentUser) return;
+        if (!memberId) return;
 
-        // The function to execute the ping logic
+        let cancelled = false;
+        const normalizedRole = memberRole === 'Admin' ? 'admin' : memberRole === 'Yönetici' ? 'yonetici' : 'uye';
+
         const pingPresence = async () => {
-            // Memory Leak Önlemi: Eğer internet yoksa boş yere arkada hata üretmeyi engelle
-            if (!navigator.onLine) return;
+            if (cancelled || !navigator.onLine) return;
 
             try {
                 const { error } = await supabase.from('user_presence').upsert({
-                    member_id: currentUser.id,
+                    member_id: memberId,
+                    member_name: memberName,
+                    member_role: normalizedRole,
                     is_online: true,
-                    last_seen: new Date().toISOString()
+                    last_seen: new Date().toISOString(),
                 }, { onConflict: 'member_id' });
 
-                if (error) throw error;
+                if (error && !cancelled) throw error;
             } catch (err) {
-                // Spamlari engellemek için sadece bağlantı varsa hata at
-                if (navigator.onLine) {
-                    console.error("Ping error:", err);
+                if (!cancelled && navigator.onLine) {
+                    console.error('Ping error:', err);
                 }
             }
         };
 
-        // Immediate ping when user first logs in or app loads
         pingPresence();
-
-        // Set interval exactly like a heartbeat (every 30 seconds to stay safely within the 60 second cron window limits)
-        pingIntervalRef.current = setInterval(pingPresence, 30000);
+        pingIntervalRef.current = setInterval(pingPresence, 30_000);
 
         return () => {
-            // Cleanup when unmounting or user changes
+            cancelled = true;
             if (pingIntervalRef.current) {
                 clearInterval(pingIntervalRef.current);
+                pingIntervalRef.current = null;
             }
         };
-    }, [currentUser]);
+    }, [memberId, memberName, memberRole]);
 }

@@ -1,5 +1,6 @@
 package com.kurmatik.exchangeapp;
 
+import android.annotation.TargetApi;
 import android.content.ComponentCallbacks2;
 import android.content.Context;
 import android.os.Build;
@@ -7,43 +8,50 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.util.Log;
-import android.view.View;
-import android.view.WindowInsets;
-import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebViewClient;
 
 /**
  * Kurmatik Exchange — Android TV 08:00-20:00 (ve 7/24) Kesintisiz Vitrin Koruma Motoru
- *
- * 1. Ekran Uyku & Ekran Koruyucu Engeli: FLAG_KEEP_SCREEN_ON + PARTIAL_WAKE_LOCK + 5 dk periyodik teyit.
- * 2. WebView Renderer Çökme Kalkanı (API 26+): Düşük RAM'li Android TV Box'larda Chromium
- *    alt süreci bellekten düşürülürse (onRenderProcessGone), uygulamanın ana ekrana atıp kapanmasını
- *    engeller (return true) ve Activity'yi <1 sn içinde sessizce yeniden ayağa kaldırır.
- * 3. Ana Çerçeve Yükleme Kurtarma: Geçici yükleme hatasında beyaz/hata ekranında kalmaz, yerel paketi yükler.
- * 4. Bellek Basıncı Yönetimi (onTrimMemory): TV işletim sistemi bellek darlığı bildirdiğinde
- *    IndexedDB/LocalStorage verilerine dokunmadan geçici WebView RAM önbelleğini boşaltır.
  */
 public class MainActivity extends BridgeActivity {
     private static final String TAG = "KurmatikTV";
     private static final long WATCHDOG_INTERVAL_MS = 300_000L; // 5 dakika
+    private static final long[] CRASH_BACKOFF_MS = {500L, 2_000L, 5_000L, 15_000L, 30_000L};
+
+    // Çökme fırtınasını (sonsuz recreate döngüsünü) önleyen statik geri çekilme sayacı
+    private static int consecutiveCrashCount = 0;
+    private static long lastCrashElapsedMs = 0L;
 
     private PowerManager.WakeLock cpuWakeLock;
     private final Handler watchdogHandler = new Handler(Looper.getMainLooper());
     private boolean crashGuardAttached = false;
+    private boolean isActivityResumed = false;
+    private boolean needsRecreateOnResume = false;
+    private int mainFrameRetryCount = 0;
 
     private final Runnable screenWatchdog = new Runnable() {
         @Override
         public void run() {
-            if (!isFinishing() && !isDestroyed()) {
+            if (!isFinishing() && !isDestroyed() && isActivityResumed) {
+                // 60 saniyeden uzun stabil çalışmada çökme sayacını sıfırla
+                if (consecutiveCrashCount > 0 && (SystemClock.elapsedRealtime() - lastCrashElapsedMs) > 60_000L) {
+                    consecutiveCrashCount = 0;
+                }
+                mainFrameRetryCount = 0;
                 getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 applyImmersiveFullscreen();
                 ensureCpuWakeLock();
@@ -52,7 +60,37 @@ public class MainActivity extends BridgeActivity {
         }
     };
 
+    private final Runnable recreateRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (isFinishing() || isDestroyed()) return;
+            if (!isActivityResumed) {
+                // Gece TV kumandadan standby'a alındığında arka planda recreate() çağırıp
+                // setTurnScreenOn(true) ile kapalı TV ekranını uyandırma; sabah açılışa ertele.
+                needsRecreateOnResume = true;
+                return;
+            }
+            recreate();
+        }
+    };
+
+    private final Runnable mainFrameReloadRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (isFinishing() || isDestroyed() || !isActivityResumed) return;
+            Bridge currentBridge = getBridge();
+            if (currentBridge != null && currentBridge.getWebView() != null) {
+                String targetUrl = currentBridge.getAppUrl();
+                if (targetUrl == null || targetUrl.isEmpty()) {
+                    targetUrl = currentBridge.getLocalUrl();
+                }
+                currentBridge.getWebView().loadUrl(targetUrl != null ? targetUrl : "https://localhost");
+            }
+        }
+    };
+
     @Override
+    @SuppressWarnings("deprecation")
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
@@ -80,6 +118,14 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onResume() {
         super.onResume();
+        isActivityResumed = true;
+
+        if (needsRecreateOnResume) {
+            needsRecreateOnResume = false;
+            watchdogHandler.post(this::recreate);
+            return;
+        }
+
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         applyImmersiveFullscreen();
         ensureCpuWakeLock();
@@ -90,13 +136,17 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onPause() {
+        isActivityResumed = false;
         watchdogHandler.removeCallbacks(screenWatchdog);
+        watchdogHandler.removeCallbacks(recreateRunnable);
+        watchdogHandler.removeCallbacks(mainFrameReloadRunnable);
         releaseCpuWakeLock();
         super.onPause();
     }
 
     @Override
     public void onDestroy() {
+        isActivityResumed = false;
         watchdogHandler.removeCallbacksAndMessages(null);
         releaseCpuWakeLock();
         super.onDestroy();
@@ -112,15 +162,23 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    @SuppressWarnings("deprecation")
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
-        // 12+ saatlik çalışmada Android TV RAM uyarısı verirse diske dokunmadan RAM önbelleğini temizle
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
-            Bridge currentBridge = getBridge();
-            if (currentBridge != null && currentBridge.getWebView() != null) {
-                Log.i(TAG, "Android TV RAM basıncı algılandı (level=" + level + "), geçici RAM önbelleği temizleniyor.");
-                currentBridge.getWebView().clearCache(false);
-            }
+        // TRIM_MEMORY_UI_HIDDEN (20) normal ekran gizlenmesidir; yalnızca gerçek bellek baskısında temizle
+        boolean isRunningLow = level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+                || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL;
+        boolean isBackgroundPressure = level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND;
+
+        if (isRunningLow || isBackgroundPressure) {
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                Bridge currentBridge = getBridge();
+                if (currentBridge != null && currentBridge.getWebView() != null) {
+                    Log.i(TAG, "Android TV RAM basıncı (level=" + level + "), geçici WebView RAM önbelleği boşaltılıyor.");
+                    currentBridge.getWebView().clearCache(false);
+                }
+            });
         }
     }
 
@@ -137,32 +195,52 @@ public class MainActivity extends BridgeActivity {
         settings.setDatabaseEnabled(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
 
-        webView.setWebViewClient(new BridgeWebViewClient(currentBridge) {
+        // Bridge.setWebViewClient kullanarak Capacitor'un iç referansını senkron tut
+        currentBridge.setWebViewClient(new BridgeWebViewClient(currentBridge) {
             @Override
+            @TargetApi(Build.VERSION_CODES.O)
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
                 boolean didCrash = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && detail != null && detail.didCrash();
-                Log.e(TAG, "WebView alt süreci sonlandı (didCrash=" + didCrash + ")! Ana ekrana düşmeden otomatik kurtarılıyor...");
-                watchdogHandler.postDelayed(() -> {
-                    if (!isFinishing() && !isDestroyed()) {
-                        recreate();
-                    }
-                }, 400);
-                // true döndürmek Android'in uygulamayı kapatmasını (force-close) kesin olarak engeller!
+                long nowElapsed = SystemClock.elapsedRealtime();
+                if (nowElapsed - lastCrashElapsedMs > 60_000L) {
+                    consecutiveCrashCount = 0;
+                }
+                lastCrashElapsedMs = nowElapsed;
+                int idx = Math.min(consecutiveCrashCount, CRASH_BACKOFF_MS.length - 1);
+                long delayMs = CRASH_BACKOFF_MS[idx];
+                consecutiveCrashCount++;
+
+                Log.e(TAG, "WebView alt süreci sonlandı (didCrash=" + didCrash + ", deneme=" + consecutiveCrashCount + ", bekleme=" + delayMs + "ms)");
+
+                if (!isActivityResumed) {
+                    needsRecreateOnResume = true;
+                } else {
+                    watchdogHandler.removeCallbacks(recreateRunnable);
+                    watchdogHandler.postDelayed(recreateRunnable, delayMs);
+                }
                 return true;
             }
 
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 super.onReceivedError(view, request, error);
-                if (request != null && request.isForMainFrame()) {
-                    Log.w(TAG, "Ana çerçeve yükleme hatası algılandı; 2 sn sonra yerel vitrin kurtarılıyor...");
-                    watchdogHandler.postDelayed(() -> {
-                        if (!isFinishing() && !isDestroyed() && currentBridge.getWebView() != null) {
-                            String localUrl = currentBridge.getLocalUrl();
-                            currentBridge.getWebView().loadUrl(localUrl != null ? localUrl : "https://localhost");
-                        }
-                    }, 2000);
-                }
+                if (request == null || !request.isForMainFrame()) return;
+
+                int errCode = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && error != null)
+                        ? error.getErrorCode()
+                        : WebViewClient.ERROR_UNKNOWN;
+                // İptal edilen navigasyonlarda (-999 / ERROR_UNKNOWN) müdahale etme
+                if (errCode == -999) return;
+                if (mainFrameRetryCount >= 5) return;
+
+                int idx = Math.min(mainFrameRetryCount, CRASH_BACKOFF_MS.length - 1);
+                long delayMs = Math.max(2_000L, CRASH_BACKOFF_MS[idx]);
+                mainFrameRetryCount++;
+
+                Log.w(TAG, "Ana çerçeve yükleme hatası (kod=" + errCode + "), " + delayMs + "ms sonra yerel vitrin kurtarılıyor...");
+                view.loadUrl("about:blank");
+                watchdogHandler.removeCallbacks(mainFrameReloadRunnable);
+                watchdogHandler.postDelayed(mainFrameReloadRunnable, delayMs);
             }
         });
 
@@ -178,8 +256,8 @@ public class MainActivity extends BridgeActivity {
                     cpuWakeLock.setReferenceCounted(false);
                 }
             }
-            if (cpuWakeLock != null && !cpuWakeLock.isHeld()) {
-                // 14 saatlik üst sınırla (08:00 - 20:00 vardiyasını fazlasıyla kapsar) güvenli kilit; her 5 dk'da yenilenir
+            if (cpuWakeLock != null) {
+                // setReferenceCounted(false) ile her 5 dakikada bir 14 saatlik zaman aşımını güvenle uzatır
                 cpuWakeLock.acquire(14 * 60 * 60 * 1000L);
             }
         } catch (Exception e) {
@@ -196,24 +274,12 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
-    @SuppressWarnings("deprecation")
     private void applyImmersiveFullscreen() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            WindowInsetsController controller = getWindow().getInsetsController();
-            if (controller != null) {
-                controller.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
-                controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-            }
-        } else {
-            View decorView = getWindow().getDecorView();
-            decorView.setSystemUiVisibility(
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                | View.SYSTEM_UI_FLAG_FULLSCREEN
-            );
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+        if (controller != null) {
+            controller.hide(WindowInsetsCompat.Type.systemBars());
+            controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
         }
     }
 }

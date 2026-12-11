@@ -1,11 +1,10 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { HashRouter as Router, Routes, Route, Navigate, useNavigate } from 'react-router-dom';
 import { ExchangeProvider, ExchangeContext } from './context/ExchangeContext';
 import type { UserRole } from './context/ExchangeContext';
 import { NotificationProvider } from './context/NotificationContext';
 import NotificationOverlay from './components/Shared/NotificationOverlay';
 import { useExchange } from './hooks/useExchange';
-import { usePresence } from './hooks/usePresence';
 import { useTvNavigation } from './hooks/useTvNavigation';
 import Header from './components/Display/Header';
 import RateTable from './components/Display/RateTable';
@@ -80,8 +79,10 @@ const DisplayScreen: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [navigate, currentUser]);
 
-  // Real-time presence tracking
-  usePresence(currentUser);
+  const visibleRates = useMemo(
+    () => displayRates.filter((r) => r.isVisible !== false),
+    [displayRates]
+  );
 
   const userSettings = {
     shopName: displaySettings.shopName,
@@ -95,15 +96,21 @@ const DisplayScreen: React.FC = () => {
   const containerRef = useRef<HTMLDivElement>(null);
   const cursorTimeout = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
-  // 1. Android TV / Kiosk Ekran Uyku Koruması (Wake Lock API + Periyodik Teyit)
+  // 1. Android TV / Kiosk Ekran Uyku Koruması (Wake Lock API + Periyodik Teyit + Unmount Yarış Koruması)
   useEffect(() => {
     let wakeLockSentinel: WakeLockSentinel | null = null;
+    let disposed = false;
 
     const requestWakeLock = async () => {
       try {
-        if ('wakeLock' in navigator && navigator.wakeLock) {
+        if ('wakeLock' in navigator && navigator.wakeLock && !disposed) {
           if (!wakeLockSentinel || wakeLockSentinel.released) {
-            wakeLockSentinel = await navigator.wakeLock.request('screen');
+            const sentinel = await navigator.wakeLock.request('screen');
+            if (disposed) {
+              sentinel.release().catch(() => {});
+              return;
+            }
+            wakeLockSentinel = sentinel;
           }
         }
       } catch {
@@ -114,20 +121,20 @@ const DisplayScreen: React.FC = () => {
     requestWakeLock();
 
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
+      if (!disposed && document.visibilityState === 'visible') {
         requestWakeLock();
       }
     };
 
-    // Bazı Android TV WebView sürümleri kilidi sessizce düşürür; 5 dakikada bir teyit et
     const verifyInterval = setInterval(() => {
-      if (document.visibilityState === 'visible') {
+      if (!disposed && document.visibilityState === 'visible') {
         requestWakeLock();
       }
     }, 300_000);
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
+      disposed = true;
       clearInterval(verifyInterval);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       if (wakeLockSentinel) {
@@ -246,7 +253,7 @@ const DisplayScreen: React.FC = () => {
         padding: '8px'
       }}>
         {/* Left: Rate Table */}
-        <RateTable rates={displayRates.filter(r => r.isVisible !== false)} />
+        <RateTable rates={visibleRates} />
 
         {/* Info Panel Overlay for mobile */}
         <div
@@ -463,6 +470,7 @@ function App() {
                 <UserPanel />
               </ProtectedRoute>
             } />
+            <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </Router>
       </NotificationProvider>

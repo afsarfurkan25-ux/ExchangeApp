@@ -82,8 +82,11 @@ const UserPanel: React.FC = () => {
     const [showAnnouncementsPopup, setShowAnnouncementsPopup] = useState(false);
 
     // Piyasa verisi live_rates tablosundan realtime geliyor
-    const lastMarketUpdate = liveMarketRates.length > 0
-        ? new Date(Math.max(...liveMarketRates.map(l => new Date(l.updated_at).getTime())))
+    const validMarketTimestamps = liveMarketRates
+        .map(l => Date.parse(l.updated_at))
+        .filter(Number.isFinite);
+    const lastMarketUpdate = validMarketTimestamps.length > 0
+        ? new Date(Math.max(...validMarketTimestamps))
         : null;
 
     const [activeRightTab, setActiveRightTab] = useState<'currency' | 'ticker'>('currency');
@@ -92,15 +95,17 @@ const UserPanel: React.FC = () => {
     const [prevEffectiveRates, setPrevEffectiveRates] = useState(effectiveSourceRates);
     if (prevEffectiveRates !== effectiveSourceRates) {
         setPrevEffectiveRates(effectiveSourceRates);
-        setLocalRates(effectiveSourceRates);
-        setHasChanges(false);
+        if (!hasChanges) {
+            setLocalRates(effectiveSourceRates);
+        }
     }
 
     const [prevTicker, setPrevTicker] = useState(tickerItems);
     if (prevTicker !== tickerItems) {
         setPrevTicker(tickerItems);
-        setLocalTickerItems(tickerItems);
-        setHasChanges(false);
+        if (!hasChanges) {
+            setLocalTickerItems(tickerItems);
+        }
     }
 
     // Bu panelin ihtiyaç duyduğu tek ek tablo: işlem geçmişi
@@ -145,7 +150,7 @@ const UserPanel: React.FC = () => {
 
     const handleGoldRateChange = (filteredIndex: number, field: 'buy' | 'sell' | 'name', value: string) => {
         const goldItem = goldRates[filteredIndex];
-        const globalIndex = localRates.findIndex(r => r.name === goldItem.name && r.type === goldItem.type);
+        const globalIndex = localRates.findIndex(r => r === goldItem);
         if (globalIndex !== -1) {
             const newRates = [...localRates];
             newRates[globalIndex] = { ...newRates[globalIndex], [field]: value };
@@ -156,7 +161,7 @@ const UserPanel: React.FC = () => {
 
     const handleCurrencyRateChange = (filteredIndex: number, field: 'buy' | 'sell' | 'name', value: string) => {
         const currItem = currencyRates[filteredIndex];
-        const globalIndex = localRates.findIndex(r => r.name === currItem.name && r.type === currItem.type);
+        const globalIndex = localRates.findIndex(r => r === currItem);
         if (globalIndex !== -1) {
             const newRates = [...localRates];
             newRates[globalIndex] = { ...newRates[globalIndex], [field]: value };
@@ -332,10 +337,10 @@ const UserPanel: React.FC = () => {
         alert('Dükkanınıza özel vitrin ve marj ayarları başarıyla kaydedildi! (Diğer dükkanlar ve merkez fiyatlar etkilenmez)');
     };
 
-    const handleLogout = () => {
+    const handleLogout = async () => {
         const wantsToQuit = window.confirm('Tamamen uygulamadan çıkmak istiyor musunuz?\n\nTamam = Uygulamayı Kapat\nİptal = Sadece Oturumu Kapat (Giriş Ekranına Dön)');
 
-        logoutUser();
+        await logoutUser();
 
         if (wantsToQuit) {
             window.close();

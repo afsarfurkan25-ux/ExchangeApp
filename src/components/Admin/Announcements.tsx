@@ -155,7 +155,7 @@ const Announcements: React.FC = () => {
                 <div style={{ background: 'rgba(20, 28, 50, 0.4)', border: '1px solid rgba(255,255,255,0.05)', borderRadius: '12px', padding: '20px', display: 'flex', alignItems: 'center', gap: '16px' }}>
                     <div style={{ fontSize: '24px', background: 'rgba(59, 130, 246, 0.1)', borderRadius: '8px', width: '48px', height: '48px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>🔔</div>
                     <div>
-                        <div style={{ fontSize: '24px', fontWeight: 700, color: '#3b82f6', lineHeight: 1 }}>{announcements.filter(a => a.options.bell).length}</div>
+                        <div style={{ fontSize: '24px', fontWeight: 700, color: '#3b82f6', lineHeight: 1 }}>{announcements.filter(a => a.options?.bell).length}</div>
                         <div style={{ fontSize: '11px', fontWeight: 600, color: '#8B97B8', marginTop: '4px', letterSpacing: '1px' }}>BİLDİRİM</div>
                     </div>
                 </div>
@@ -514,7 +514,7 @@ const Announcements: React.FC = () => {
                                                 )}
 
                                                 <div style={{ display: 'flex', alignItems: 'center', gap: '12px', fontSize: '11px', color: '#5A6480', fontWeight: 600 }}>
-                                                    <span>{announcement.created_at.substring(11, 16)}</span>
+                                                    <span>{announcement.created_at ? new Date(announcement.created_at).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }) : '—'}</span>
                                                     <div style={{ display: 'flex', alignItems: 'center', gap: '4px', background: 'rgba(255,255,255,0.05)', padding: '2px 8px', borderRadius: '10px' }}>
                                                         <span>{tg?.icon}</span> <span style={{ textTransform: 'uppercase', letterSpacing: '0.5px' }}>{tg?.label}</span>
                                                     </div>

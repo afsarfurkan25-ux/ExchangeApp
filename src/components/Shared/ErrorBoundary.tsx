@@ -20,14 +20,26 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   private recoveryTimer: ReturnType<typeof setTimeout> | null = null;
+  private retryCount = 0;
+  private lastErrorAt = 0;
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     console.error('ErrorBoundary caught an error:', error, errorInfo);
-    // 7/24 Kiosk / TV Kendi Kendini Onarma: 5 saniye içinde otomatik kurtar
-    if (this.recoveryTimer) clearTimeout(this.recoveryTimer);
-    this.recoveryTimer = setTimeout(() => {
-      this.setState({ hasError: false, error: null });
-    }, 5000);
+    const now = Date.now();
+    if (now - this.lastErrorAt > 60_000) {
+      this.retryCount = 0;
+    }
+    this.lastErrorAt = now;
+
+    // 7/24 Kiosk / TV Kendi Kendini Onarma: En fazla 3 ardışık deneme (sonsuz döngüyü önler)
+    if (this.retryCount < 3) {
+      this.retryCount += 1;
+      const delay = this.retryCount * 5000;
+      if (this.recoveryTimer) clearTimeout(this.recoveryTimer);
+      this.recoveryTimer = setTimeout(() => {
+        this.setState({ hasError: false, error: null });
+      }, delay);
+    }
   }
 
   public componentWillUnmount() {

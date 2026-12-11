@@ -11,6 +11,16 @@ const writer = createWriter(registry);       // live_rates: ham piyasa kotaları
 const rateSync = createRateSync(registry);   // rates: marj uygulanmış, panoda görünen fiyatlar
 
 let lastSocketPayloadAt = Date.now();
+let shuttingDown = false;
+
+const sendHeartbeat = () => {
+    if (typeof process.send === 'function') {
+        const rssMb = process.memoryUsage().rss / (1024 * 1024);
+        try {
+            process.send({ type: 'heartbeat', ts: Date.now(), rssMb, summary: registry.summary() });
+        } catch { /* ignore closed IPC */ }
+    }
+};
 
 const ingest = (quotes) => {
     let accepted = 0;
@@ -31,7 +41,6 @@ const socketSource = createSocketSource({
 });
 
 // ─── Yedek: REST ─────────────────────────────────────────────────────────────
-// Socket bağlıysa, taze veri akıyorsa ve devresi kapalıysa yoklama yapma — boşuna istek.
 const restSource = createRestSource({
     onQuotes: ingest,
     onSuccess: () => registry.reportSuccess('altinapi-rest'),
@@ -55,19 +64,14 @@ log.info(
     `rates yazma ${sure(config.rateSyncMs)} | ayar tazeleme ${sure(config.configRefreshMs)}`
 );
 
-for (const s of sources) s.start();
-writer.start();
-await rateSync.start();
-
-// ─── Self-Healing İç Gözetmen & Watchdog Kalp Atışı ──────────────────────────
+// Yavaş ağ başlangıcında rateSync.start() beklenirken Watchdog'un işçiyi öldürmemesi için kalp atışını hemen başlat
+sendHeartbeat();
 const heartbeatTimer = setInterval(() => {
-    // 1. Bayatlayan kotaları otomatik işaretle (piyasa kapandığında panolarda sarı rozet yansın)
     const newlyStale = registry.markAgedQuotesStale();
     if (newlyStale > 0) {
         log.warn(`${newlyStale} sembol bayatlık eşiğini (${config.staleMs}ms) aştığı için is_stale=true işaretlendi.`);
     }
 
-    // 2. Zombi TCP soket tespiti: bağlı görünüyor ama 2*staleMs süredir tek paket gelmediyse yeniden bağlan
     if (socketSource.isConnected() && Date.now() - lastSocketPayloadAt > config.staleMs * 2) {
         log.warn('Socket zombi durumda (veri akışı kesildi); otomatik yeniden bağlanılıyor...');
         lastSocketPayloadAt = Date.now();
@@ -75,20 +79,21 @@ const heartbeatTimer = setInterval(() => {
         socketSource.start();
     }
 
-    // 3. Üst Watchdog sürecine kalp atışı ve bellek raporu gönder
-    if (typeof process.send === 'function') {
-        const rssMb = process.memoryUsage().rss / (1024 * 1024);
-        process.send({ type: 'heartbeat', ts: Date.now(), rssMb, summary: registry.summary() });
-    }
+    sendHeartbeat();
 }, 15_000);
 
-// Periyodik durum özeti
+for (const s of sources) s.start();
+writer.start();
+await rateSync.start();
+
 const statusTimer = setInterval(() => {
     log.info('Durum:', JSON.stringify(registry.summary()));
 }, config.statusLogMs);
 
 const shutdown = async (signal) => {
-    log.info(`${signal} alındı, kapatılıyor...`);
+    if (shuttingDown) return;
+    shuttingDown = true;
+    log.info(`${signal} alındı, bekleyen kurlar yazılıp kapatılıyor...`);
     clearInterval(heartbeatTimer);
     clearInterval(statusTimer);
     for (const s of sources) s.stop();
@@ -97,6 +102,11 @@ const shutdown = async (signal) => {
     process.exit(0);
 };
 
+process.on('message', (msg) => {
+    if (msg && msg.type === 'shutdown') {
+        shutdown('IPC:shutdown');
+    }
+});
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('unhandledRejection', (err) => log.error('Yakalanmamış promise hatası:', err));

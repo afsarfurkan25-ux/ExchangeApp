@@ -15,7 +15,7 @@ const num = (name, fallback) => {
     const v = process.env[name];
     if (v === undefined || v === '') return fallback;
     const n = Number(v);
-    if (Number.isNaN(n)) throw new Error(`${name} sayı olmalı, gelen: ${v}`);
+    if (!Number.isFinite(n) || n <= 0) throw new Error(`${name} pozitif sonlu bir sayı olmalı, gelen: ${v}`);
     return n;
 };
 
@@ -33,6 +33,18 @@ const supabaseSecret = () => {
     }
     if (v.startsWith('sb_publishable_') || v.startsWith('sb_anon')) {
         throw new Error('Yayınlanabilir (publishable/anon) anahtar verilmiş. Yazma için secret anahtar gerekiyor.');
+    }
+    // Eski nesil JWT anahtarı verildiyse payload içinde role === "anon" olup olmadığını denetle
+    const parts = v.split('.');
+    if (parts.length === 3) {
+        try {
+            const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+            if (payload?.role === 'anon') {
+                throw new Error('Anon JWT anahtarı verilmiş. Yazma için service_role/secret anahtar gerekiyor.');
+            }
+        } catch (e) {
+            if (e instanceof Error && e.message.includes('Anon JWT')) throw e;
+        }
     }
     return v;
 };

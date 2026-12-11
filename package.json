@@ -12,9 +12,9 @@
     "lint": "eslint . --max-warnings=0",
     "preview": "vite preview",
     "electron:dev": "concurrently \"vite\" \"wait-on http://localhost:5173 && electron .\"",
-    "electron:build": "vite build --base=./ && electron-builder",
-    "electron:preview": "vite build && electron .",
-    "cap:sync": "npm run build && npx cap copy android && npx cap sync android",
+    "electron:build": "tsc -b && vite build --base=./ && electron-builder",
+    "electron:preview": "tsc -b && vite build --base=./ && electron . --preview",
+    "cap:sync": "npm run build && npx cap sync android",
     "ingestion:install": "npm --prefix ingestion install",
     "ingestion:dev": "npm --prefix ingestion run dev",
     "ingestion:start": "npm --prefix ingestion start",
@@ -76,6 +76,7 @@
       "dist/**/*",
       "electron/**/*",
       "public/**/*",
+      "!node_modules/@capacitor/**/*",
       "package.json"
     ],
     "directories": {
@@ -94,7 +95,7 @@
     },
     "nsis": {
       "oneClick": false,
-      "perMachine": true,
+      "perMachine": false,
       "allowElevation": true,
       "allowToChangeInstallationDirectory": true,
       "installerIcon": "public/Kurmatiklogo.ico",

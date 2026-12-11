@@ -67,5 +67,13 @@ describe('Ingestion Veri Doğrulama, Anomali Engelleme ve Bayatlık (Stale) Koru
         const markedCount = reg.markAgedQuotesStale(futureTime);
         expect(markedCount).toBe(1);
         expect(reg.latest.get('HAS').is_stale).toBe(true);
+
+        // Hafta sonu / tatil sonrası bayat veri üzerinde 3 ardışık tutarlı kota geldiğinde kilitlenmeden yeni tabanı kabul etmeli
+        const mondayOpen = { ...baseQuote, bid: 8300, ask: 8350, is_stale: false };
+        expect(reg.accept(mondayOpen)).toBe(false);
+        expect(reg.accept(mondayOpen)).toBe(false);
+        expect(reg.accept(mondayOpen)).toBe(true);
+        expect(reg.latest.get('HAS').ask).toBe(8350);
+        expect(reg.latest.get('HAS').is_stale).toBe(false);
     });
 });

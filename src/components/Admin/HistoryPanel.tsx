@@ -1,5 +1,6 @@
 import React from 'react';
 import type { HistoryLog } from '../../context/ExchangeContext';
+import { parseTurkishPrice } from '../../utils/priceGuard';
 import './History.css';
 
 interface HistoryPanelProps {
@@ -190,8 +191,8 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                                             <div className="ith tc">Değişim</div>
                                         </div>
                                         {group.map((item) => {
-                                            const diffBuy = parseFloat(item.new_buy || '0') - parseFloat(item.old_buy || '0');
-                                            const diffSell = parseFloat(item.new_sell || '0') - parseFloat(item.old_sell || '0');
+                                            const diffBuy = (parseTurkishPrice(item.new_buy) ?? 0) - (parseTurkishPrice(item.old_buy) ?? 0);
+                                            const diffSell = (parseTurkishPrice(item.new_sell) ?? 0) - (parseTurkishPrice(item.old_sell) ?? 0);
                                             return (
                                                 <div key={item.id} className="inner-row">
                                                     <div className="itd">
@@ -199,7 +200,7 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                                                     </div>
                                                     <div className="itd">
                                                         <span className={`pill ${item.item_group === 'altin' ? 'pill-altin' : item.item_group === 'doviz' ? 'pill-doviz' : 'pill-gumus'}`}>
-                                                            {item.item_group === 'altin' ? '🥇 Altın' : item.item_group === 'doviz' ? '💱 Döviz' : '🥈 Gümüş'}
+                                                            {item.item_type === 'ticker' ? '📊 Alt Bant' : item.item_group === 'altin' ? '🥇 Altın' : item.item_group === 'doviz' ? '💱 Döviz' : '🥈 Gümüş'}
                                                         </span>
                                                     </div>
                                                     <div className="itd tr">

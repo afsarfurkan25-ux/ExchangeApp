@@ -93,9 +93,9 @@ interface PresenceRow {
     device_info?: string;
 }
 
-function isOnline(presence: PresenceRow | undefined): boolean {
+function isOnline(presence: PresenceRow | undefined, currentNowMs: number): boolean {
     if (!presence || !presence.is_online) return false;
-    return (Date.now() - new Date(presence.last_seen).getTime()) / 1000 < OFFLINE_THRESHOLD;
+    return (currentNowMs - new Date(presence.last_seen).getTime()) / 1000 < OFFLINE_THRESHOLD;
 }
 
 function pgBtnStyle(active: boolean): React.CSSProperties {
@@ -183,15 +183,15 @@ const UserTracking: React.FC = () => {
     const mappedUsers = useMemo<UserData[]>(() => {
         return members.map(m => {
             const presence = presenceList.find(p => p.member_id === m.id);
-            const isTrulyOnline = isOnline(presence);
+            const isTrulyOnline = isOnline(presence, nowMs);
 
             const userActivities = activities.filter(a => a.member_id === m.id);
             const lastAct = userActivities[0];
             let sonAktivite = 'Yok';
-            if (lastAct) {
-                const tmp = document.createElement('div');
-                tmp.innerHTML = lastAct.text_content;
-                sonAktivite = (tmp.textContent || lastAct.text_content).slice(0, 30) + (lastAct.text_content.length > 30 ? '...' : '');
+            if (lastAct?.text_content) {
+                // DOM XSS Engeli: tmp.innerHTML yerine DOMPurify ile tüm HTML etiketlerini güvenle soy
+                const plain = DOMPurify.sanitize(lastAct.text_content, { ALLOWED_TAGS: [] }).trim();
+                sonAktivite = plain.length > 30 ? `${plain.slice(0, 30)}...` : (plain || 'Yok');
             }
 
             let rolNorm: 'admin' | 'yonetici' | 'uye' = 'uye';
@@ -209,7 +209,7 @@ const UserTracking: React.FC = () => {
                 sonAktivite,
             };
         });
-    }, [members, presenceList, activities]);
+    }, [members, presenceList, activities, nowMs]);
 
     const dOnline = useMemo(() => mappedUsers.filter(u => u.online), [mappedUsers]);
     const dOffline = useMemo(() => mappedUsers.filter(u => !u.online), [mappedUsers]);

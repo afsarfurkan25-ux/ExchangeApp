@@ -14,13 +14,16 @@ function paraTR(n: number, decimals = 3) {
 }
 
 function paraShort(n: number) {
-    if (n >= 1000000) return '₺' + (n / 1000000).toFixed(1) + 'M';
-    if (n >= 1000) return '₺' + (n / 1000).toFixed(1).replace('.', ',') + '';
-    return '₺' + n.toLocaleString('tr-TR');
+    const sign = n < 0 ? '-' : '';
+    const abs = Math.abs(n);
+    if (abs >= 1_000_000) return `${sign}₺${(abs / 1_000_000).toFixed(1).replace('.', ',')}M`;
+    if (abs >= 1_000) return `${sign}₺${(abs / 1_000).toFixed(1).replace('.', ',')}B`;
+    return `${sign}₺${abs.toLocaleString('tr-TR')}`;
 }
 
-let _id = 200;
-function uid() { return ++_id; }
+function nextId(items: KalemItem[]) {
+    return Math.max(200, ...items.map((x) => x.id)) + 1;
+}
 
 const GELIR_KAT = ['Altın Satış', 'Döviz Bozdurma', 'Gümüş Satış', 'Komisyon', 'Diğer Gelir'];
 const GIDER_KAT = ['Kira', 'Personel', 'Elektrik / Su', 'Muhasebe', 'İnternet', 'Diğer Gider'];
@@ -162,31 +165,38 @@ const KarHesaplama: React.FC = () => {
     const karMarji = toplamGelir > 0 ? (netKar / toplamGelir) * 100 : 0;
 
     // ── CRUD helpers ──────────────────────────────────────────────────────────
-    const addGelir = useCallback(() => setGelirler(p => [...p, { id: uid(), ad: '', tutar: 0, kategori: 'Altın Satış' }]), []);
+    const addGelir = useCallback(() => setGelirler(p => [...p, { id: nextId(p), ad: '', tutar: 0, kategori: 'Altın Satış' }]), []);
     const removeGelir = useCallback((id: number) => setGelirler(p => p.filter(g => g.id !== id)), []);
     const updGelir = useCallback((id: number, f: keyof KalemItem, v: string | number) =>
         setGelirler(p => p.map(g => g.id === id ? { ...g, [f]: v } : g)), []);
 
-    const addGider = useCallback(() => setGiderler(p => [...p, { id: uid(), ad: '', tutar: 0, kategori: 'Kira' }]), []);
+    const addGider = useCallback(() => setGiderler(p => [...p, { id: nextId(p), ad: '', tutar: 0, kategori: 'Kira' }]), []);
     const removeGider = useCallback((id: number) => setGiderler(p => p.filter(g => g.id !== id)), []);
     const updGider = useCallback((id: number, f: keyof KalemItem, v: string | number) =>
         setGiderler(p => p.map(g => g.id === id ? { ...g, [f]: v } : g)), []);
 
-    // ── CSV Export ────────────────────────────────────────────────────────────
+    // ── CSV Export (UTF-8 BOM + CSV Formula/Quote Kaçışı + Bellek Temizliği) ──
+    function escapeCsvCell(text: string): string {
+        const safe = /^[=+\-@]/.test(text) ? `'${text}` : text;
+        return `"${safe.replace(/"/g, '""')}"`;
+    }
+
     function exportCSV(only?: 'gelir' | 'gider') {
         const rows = ['Tür,Kalem Adı,Kategori,Tutar'];
-        if (only !== 'gider') gelirler.forEach(g => rows.push(`Gelir,"${g.ad}","${g.kategori}",${g.tutar}`));
-        if (only !== 'gelir') giderler.forEach(g => rows.push(`Gider,"${g.ad}","${g.kategori}",${g.tutar}`));
+        if (only !== 'gider') gelirler.forEach(g => rows.push(`Gelir,${escapeCsvCell(g.ad)},${escapeCsvCell(g.kategori)},${g.tutar}`));
+        if (only !== 'gelir') giderler.forEach(g => rows.push(`Gider,${escapeCsvCell(g.ad)},${escapeCsvCell(g.kategori)},${g.tutar}`));
         if (!only) {
             rows.push('', `,,Toplam Gelir,${toplamGelir}`, `,,Toplam Gider,${toplamGider}`,
                 `,,Net Kar,${netKar}`, `,,Kar Marjı,%${karMarji.toFixed(2)}`);
         }
         const todayStr = new Date().toISOString().slice(0, 10);
+        const blobUrl = URL.createObjectURL(new Blob(['\uFEFF' + rows.join('\n')], { type: 'text/csv;charset=utf-8;' }));
         const a = Object.assign(document.createElement('a'), {
-            href: URL.createObjectURL(new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' })),
+            href: blobUrl,
             download: `kurmatik-kar-${todayStr}.csv`,
         });
         a.click();
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
     }
 
     // ── Shared styles ─────────────────────────────────────────────────────────

@@ -13,8 +13,10 @@ import type { Rate } from '../../context/ExchangeContext';
  * rakam, üyelerin gerçekten gördüğü rakamla birebir aynı oluyor.
  */
 
-const fmt = (n: number | null | undefined, decimals = 2) =>
-    n === null || n === undefined || Number.isNaN(n) ? '—' : n.toFixed(decimals);
+const fmt = (n: unknown, decimals = 2) => {
+    const num = typeof n === 'number' ? n : Number(n);
+    return n === null || n === undefined || n === '' || !Number.isFinite(num) ? '—' : num.toFixed(decimals);
+};
 
 const cellStyle: React.CSSProperties = {
     padding: '12px 14px',
@@ -38,12 +40,21 @@ const MarginRow: React.FC<{ rate: Rate; canEdit: boolean }> = ({ rate, canEdit }
     const { liveMarketRates, updateRateMargin } = useExchange();
     const live = liveMarketRates.find(l => l.symbol === rate.liveSymbol);
 
+    const remoteKey = `${rate.marginType ?? 'percent'}|${rate.marginBuy ?? 0}|${rate.marginSell ?? 0}`;
+    const [prevRemoteKey, setPrevRemoteKey] = useState(remoteKey);
     const [type, setType] = useState<'percent' | 'amount'>(rate.marginType ?? 'percent');
     const [buyMargin, setBuyMargin] = useState<string>(String(rate.marginBuy ?? 0));
     const [sellMargin, setSellMargin] = useState<string>(String(rate.marginSell ?? 0));
     const [saving, setSaving] = useState(false);
     const [justSaved, setJustSaved] = useState(false);
     const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    if (prevRemoteKey !== remoteKey) {
+        setPrevRemoteKey(remoteKey);
+        setType(rate.marginType ?? 'percent');
+        setBuyMargin(String(rate.marginBuy ?? 0));
+        setSellMargin(String(rate.marginSell ?? 0));
+    }
 
     useEffect(() => {
         return () => {
@@ -57,6 +68,7 @@ const MarginRow: React.FC<{ rate: Rate; canEdit: boolean }> = ({ rate, canEdit }
         Number(sellMargin) !== (rate.marginSell ?? 0);
 
     const save = async () => {
+        if (rate.id === undefined) return;
         const b = Number(buyMargin);
         const sv = Number(sellMargin);
         if (!Number.isFinite(b) || !Number.isFinite(sv)) {
@@ -64,7 +76,7 @@ const MarginRow: React.FC<{ rate: Rate; canEdit: boolean }> = ({ rate, canEdit }
             return;
         }
         setSaving(true);
-        const ok = await updateRateMargin(rate.id!, type, b, sv);
+        const ok = await updateRateMargin(rate.id, type, b, sv);
         setSaving(false);
         if (ok) {
             setJustSaved(true);

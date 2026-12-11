@@ -2,51 +2,69 @@ const { autoUpdater } = require('electron-updater');
 const log = require('electron-log');
 
 let updateCheckTimer = null;
+let maintenanceWindowTimer = null;
+let pendingUpdateReady = false;
+let listenersAttached = false;
+
+function tryInstallInMaintenanceWindow() {
+    if (!pendingUpdateReady) return;
+    const hour = new Date().getHours();
+    // Müşteri satış saatlerinde (08:00-20:00) ekranı asla kapatma; yalnızca gece 03:00-05:00 arasında kur
+    if (hour >= 3 && hour < 5) {
+        pendingUpdateReady = false;
+        log.info('Nightly maintenance window (03:00-05:00): installing queued update silently...');
+        autoUpdater.quitAndInstall(true, true);
+    }
+}
 
 function setupAutoUpdater() {
     log.info('Setting up background auto-updater...');
 
     autoUpdater.logger = log;
-    autoUpdater.logger.transports.file.level = 'info';
+    if (autoUpdater.logger?.transports?.file) {
+        autoUpdater.logger.transports.file.level = 'info';
+    }
     autoUpdater.autoDownload = true;
     autoUpdater.autoInstallOnAppQuit = true;
 
-    autoUpdater.on('checking-for-update', () => {
-        log.info('Checking for update...');
-    });
+    if (!listenersAttached) {
+        listenersAttached = true;
 
-    autoUpdater.on('update-available', (info) => {
-        log.info('Update available:', info?.version);
-    });
+        autoUpdater.on('checking-for-update', () => {
+            log.info('Checking for update...');
+        });
 
-    autoUpdater.on('update-not-available', () => {
-        log.info('Update not available.');
-    });
+        autoUpdater.on('update-available', (info) => {
+            log.info('Update available:', info?.version);
+        });
 
-    autoUpdater.on('error', (err) => {
-        log.warn('Auto-updater warning (non-fatal): ' + (err?.message || err));
-    });
+        autoUpdater.on('update-not-available', () => {
+            log.info('Update not available.');
+        });
 
-    autoUpdater.on('download-progress', (progressObj) => {
-        log.info(
-            `Update download: ${progressObj.percent.toFixed(1)}% (${progressObj.transferred}/${progressObj.total})`
-        );
-    });
+        autoUpdater.on('error', (err) => {
+            log.warn('Auto-updater warning (non-fatal): ' + (err?.message || err));
+        });
 
-    autoUpdater.on('update-downloaded', (info) => {
-        log.info('Update downloaded:', info?.version);
-        // Müşteri satış saatlerinde ekranı aniden kapatma!
-        // Gece 03:00 - 05:00 bakım saatindeyse sessizce kur, değilse bir sonraki kapanışta kur.
-        const hour = new Date().getHours();
-        if (hour >= 3 && hour < 5) {
-            log.info('Nightly maintenance window: installing update silently...');
-            autoUpdater.quitAndInstall(true, true);
-        } else {
-            log.info('Business hours: update queued for automatic installation on next restart.');
-        }
-    });
+        autoUpdater.on('download-progress', (progressObj) => {
+            const pct = typeof progressObj?.percent === 'number' ? progressObj.percent.toFixed(1) : '0.0';
+            log.info(`Update download: ${pct}% (${progressObj?.transferred ?? 0}/${progressObj?.total ?? 0})`);
+        });
+
+        autoUpdater.on('update-downloaded', (info) => {
+            log.info('Update downloaded:', info?.version);
+            pendingUpdateReady = true;
+            const hour = new Date().getHours();
+            if (hour >= 3 && hour < 5) {
+                tryInstallInMaintenanceWindow();
+            } else {
+                log.info('Business hours: update queued for 03:00-05:00 maintenance window or next restart.');
+            }
+        });
+    }
 
     const safeCheck = () => {
+        if (pendingUpdateReady) return;
         try {
             autoUpdater.checkForUpdates().catch((err) => {
                 log.warn('Background update check skipped:', err?.message || err);
@@ -58,8 +76,23 @@ function setupAutoUpdater() {
 
     safeCheck();
     if (updateCheckTimer) clearInterval(updateCheckTimer);
-    // Her 4 saatte bir arka planda sessizce güncelleme denetle
+    if (maintenanceWindowTimer) clearInterval(maintenanceWindowTimer);
+
+    // Her 4 saatte bir yeni sürüm denetle
     updateCheckTimer = setInterval(safeCheck, 4 * 60 * 60 * 1000);
+    // 4 saatlik faz kaymasının 03:00-05:00 penceresini ıskalamaması için her 15 dk'da hazır güncellemeyi denetle
+    maintenanceWindowTimer = setInterval(tryInstallInMaintenanceWindow, 15 * 60 * 1000);
 }
 
-module.exports = { setupAutoUpdater };
+function stopAutoUpdater() {
+    if (updateCheckTimer) {
+        clearInterval(updateCheckTimer);
+        updateCheckTimer = null;
+    }
+    if (maintenanceWindowTimer) {
+        clearInterval(maintenanceWindowTimer);
+        maintenanceWindowTimer = null;
+    }
+}
+
+module.exports = { setupAutoUpdater, stopAutoUpdater };

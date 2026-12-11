@@ -111,6 +111,10 @@ ALTER TABLE public.members
     ADD COLUMN IF NOT EXISTS email TEXT,
     ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'Aktif';
 
+CREATE UNIQUE INDEX IF NOT EXISTS members_lower_email_uniq_idx
+    ON public.members (lower(email))
+    WHERE email IS NOT NULL AND email <> '';
+
 -- 2.5. KİRACI / ÜYE İZOLE DÜKKAN VE MARJ AYARLARI (member_settings)
 -- Kuyumcunun kendi ekranında yaptığı mağaza adı, kayan yazı, QR kod ve marj
 -- değişiklikleri YALNIZCA bu tabloda tutulur; merkez fiyatları ASLA etkilemez.
@@ -128,10 +132,11 @@ CREATE TABLE IF NOT EXISTS public.member_settings (
 );
 
 -- 2.6. CANLI PİYASA VERİLERİ (live_rates — Yalnızca Ingestion Servisi Yazar)
+-- PostgreSQL NUMERIC tipinde 'NaN'::numeric > 'Infinity'::numeric olduğu için < 'Infinity'::numeric ikisini de reddeder!
 CREATE TABLE IF NOT EXISTS public.live_rates (
     symbol TEXT PRIMARY KEY,
-    bid NUMERIC NOT NULL CHECK (bid > 0),
-    ask NUMERIC NOT NULL CHECK (ask >= bid),
+    bid NUMERIC NOT NULL CHECK (bid > 0 AND bid < 'Infinity'::numeric),
+    ask NUMERIC NOT NULL CHECK (ask >= bid AND ask < 'Infinity'::numeric),
     prev_close NUMERIC,
     change_pct NUMERIC,
     category TEXT,
@@ -183,7 +188,7 @@ CREATE INDEX IF NOT EXISTS user_sessions_member_idx ON public.user_sessions (mem
 
 -- 2.9. CANLI ÇEVRİMİÇİ TAKİBİ (user_presence)
 CREATE TABLE IF NOT EXISTS public.user_presence (
-    member_id TEXT PRIMARY KEY,
+    member_id TEXT PRIMARY KEY REFERENCES public.members(id) ON DELETE CASCADE,
     member_name TEXT,
     member_role TEXT,
     is_online BOOLEAN NOT NULL DEFAULT true,
@@ -213,7 +218,7 @@ CREATE TABLE IF NOT EXISTS public.announcements (
     type VARCHAR(50) NOT NULL DEFAULT 'onemli',
     target_group VARCHAR(100) NOT NULL DEFAULT 'Tüm Üyeler',
     options JSONB NOT NULL DEFAULT '{}'::jsonb,
-    created_by TEXT,
+    created_by TEXT REFERENCES public.members(id) ON DELETE SET NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -244,16 +249,11 @@ BEGIN
         NEW.password := extensions.crypt(NEW.password, extensions.gen_salt('bf', 10));
     END IF;
 
-    -- Yetki yükseltme koruması: Admin olmayan bir istemci rolünü veya durumunu değiştiremez
-    IF TG_OP = 'UPDATE' AND current_setting('role', true) = 'authenticated' THEN
-        IF OLD.role <> NEW.role OR OLD.status <> NEW.status THEN
-            IF NOT EXISTS (
-                SELECT 1 FROM public.members m
-                WHERE (m.id = auth.uid()::text OR lower(coalesce(m.email, m.username || '@kurmatik.local')) = lower(coalesce(auth.jwt()->>'email', '')))
-                  AND m.role IN ('Admin', 'Yönetici')
-                  AND m.status = 'Aktif'
-            ) THEN
-                RAISE EXCEPTION 'Yetkisiz işlem: Kullanıcı rolü veya durumu yalnızca Admin tarafından değiştirilebilir.';
+    -- Yetki yükseltme koruması: Admin olmayan bir istemci kimliğini, rolünü, durumunu veya başkasının e-postasını değiştiremez
+    IF TG_OP = 'UPDATE' AND coalesce(auth.role(), '') <> 'service_role' THEN
+        IF OLD.id <> NEW.id OR OLD.role <> NEW.role OR OLD.status <> NEW.status THEN
+            IF NOT public.is_admin_or_manager() THEN
+                RAISE EXCEPTION 'Yetkisiz işlem: Kullanıcı kimliği, rolü veya durumu yalnızca Admin tarafından değiştirilebilir.';
             END IF;
         END IF;
     END IF;
@@ -289,8 +289,12 @@ BEGIN
         RAISE EXCEPTION 'Fiyat sayısal olmalıdır (Ürün: %, Alış: %, Satış: %)', NEW.name, NEW.buy, NEW.sell;
     END;
 
-    IF v_buy IS NULL OR v_sell IS NULL OR v_buy <= 0 OR v_sell <= 0 THEN
-        RAISE EXCEPTION 'Alış ve satış fiyatları sıfırdan büyük olmalıdır (Ürün: %)', NEW.name;
+    -- PostgreSQL NUMERIC 'NaN' ve 'Infinity' değerlerini <= 0 kontrolünden kaçırdığı için açıkça engelle!
+    IF v_buy IS NULL OR v_sell IS NULL
+       OR v_buy IN ('NaN'::numeric, 'Infinity'::numeric, '-Infinity'::numeric)
+       OR v_sell IN ('NaN'::numeric, 'Infinity'::numeric, '-Infinity'::numeric)
+       OR v_buy <= 0 OR v_sell <= 0 THEN
+        RAISE EXCEPTION 'Alış ve satış fiyatları sonlu ve sıfırdan büyük olmalıdır (Ürün: %)', NEW.name;
     END IF;
 
     IF v_buy > v_sell THEN

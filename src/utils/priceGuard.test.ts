@@ -26,6 +26,13 @@ describe('Price Guard — Sıfır Hata Matematiksel Fiyat Koruması', () => {
         expect(parseTurkishPrice(Infinity)).toBeNull();
         expect(parseTurkishPrice('300abc')).toBeNull();
         expect(parseTurkishPrice(null)).toBeNull();
+        // Yanlış yapıştırılan çift sayı, çift nokta/virgül ve hatalı binlik grupları kesin reddedilmeli
+        expect(parseTurkishPrice('34.25 34.35')).toBeNull();
+        expect(parseTurkishPrice('3076..50')).toBeNull();
+        expect(parseTurkishPrice('34,,25')).toBeNull();
+        expect(parseTurkishPrice('1.23.45')).toBeNull();
+        // Yuvarlama sonrası 0.00 üreten mikro değerler veritabanı trigger'ına gitmeden engellenmeli
+        expect(validateRateRow({ name: 'Mikro', buy: '0.004', sell: '1.00' }).valid).toBe(false);
     });
 
     it('Alış > Satış (buy > sell), sıfır ve negatif fiyatları kesinlikle engeller', () => {

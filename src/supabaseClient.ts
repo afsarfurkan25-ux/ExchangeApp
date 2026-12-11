@@ -1,16 +1,19 @@
 import { createClient } from '@supabase/supabase-js';
 
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || 'https://sptmzqontngwkdqyhvdg.supabase.co';
-const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY || 'sb_publishable_oCgFRkEYm91EGrGSGu6lDg_37jS2TZl';
+const envUrl = import.meta.env.VITE_SUPABASE_URL;
+const envKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
 
-if (!supabaseUrl || !supabaseKey) {
+// Yalnızca ikisinden biri verilip diğeri unutulursa sessizce yanlış veritabanına bağlanmayı engelle
+if ((envUrl && !envKey) || (!envUrl && envKey)) {
     throw new Error(
-        'Supabase yapılandırması eksik. Proje kökündeki .env dosyasına veya ortam değişkenlerine ' +
-        'VITE_SUPABASE_URL ve VITE_SUPABASE_ANON_KEY değerlerini ekleyin.'
+        'Eksik Supabase yapılandırması: VITE_SUPABASE_URL ve VITE_SUPABASE_ANON_KEY birlikte tanımlanmalıdır.'
     );
 }
 
-// Sondaki eğik çizgi supabase-js'in ürettiği adresleri bozar (".../co//rest/v1")
-const normalizedUrl = supabaseUrl.replace(/\/+$/, '');
+const rawUrl = envUrl || 'https://sptmzqontngwkdqyhvdg.supabase.co';
+export const supabaseKey = envKey || 'sb_publishable_oCgFRkEYm91EGrGSGu6lDg_37jS2TZl';
 
-export const supabase = createClient(normalizedUrl, supabaseKey);
+// Sondaki eğik çizgi supabase-js'in ürettiği adresleri bozar (".../co//rest/v1")
+export const supabaseUrl = rawUrl.replace(/\/+$/, '');
+
+export const supabase = createClient(supabaseUrl, supabaseKey);

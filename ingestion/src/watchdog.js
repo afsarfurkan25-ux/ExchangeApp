@@ -21,18 +21,23 @@ let startedAt = 0;
 let consecutiveCrashes = 0;
 let shuttingDown = false;
 let restartTimer = null;
+let killingPid = null;
 
 function hasRequiredEnv() {
     if (fs.existsSync(envPath)) {
         const parsed = dotenv.parse(fs.readFileSync(envPath, 'utf8'));
         for (const [k, v] of Object.entries(parsed)) {
-            if (v && !process.env[k]) process.env[k] = v;
+            if (v) process.env[k] = v;
         }
     }
     const url = process.env.SUPABASE_URL;
     const secret = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
     const apiKey = process.env.ALTINAPI_KEY;
     return Boolean(url && secret && apiKey);
+}
+
+function isProcessRunning(proc) {
+    return Boolean(proc && proc.exitCode === null && proc.signalCode === null);
 }
 
 function scheduleRestart(reason) {
@@ -46,15 +51,25 @@ function scheduleRestart(reason) {
 }
 
 function killStuckWorker(reason) {
-    if (!child) return;
+    if (!child || killingPid === child.pid) return;
     const target = child;
+    killingPid = target.pid;
     log.error(`[Watchdog] ${reason} — işçi sonlandırılıyor (PID ${target.pid})...`);
     try {
-        target.kill('SIGTERM');
-    } catch { /* ignore */ }
+        if (target.connected) {
+            target.send({ type: 'shutdown' });
+        } else {
+            target.kill('SIGTERM');
+        }
+    } catch {
+        try { target.kill('SIGTERM'); } catch { /* ignore */ }
+    }
     setTimeout(() => {
         try {
-            if (!target.killed) target.kill('SIGKILL');
+            // Node.js'te target.killed sinyal gönderildiği an true olur; gerçek çıkış için exitCode/signalCode kontrol edilir
+            if (isProcessRunning(target)) {
+                target.kill('SIGKILL');
+            }
         } catch { /* ignore */ }
     }, 5000);
 }
@@ -73,6 +88,7 @@ function spawnWorker() {
 
     startedAt = Date.now();
     lastHeartbeat = Date.now();
+    killingPid = null;
 
     log.info('[Watchdog] Ingestion işçisi başlatılıyor...');
     child = fork(workerPath, [], {
@@ -92,6 +108,7 @@ function spawnWorker() {
     child.on('exit', (code, signal) => {
         const uptime = Date.now() - startedAt;
         child = null;
+        killingPid = null;
         if (shuttingDown) {
             log.info('[Watchdog] İşçi temiz şekilde kapandı.');
             process.exit(0);
@@ -119,9 +136,20 @@ function shutdown(signal) {
     clearInterval(monitorTimer);
     if (restartTimer) clearTimeout(restartTimer);
     log.info(`[Watchdog] ${signal} alındı, servis kapatılıyor...`);
-    if (child) {
-        child.kill('SIGTERM');
-        setTimeout(() => process.exit(0), 5000);
+    if (isProcessRunning(child)) {
+        const target = child;
+        try {
+            if (target.connected) target.send({ type: 'shutdown' });
+            else target.kill('SIGTERM');
+        } catch {
+            try { target.kill('SIGTERM'); } catch { /* ignore */ }
+        }
+        setTimeout(() => {
+            try {
+                if (isProcessRunning(target)) target.kill('SIGKILL');
+            } catch { /* ignore */ }
+            process.exit(0);
+        }, 5000);
     } else {
         process.exit(0);
     }

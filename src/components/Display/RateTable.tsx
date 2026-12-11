@@ -42,6 +42,13 @@ const RateTable: React.FC<RateTableProps> = ({ rates }) => {
     const previousRatesRef = useRef<{ [key: string]: { buy: string; sell: string } }>({});
     const [flashStates, setFlashStates] = useState<{ [key: string]: { buy?: 'up' | 'down'; sell?: 'up' | 'down' } }>({});
     const isFirstRender = useRef(true);
+    const clearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    useEffect(() => {
+        return () => {
+            if (clearTimerRef.current) clearTimeout(clearTimerRef.current);
+        };
+    }, []);
 
     useEffect(() => {
         if (isFirstRender.current) {
@@ -80,11 +87,16 @@ const RateTable: React.FC<RateTableProps> = ({ rates }) => {
 
         if (Object.keys(newFlashStates).length === 0) return;
 
-        const startTimer = setTimeout(() => setFlashStates(newFlashStates), 0);
-        const clearTimer = setTimeout(() => setFlashStates({}), 1500);
+        const startTimer = setTimeout(() => {
+            setFlashStates((prev) => ({ ...prev, ...newFlashStates }));
+        }, 0);
+        if (clearTimerRef.current) clearTimeout(clearTimerRef.current);
+        clearTimerRef.current = setTimeout(() => {
+            setFlashStates({});
+            clearTimerRef.current = null;
+        }, 1500);
         return () => {
             clearTimeout(startTimer);
-            clearTimeout(clearTimer);
         };
     }, [rates]);
 
@@ -177,7 +189,7 @@ const RateTable: React.FC<RateTableProps> = ({ rates }) => {
                     </thead>
                     <tbody>
                         {goldRates.map((rate, index) => (
-                            <RateRow key={index} rate={rate} flashStates={flashStates} fontScale={fontScale} />
+                            <RateRow key={rate.id ?? `gold-${rate.name}-${index}`} rate={rate} flashStates={flashStates} fontScale={fontScale} />
                         ))}
                         {currencyRates.length > 0 && (
                             <tr>
@@ -191,7 +203,7 @@ const RateTable: React.FC<RateTableProps> = ({ rates }) => {
                             </tr>
                         )}
                         {currencyRates.map((rate, index) => (
-                            <RateRow key={`curr-${index}`} rate={rate} flashStates={flashStates} fontScale={fontScale} />
+                            <RateRow key={rate.id ?? `curr-${rate.name}-${index}`} rate={rate} flashStates={flashStates} fontScale={fontScale} />
                         ))}
                     </tbody>
                 </table>
@@ -203,7 +215,8 @@ const RateTable: React.FC<RateTableProps> = ({ rates }) => {
 const RateRow: React.FC<{ rate: Rate; flashStates: Record<string, { buy?: 'up' | 'down'; sell?: 'up' | 'down' }>; fontScale: number }> = ({ rate, flashStates, fontScale }) => {
     const { icon, iconClass } = getCurrencyIcon(rate.name);
     const flash = flashStates[rate.name] || {};
-    const changeVal = parseFloat(rate.change || '0');
+    const parsedChange = parseFloat(String(rate.change ?? '0').replace('%', '').replace(',', '.'));
+    const changeVal = Number.isFinite(parsedChange) ? parsedChange : 0;
     // Use real change value
     const changeClass = changeVal > 0 ? '#22C55E' : changeVal < 0 ? '#EF4444' : '#8B97B8';
     const changeIcon = changeVal > 0 ? '▲' : changeVal < 0 ? '▼' : '—';

@@ -10,7 +10,7 @@ interface ProfileModalProps {
 }
 
 const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) => {
-    const { currentUser, updateMemberPassword, updateCurrentMemberProfile, logoutUser } = useExchange();
+    const { currentUser, updateMemberPassword, updateCurrentMemberProfile, updateMemberPreferences, logoutUser } = useExchange();
     const navigate = useNavigate();
 
     const [activeTab, setActiveTab] = useState<'info' | 'password'>('info');
@@ -37,6 +37,26 @@ const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) => {
     const [showPwConfirm, setShowPwConfirm] = useState(false);
     const logoutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+    const [prevIsOpen, setPrevIsOpen] = useState(isOpen);
+    if (prevIsOpen !== isOpen) {
+        setPrevIsOpen(isOpen);
+        if (isOpen && currentUser) {
+            setIsEditingInfo(false);
+            setEditName(currentUser.name || '');
+            setEditEmail(currentUser.email || '');
+            setEditShopName(currentUser.shopName || '');
+            setInfoError(null);
+            setPwOld('');
+            setPwNew('');
+            setPwConfirm('');
+            setPwError(null);
+            setPwSuccess(null);
+            setShowPwOld(false);
+            setShowPwNew(false);
+            setShowPwConfirm(false);
+        }
+    }
+
     useEffect(() => {
         return () => {
             if (logoutTimerRef.current) clearTimeout(logoutTimerRef.current);
@@ -47,34 +67,37 @@ const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) => {
 
     // Helper functions
     const getInitials = (name: string) => {
-        const parts = name.split(' ');
+        const parts = (name || '').trim().split(/\s+/).filter(Boolean);
         if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
-        return name.substring(0, 2).toUpperCase();
+        return (parts[0] || '?').substring(0, 2).toUpperCase();
     };
 
     const getUsernameDisplay = (username: string) => {
         return username.startsWith('@') ? username : `@${username}`;
     };
 
-    const handleLogoutClick = () => {
-        logoutUser();
+    const handleLogoutClick = async () => {
+        await logoutUser();
         onClose();
         navigate('/login');
     };
 
     const handleInfoSave = async () => {
         setInfoError(null);
-        if (!editName) {
+        if (!editName.trim()) {
             setInfoError('Ad Soyad boş bırakılamaz.');
             return;
         }
 
         setInfoSaving(true);
         const success = await updateCurrentMemberProfile({
-            name: editName,
-            email: editEmail,
-            shopName: editShopName
+            name: editName.trim(),
+            email: editEmail.trim(),
+            shopName: editShopName.trim(),
         });
+        if (success && currentUser.role === 'Üye' && editShopName.trim()) {
+            await updateMemberPreferences({ shopName: editShopName.trim() });
+        }
         setInfoSaving(false);
 
         if (success) {

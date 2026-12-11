@@ -311,9 +311,11 @@ const InfoCarousel: React.FC = () => {
                 gap: '5px',
                 paddingBottom: '10px',
             }}>
-                {slides.map((_, i) => (
+                {slides.map((s, i) => (
                     <button
-                        key={i}
+                        key={s.title}
+                        tabIndex={-1}
+                        aria-label={`${s.title} grafiği`}
                         onClick={() => {
                             if (i === safeSlideIndex) return;
                             setSlideDirection(i > safeSlideIndex ? 'left' : 'right');

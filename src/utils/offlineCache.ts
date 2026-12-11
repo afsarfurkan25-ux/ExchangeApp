@@ -5,6 +5,7 @@ const DB_NAME = 'KurmatikOfflineDB';
 const DB_VERSION = 1;
 const STORE_NAME = 'kiosk_cache';
 const LS_PREFIX = 'kurmatik_cache_v2_';
+const IDB_TIMEOUT_MS = 2000;
 
 export interface CachedKioskSnapshot {
     rates?: Rate[];
@@ -14,9 +15,42 @@ export interface CachedKioskSnapshot {
     lastSyncedAt?: string;
 }
 
-function openIdb(): Promise<IDBDatabase | null> {
-    if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+// Tekil IndexedDB bağlantı havuzu (günde 28.800 open/close sızıntısını ve onblocked/onabort kilitlenmesini önler)
+let sharedDbPromise: Promise<IDBDatabase | null> | null = null;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
     return new Promise((resolve) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+            if (!settled) {
+                settled = true;
+                resolve(fallback);
+            }
+        }, ms);
+        promise.then(
+            (val) => {
+                if (!settled) {
+                    settled = true;
+                    clearTimeout(timer);
+                    resolve(val);
+                }
+            },
+            () => {
+                if (!settled) {
+                    settled = true;
+                    clearTimeout(timer);
+                    resolve(fallback);
+                }
+            }
+        );
+    });
+}
+
+function getIdb(): Promise<IDBDatabase | null> {
+    if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+    if (sharedDbPromise) return sharedDbPromise;
+
+    const openTask = new Promise<IDBDatabase | null>((resolve) => {
         try {
             const req = indexedDB.open(DB_NAME, DB_VERSION);
             req.onupgradeneeded = () => {
@@ -25,59 +59,76 @@ function openIdb(): Promise<IDBDatabase | null> {
                     db.createObjectStore(STORE_NAME);
                 }
             };
-            req.onsuccess = () => resolve(req.result);
-            req.onerror = () => resolve(null);
-        } catch {
-            resolve(null);
-        }
-    });
-}
-
-async function idbSet<T>(key: string, value: T): Promise<void> {
-    const db = await openIdb();
-    if (!db) return;
-    return new Promise((resolve) => {
-        try {
-            const tx = db.transaction(STORE_NAME, 'readwrite');
-            tx.objectStore(STORE_NAME).put(value, key);
-            tx.oncomplete = () => {
-                db.close();
-                resolve();
-            };
-            tx.onerror = () => {
-                db.close();
-                resolve();
-            };
-        } catch {
-            db.close();
-            resolve();
-        }
-    });
-}
-
-async function idbGet<T>(key: string): Promise<T | null> {
-    const db = await openIdb();
-    if (!db) return null;
-    return new Promise((resolve) => {
-        try {
-            const tx = db.transaction(STORE_NAME, 'readonly');
-            const req = tx.objectStore(STORE_NAME).get(key);
             req.onsuccess = () => {
-                db.close();
-                resolve((req.result as T) ?? null);
+                const db = req.result;
+                db.onversionchange = () => {
+                    try { db.close(); } catch { /* ignore */ }
+                    sharedDbPromise = null;
+                };
+                db.onclose = () => {
+                    sharedDbPromise = null;
+                };
+                resolve(db);
             };
             req.onerror = () => {
-                db.close();
+                sharedDbPromise = null;
+                resolve(null);
+            };
+            req.onblocked = () => {
+                sharedDbPromise = null;
                 resolve(null);
             };
         } catch {
-            db.close();
+            sharedDbPromise = null;
             resolve(null);
         }
     });
+
+    sharedDbPromise = withTimeout(openTask, IDB_TIMEOUT_MS, null).then((db) => {
+        if (!db) sharedDbPromise = null;
+        return db;
+    });
+    return sharedDbPromise;
+}
+
+async function idbSet<T>(key: string, value: T): Promise<void> {
+    const db = await getIdb();
+    if (!db) return;
+    const writeTask = new Promise<void>((resolve) => {
+        try {
+            const tx = db.transaction(STORE_NAME, 'readwrite');
+            tx.objectStore(STORE_NAME).put(value, key);
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => resolve();
+            tx.onabort = () => resolve();
+        } catch {
+            sharedDbPromise = null;
+            resolve();
+        }
+    });
+    await withTimeout(writeTask, IDB_TIMEOUT_MS, undefined);
+}
+
+async function idbGet<T>(key: string): Promise<T | null> {
+    const db = await getIdb();
+    if (!db) return null;
+    const readTask = new Promise<T | null>((resolve) => {
+        try {
+            const tx = db.transaction(STORE_NAME, 'readonly');
+            const req = tx.objectStore(STORE_NAME).get(key);
+            req.onsuccess = () => resolve((req.result as T) ?? null);
+            req.onerror = () => resolve(null);
+            tx.onabort = () => resolve(null);
+        } catch {
+            sharedDbPromise = null;
+            resolve(null);
+        }
+    });
+    return withTimeout(readTask, IDB_TIMEOUT_MS, null);
 }
 
 const memoryFallback = new Map<string, string>();
+const trackedElectronKeys = new Set<string>(['rates', 'tickerItems', 'settings', 'liveMarketRates', 'lastSyncedAt']);
 
 function getSafeStorage(): Storage | null {
     try {
@@ -116,13 +167,9 @@ function lsGet<T>(key: string): T | null {
     }
 }
 
-/**
- * Multi-layer resilient cache (Electron Store + IndexedDB + LocalStorage).
- * Guarantees Kiosk / Android TV / Windows screens NEVER show blank or obsolete dummy prices
- * when internet drops or device reboots offline.
- */
 export const offlineCache = {
     async saveCore<K extends keyof CachedKioskSnapshot>(key: K, value: NonNullable<CachedKioskSnapshot[K]>): Promise<void> {
+        trackedElectronKeys.add(key);
         lsSet(key, value);
         await idbSet(key, value);
         if (typeof window !== 'undefined' && window.electronAPI) {
@@ -135,7 +182,6 @@ export const offlineCache = {
     },
 
     async loadCore<K extends keyof CachedKioskSnapshot>(key: K): Promise<CachedKioskSnapshot[K] | null> {
-        // 1. Try Electron persistent store first on desktop
         if (typeof window !== 'undefined' && window.electronAPI) {
             try {
                 const fromElectron = await window.electronAPI.storeGet(key);
@@ -147,13 +193,11 @@ export const offlineCache = {
             }
         }
 
-        // 2. Try IndexedDB
         const fromIdb = await idbGet<CachedKioskSnapshot[K]>(key);
         if (fromIdb !== null && fromIdb !== undefined) {
             return fromIdb;
         }
 
-        // 3. Fallback to LocalStorage
         return lsGet<CachedKioskSnapshot[K]>(key);
     },
 
@@ -176,6 +220,7 @@ export const offlineCache = {
 
     async saveMemberPrefs(memberId: string, prefs: MemberShopPreferences): Promise<void> {
         const key = `member_prefs_${memberId}`;
+        trackedElectronKeys.add(key);
         lsSet(key, prefs);
         await idbSet(key, prefs);
         if (typeof window !== 'undefined' && window.electronAPI) {
@@ -206,23 +251,45 @@ export const offlineCache = {
         memoryFallback.clear();
         try {
             const st = getSafeStorage();
-            if (st && typeof st.clear === 'function') st.clear();
+            if (st) {
+                // Oturum ve kimlik anahtarlarına (currentUser, sb-*) dokunmadan YALNIZCA önbellek anahtarlarını temizle
+                const keysToRemove: string[] = [];
+                for (let i = 0; i < st.length; i++) {
+                    const k = st.key(i);
+                    if (k && k.startsWith(LS_PREFIX)) {
+                        keysToRemove.push(k);
+                    }
+                }
+                keysToRemove.forEach((k) => st.removeItem(k));
+            }
         } catch {
             // ignore
         }
-        const db = await openIdb();
+
+        if (typeof window !== 'undefined' && window.electronAPI) {
+            for (const k of trackedElectronKeys) {
+                try {
+                    await window.electronAPI.storeSet(k, null);
+                } catch {
+                    // ignore
+                }
+            }
+        }
+
+        const db = await getIdb();
         if (db) {
-            await new Promise<void>((resolve) => {
+            const clearTask = new Promise<void>((resolve) => {
                 try {
                     const tx = db.transaction(STORE_NAME, 'readwrite');
                     tx.objectStore(STORE_NAME).clear();
-                    tx.oncomplete = () => { db.close(); resolve(); };
-                    tx.onerror = () => { db.close(); resolve(); };
+                    tx.oncomplete = () => resolve();
+                    tx.onerror = () => resolve();
+                    tx.onabort = () => resolve();
                 } catch {
-                    db.close();
                     resolve();
                 }
             });
+            await withTimeout(clearTask, IDB_TIMEOUT_MS, undefined);
         }
     },
 };

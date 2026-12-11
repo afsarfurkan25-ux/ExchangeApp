@@ -115,15 +115,15 @@ const NotificationBell: React.FC = () => {
                                 BİLDİRİMLER
                             </h3>
                             <span style={{
-                                background: 'rgba(239, 68, 68, 0.15)',
-                                color: '#ef4444',
-                                border: '1px solid rgba(239, 68, 68, 0.3)',
+                                background: unreadCount > 0 ? 'rgba(239, 68, 68, 0.15)' : 'rgba(16, 185, 129, 0.15)',
+                                color: unreadCount > 0 ? '#ef4444' : '#10b981',
+                                border: unreadCount > 0 ? '1px solid rgba(239, 68, 68, 0.3)' : '1px solid rgba(16, 185, 129, 0.3)',
                                 padding: '2px 8px',
                                 borderRadius: '12px',
                                 fontSize: '10px',
                                 fontWeight: 600
                             }}>
-                                Okundu
+                                {unreadCount > 0 ? `${unreadCount} Yeni` : 'Okundu'}
                             </span>
                         </div>
                         <button
@@ -139,7 +139,7 @@ const NotificationBell: React.FC = () => {
                             onMouseEnter={e => e.currentTarget.style.color = '#fff'}
                             onMouseLeave={e => e.currentTarget.style.color = '#5A6480'}
                         >
-                            Tümünü temizle
+                            Tümünü okundu say
                         </button>
                     </div>
 
@@ -147,15 +147,14 @@ const NotificationBell: React.FC = () => {
                         overflowY: 'auto',
                         padding: '8px 0',
                         flex: 1,
-                        // Custom scrollbar
                     }}>
-                        {announcements.length === 0 ? (
-                            <div style={{ padding: '32px 16px', textAlign: 'center', color: 'var(--gray)' }}>
+                        {announcements.filter(a => a.options?.bell !== false).length === 0 ? (
+                            <div style={{ padding: '32px 16px', textAlign: 'center', color: '#8B97B8' }}>
                                 <Bell size={32} style={{ opacity: 0.2, margin: '0 auto 12px' }} />
                                 <p style={{ margin: 0, fontSize: '14px' }}>Henüz bir bildiriminiz bulunmuyor.</p>
                             </div>
                         ) : (
-                            announcements.map(announcement => {
+                            announcements.filter(a => a.options?.bell !== false).map(announcement => {
                                 const styleInfo = getIconInfo(announcement.type);
                                 return (
                                     <div
@@ -205,7 +204,7 @@ const NotificationBell: React.FC = () => {
                                             )}
                                             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                                                 <span style={{ fontSize: '11px', color: '#5A6480', fontWeight: 500 }}>
-                                                    {announcement.created_at.substring(11, 16)}
+                                                    {announcement.created_at ? new Date(announcement.created_at).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }) : '—'}
                                                 </span>
                                                 <span style={{
                                                     background: `${styleInfo.color}20`,

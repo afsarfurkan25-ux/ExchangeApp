@@ -359,15 +359,37 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
                             <button onClick={() => setEditMemberId(null)} style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)', color: '#8B97B8', padding: '10px 20px', borderRadius: '8px', cursor: 'pointer', fontWeight: 600, fontSize: '13px' }}>İptal</button>
                             <button disabled={editPwSaving}
                                 onClick={async () => {
+                                    if (!editName.trim() || !editUsername.trim()) {
+                                        setEditPwError('Ad Soyad ve Kullanıcı Adı boş bırakılamaz.');
+                                        return;
+                                    }
                                     if (editPwNew) {
-                                        if (editPwNew.length < 3) { setEditPwError('Yeni şifre en az 3 karakter olmalı.'); return; }
+                                        if (editPwNew.length < 8) { setEditPwError('Yeni şifre en az 8 karakter olmalı.'); return; }
                                         if (editPwNew !== editPwConfirm) { setEditPwError('Şifreler eşleşmiyor.'); return; }
                                     }
                                     setEditPwSaving(true);
+                                    const { error: updErr } = await supabase
+                                        .from('members')
+                                        .update({
+                                            name: editName.trim(),
+                                            username: editUsername.trim(),
+                                            shop_name: editShopName.trim() || null,
+                                        })
+                                        .eq('id', editMemberId!);
+                                    if (updErr) {
+                                        setEditPwError('Bilgiler güncellenemedi: ' + updErr.message);
+                                        setEditPwSaving(false);
+                                        return;
+                                    }
                                     const index = localMembers.findIndex(m => m.id === editMemberId);
                                     if (index > -1) {
                                         const newMembers = [...localMembers];
-                                        newMembers[index] = { ...newMembers[index], name: editName, username: editUsername, shopName: editShopName };
+                                        newMembers[index] = {
+                                            ...newMembers[index],
+                                            name: editName.trim(),
+                                            username: editUsername.trim(),
+                                            shopName: editShopName.trim(),
+                                        };
                                         setLocalMembers(newMembers);
                                     }
                                     if (editPwNew) {

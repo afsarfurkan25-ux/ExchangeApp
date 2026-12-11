@@ -142,6 +142,10 @@ const PriceAlerts: React.FC<PriceAlertsProps> = ({ liveRates, lastUpdate, error 
                 osc.stop(time + n.d);
                 time += n.d;
             });
+            // Donanım AudioContext havuzunun (6-32 sınır) dolup sesi kilitlemesini önle
+            setTimeout(() => {
+                ctx.close().catch(() => {});
+            }, 800);
         } catch (e) { console.warn('[FiyatAlarm] Ses çalınamadı:', e); }
     }, []);
 
@@ -186,38 +190,41 @@ const PriceAlerts: React.FC<PriceAlertsProps> = ({ liveRates, lastUpdate, error 
         }
     }, [playAlarmSound, sendPushNotification]);
 
+    const alarmsRef = useRef<Alarm[]>(alarms);
+    useEffect(() => {
+        alarmsRef.current = alarms;
+    }, [alarms]);
+
     const checkAlarms = useCallback((currentPrices: { [key: string]: ProductInfo }) => {
-        setAlarms(prevAlarms => {
-            let updatedAlarms = [...prevAlarms];
+        const snapshot = alarmsRef.current;
+        const firedList: { alarm: Alarm; pr: ProductInfo; direction: 'up' | 'down' }[] = [];
+        const triggeredIds = new Set<number>();
 
-            updatedAlarms = updatedAlarms.map(alarm => {
-                if (!alarm.active) return alarm;
-                const pr = currentPrices[alarm.key];
-                if (!pr || pr.prev === null) return alarm;
+        snapshot.forEach(alarm => {
+            if (!alarm.active) return;
+            const pr = currentPrices[alarm.key];
+            if (!pr || pr.prev === null) return;
 
-                const cur = pr.current;
-                const prev = pr.prev;
+            const cur = pr.current;
+            const prev = pr.prev;
 
-                let triggered = false;
-                let direction: 'up' | 'down' = 'up';
-
-                if (alarm.threshUp && prev < alarm.threshUp && cur >= alarm.threshUp) {
-                    triggered = true;
-                    direction = 'up';
-                } else if (alarm.threshDown && prev > alarm.threshDown && cur <= alarm.threshDown) {
-                    triggered = true;
-                    direction = 'down';
-                }
-
-                if (triggered) {
-                    fireAlarm(alarm, pr, direction);
-                    return { ...alarm, lastTriggered: new Date() };
-                }
-                return alarm;
-            });
-
-            return updatedAlarms;
+            if (alarm.threshUp && prev < alarm.threshUp && cur >= alarm.threshUp) {
+                firedList.push({ alarm, pr, direction: 'up' });
+                triggeredIds.add(alarm.id);
+            } else if (alarm.threshDown && prev > alarm.threshDown && cur <= alarm.threshDown) {
+                firedList.push({ alarm, pr, direction: 'down' });
+                triggeredIds.add(alarm.id);
+            }
         });
+
+        if (firedList.length === 0) return;
+
+        const now = new Date();
+        setAlarms(prevAlarms =>
+            prevAlarms.map(a => triggeredIds.has(a.id) ? { ...a, lastTriggered: now } : a)
+        );
+        // React StrictMode altında çift bildirim/ses üretmemek için yan etkileri updater dışında çalıştır
+        firedList.forEach(({ alarm, pr, direction }) => fireAlarm(alarm, pr, direction));
     }, [fireAlarm]);
 
     // Process Market Data
@@ -227,7 +234,8 @@ const PriceAlerts: React.FC<PriceAlertsProps> = ({ liveRates, lastUpdate, error 
         const bySymbol = new Map(liveRates.map(l => [l.symbol, l]));
         const px = (symbol: string): number | null => {
             const q = bySymbol.get(symbol);
-            return q && Number.isFinite(q.ask) ? q.ask : null;
+            const askNum = q ? Number(q.ask) : NaN;
+            return Number.isFinite(askNum) ? askNum : null;
         };
 
         const hasGram = px('HAS');

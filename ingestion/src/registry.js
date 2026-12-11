@@ -20,6 +20,8 @@ export class Registry {
         this.latest = new Map();
         /** @type {Set<string>} son yazmadan beri değişen semboller */
         this.dirty = new Set();
+        /** @type {Map<string, {ask: number, count: number}>} hafta sonu/tatil >%15 piyasa boşluğu doğrulama sayacı */
+        this.gapConfirmations = new Map();
     }
 
     register(name, priority) {
@@ -73,25 +75,55 @@ export class Registry {
     accept(quote) {
         if (!this.canWrite(quote.symbol, quote.source)) return false;
 
+        const nowIso = new Date().toISOString();
         const prev = this.latest.get(quote.symbol);
         if (prev) {
+            const prevAgeMs = Date.now() - new Date(prev.received_at).getTime();
+            const isBaselineExpired = prev.is_stale === true || prevAgeMs > config.staleMs * 5;
             const jumpPct = Math.abs((quote.ask - prev.ask) / prev.ask) * 100;
+
             if (jumpPct > config.maxJumpPct) {
-                logThrottled(`jump:${quote.symbol}`, 30_000, () =>
-                    log.warn(`Reddedildi ${quote.symbol}: %${jumpPct.toFixed(1)} sıçrama (${prev.ask} -> ${quote.ask}, kaynak ${quote.source})`)
-                );
-                return false;
+                // Piyasa hafta sonu / Merkez Bankası kararı sonrası gerçekten >%15 boşlukla (gap) açıldıysa
+                // eski bayat fiyata sonsuza dek kilitlenmemek için 3 ardışık tutarlı kotada yeni tabanı kabul et.
+                if (isBaselineExpired) {
+                    const pending = this.gapConfirmations.get(quote.symbol);
+                    if (pending && Math.abs((quote.ask - pending.ask) / pending.ask) * 100 <= 2) {
+                        pending.count += 1;
+                        pending.ask = quote.ask;
+                    } else {
+                        this.gapConfirmations.set(quote.symbol, { ask: quote.ask, count: 1 });
+                    }
+                    if ((this.gapConfirmations.get(quote.symbol)?.count ?? 0) < 3) {
+                        logThrottled(`jump:${quote.symbol}`, 30_000, () =>
+                            log.warn(`Beklemede ${quote.symbol}: %${jumpPct.toFixed(1)} piyasa boşluğu doğrulanıyor`)
+                        );
+                        return false;
+                    }
+                    log.info(`Piyasa açılış boşluğu doğrulandı ${quote.symbol}: ${prev.ask} -> ${quote.ask}`);
+                    this.gapConfirmations.delete(quote.symbol);
+                } else {
+                    logThrottled(`jump:${quote.symbol}`, 30_000, () =>
+                        log.warn(`Reddedildi ${quote.symbol}: %${jumpPct.toFixed(1)} sıçrama (${prev.ask} -> ${quote.ask}, kaynak ${quote.source})`)
+                    );
+                    return false;
+                }
+            } else {
+                this.gapConfirmations.delete(quote.symbol);
             }
+
             if (prev.source !== quote.source) {
                 log.info(`Kaynak değişti ${quote.symbol}: ${prev.source} -> ${quote.source}`);
             }
-            // Değer ve bayatlık aynıysa boşuna yazma
+            // Değer ve bayatlık aynıysa DB yazması tetikleme AMA received_at zamanını tazele!
+            // Aksi halde fiyatı 60 sn sabit kalan canlı sembol yanlışlıkla is_stale=true/false dalgalanmasına girer.
             if (prev.bid === quote.bid && prev.ask === quote.ask && prev.is_stale === quote.is_stale) {
+                prev.received_at = nowIso;
+                if (quote.fetched_at) prev.fetched_at = quote.fetched_at;
                 return false;
             }
         }
 
-        this.latest.set(quote.symbol, { ...quote, received_at: new Date().toISOString() });
+        this.latest.set(quote.symbol, { ...quote, received_at: nowIso });
         this.dirty.add(quote.symbol);
         return true;
     }

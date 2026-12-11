@@ -85,7 +85,11 @@ const Login: React.FC = () => {
         }
 
         setForgotPwLoading(true);
-        const safeOrigin = window.location.protocol.startsWith('http') ? window.location.origin : 'https://kurmatik.net';
+        const isPublicWebOrigin =
+            window.location.protocol.startsWith('http') &&
+            window.location.hostname !== 'localhost' &&
+            window.location.hostname !== '127.0.0.1';
+        const safeOrigin = isPublicWebOrigin ? window.location.origin : 'https://kurmatik.net';
         const { error } = await supabase.auth.resetPasswordForEmail(forgotPwEmail.trim(), {
             redirectTo: `${safeOrigin}/#/login`,
         });

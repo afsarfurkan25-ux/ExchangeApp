@@ -102,14 +102,14 @@ const NotificationOverlay: React.FC = () => {
                                 <button onClick={() => removeToast(toast.id)} style={{
                                     background: 'none',
                                     border: 'none',
-                                    color: 'var(--gray)',
+                                    color: '#8B97B8',
                                     cursor: 'pointer',
                                     padding: '4px',
                                     alignSelf: 'flex-start',
                                     transition: 'color 0.2s'
                                 }}
-                                    onMouseEnter={e => e.currentTarget.style.color = 'var(--danger)'}
-                                    onMouseLeave={e => e.currentTarget.style.color = 'var(--gray)'}
+                                    onMouseEnter={e => e.currentTarget.style.color = '#EF4444'}
+                                    onMouseLeave={e => e.currentTarget.style.color = '#8B97B8'}
                                 >
                                     <X size={16} />
                                 </button>

@@ -52,7 +52,7 @@ export function createSocketSource({ onQuotes, onFailure, onSuccess }) {
         socket.on('connect', () => {
             log.info(`${SOURCE_NAME}: bağlandı (${socket.id})`);
             socket.emit('subscribe', config.altinapi.categories);
-            onSuccess();
+            // Devre kesiciyi yalnızca gerçek geçerli kota geldiğinde (handlePayload içinde) sıfırla
         });
 
         socket.on('prices:snapshot', (d) => handlePayload(d, 'snapshot'));
@@ -75,6 +75,7 @@ export function createSocketSource({ onQuotes, onFailure, onSuccess }) {
     };
 
     const stop = () => {
+        liveState = 'unknown';
         socket?.removeAllListeners();
         socket?.disconnect();
         socket = null;

@@ -44,7 +44,7 @@ const Register: React.FC = () => {
         setError('');
         setSuccessMsg('');
 
-        if (!firstName || !lastName || !username || !shopName || !email || !password || !passwordConfirm) {
+        if (!firstName.trim() || !lastName.trim() || !username.trim() || !shopName.trim() || !email.trim() || !password || !passwordConfirm) {
             setError('Lütfen tüm alanları doldurun.');
             return;
         }
@@ -98,8 +98,14 @@ const Register: React.FC = () => {
             // Hash the password before storing - we never store plaintext
             const hashedPassword = await bcrypt.hash(password, 10);
 
+            if (!authData.user?.id) {
+                setError('Kullanıcı kimliği oluşturulamadı.');
+                setIsLoading(false);
+                return;
+            }
+
             const insertData = {
-                id: authData.user?.id, // Link to Auth ID
+                id: authData.user.id, // Link to Auth ID
                 name: fullName,
                 username: username.trim(),
                 password: hashedPassword,
@@ -157,7 +163,8 @@ const Register: React.FC = () => {
                 position: 'fixed',
                 top: 0, left: 0, width: '100%', height: '100%',
                 opacity: 0.05,
-                background: '[radial-gradient(#d4af37_1px,transparent_1px)] [background-size:20px_20px]',
+                backgroundImage: 'radial-gradient(#d4af37 1px, transparent 1px)',
+                backgroundSize: '20px 20px',
                 zIndex: 0,
                 pointerEvents: 'none'
             }}></div>
@@ -399,6 +406,7 @@ const Register: React.FC = () => {
                     {/* Terms */}
                     <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px', textAlign: 'left', marginTop: '4px' }}>
                         <input
+                            id="termsCheckbox"
                             type="checkbox"
                             checked={acceptedTerms}
                             onChange={(e) => setAcceptedTerms(e.target.checked)}

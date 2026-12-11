@@ -27,7 +27,7 @@ export function createRateSync(registry) {
 
     const loadConfig = async () => {
         const [s, r] = await Promise.all([
-            supabase.from('settings').select('is_api_mode, margin, margin_sell, margin_type').maybeSingle(),
+            supabase.from('settings').select('is_api_mode, margin, margin_sell, margin_type').limit(1).maybeSingle(),
             supabase.from('rates').select('id, name, buy, sell, is_stale, live_symbol, is_manual, margin_type, margin_buy, margin_sell'),
         ]);
 
@@ -62,14 +62,22 @@ export function createRateSync(registry) {
                 continue;
             }
 
-            const buy = priced.buy.toFixed(2);
-            const sell = priced.sell.toFixed(2);
-            const changeStr = quote.change_pct === null ? '0.00' : quote.change_pct.toFixed(2);
+            const buyNum = Number(priced.buy.toFixed(2));
+            const sellNum = Number(priced.sell.toFixed(2));
+            if (!Number.isFinite(buyNum) || !Number.isFinite(sellNum) || buyNum <= 0 || sellNum <= 0 || buyNum > sellNum) {
+                skipped.marjGecersiz += 1;
+                log.warn(`${row.name}: yuvarlama sonrası geçersiz fiyat (${buyNum}/${sellNum}), satır atlandı`);
+                continue;
+            }
+            const buy = buyNum.toFixed(2);
+            const sell = sellNum.toFixed(2);
+            const changeStr = quote.change_pct === null || quote.change_pct === undefined ? '0.00' : Number(quote.change_pct).toFixed(2);
 
             // Değer ve bayatlık durumu aynıysa yazma — gereksiz realtime trafik üretme
             if (row.buy === buy && row.sell === sell && Boolean(row.is_stale) === Boolean(quote.is_stale)) continue;
 
             updates.push({
+                rowRef: row,
                 id: row.id,
                 buy,
                 sell,
@@ -78,28 +86,34 @@ export function createRateSync(registry) {
                 source: quote.source,
                 auto_updated_at: new Date().toISOString(),
             });
-            row.buy = buy;
-            row.sell = sell;
-            row.is_stale = quote.is_stale;
         }
 
         if (updates.length === 0) return;
 
         inFlight = true;
         try {
-            // Tek tek update: upsert kullanmak name/type gibi zorunlu alanları
-            // sıfırlama riski taşır, bu satırların sahibi sarraf.
+            // .eq('is_manual', false): Admin 30 sn'lik ayar yenileme penceresi içinde bir satırı elle kilitlediyse asla ezme!
             const results = await Promise.all(
                 updates.map((u) => {
-                    const { id, ...fields } = u;
-                    return supabase.from('rates').update(fields).eq('id', id);
+                    const { id, rowRef: _rowRef, ...fields } = u;
+                    return supabase.from('rates').update(fields).eq('id', id).eq('is_manual', false);
                 })
             );
+            let succeededCount = 0;
+            results.forEach((res, idx) => {
+                if (!res.error) {
+                    const u = updates[idx];
+                    u.rowRef.buy = u.buy;
+                    u.rowRef.sell = u.sell;
+                    u.rowRef.is_stale = u.is_stale;
+                    succeededCount += 1;
+                }
+            });
             const failed = results.filter((r) => r.error);
             if (failed.length > 0) {
                 log.error(`rates güncellenemedi (${failed.length}/${updates.length}):`, failed[0].error.message);
             } else {
-                log.info(`rates güncellendi: ${updates.length} satır`);
+                log.info(`rates güncellendi: ${succeededCount} satır`);
             }
             if (skipped.kilitli > 0) log.info(`  (${skipped.kilitli} satır elle kilitli, atlandı)`);
         } catch (err) {
