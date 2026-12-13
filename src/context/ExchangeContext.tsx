@@ -626,7 +626,9 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
     }, []);
 
     const fetchMembers = useCallback(async () => {
-        const { data, error } = await supabase.from('members').select('*');
+        const { data, error } = await supabase
+            .from('members')
+            .select('id, name, username, role, status, shop_name, email, created_at');
         if (error) {
             console.error('Error fetching members:', error);
             return;
@@ -1266,51 +1268,95 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         }
 
         try {
-            const { data: existingRows } = await supabase.from('members').select('id, password');
-            const existingPwMap = new Map<string, string>(
-                (existingRows ?? []).map((r: { id: string; password: string }) => [r.id, r.password])
+            const { data: existingRows, error: existingErr } = await supabase.from('members').select('id');
+            if (existingErr) {
+                console.error('Error reading existing member IDs:', existingErr);
+                alert('Üye listesi doğrulanamadı: ' + existingErr.message);
+                return false;
+            }
+            const existingIds = new Set<string>(
+                (existingRows ?? []).map((r: { id: string }) => r.id)
             );
             const keptIds = new Set(newMembers.map((m) => m.id).filter(Boolean));
-            const idsToDelete = Array.from(existingPwMap.keys()).filter(
+            const idsToDelete = Array.from(existingIds).filter(
                 (id) => !keptIds.has(id) && id !== currentUser.id
             );
 
             for (const m of newMembers) {
-                if (!m.password && (!m.id || !existingPwMap.get(m.id))) {
+                if (!m.password && (!m.id || !existingIds.has(m.id))) {
                     alert(`"${m.name || m.username}" üyesi için geçerli bir şifre belirlenmelidir.`);
                     return false;
                 }
             }
 
             const plainPwSyncQueue: Array<{ id: string; plainPassword: string }> = [];
-            const dbMembers = await Promise.all(
-                newMembers.map(async (m) => {
-                    const memberId = m.id || crypto.randomUUID();
-                    let pw = m.password;
-                    if (!pw) {
-                        pw = existingPwMap.get(memberId) || '';
-                    } else if (!pw.startsWith('$2')) {
-                        plainPwSyncQueue.push({ id: memberId, plainPassword: pw });
-                        pw = await bcrypt.hash(pw, 10);
+            const rowsToInsert: Array<Record<string, unknown>> = [];
+            const rowsToUpdate: Array<{ id: string; payload: Record<string, unknown> }> = [];
+            const sanitizedNextMembers: Member[] = [];
+
+            for (const m of newMembers) {
+                const memberId = m.id || crypto.randomUUID();
+                const isExisting = existingIds.has(memberId);
+                let hashedPw: string | undefined;
+                if (m.password) {
+                    if (!m.password.startsWith('$2')) {
+                        plainPwSyncQueue.push({ id: memberId, plainPassword: m.password });
+                        hashedPw = await bcrypt.hash(m.password, 10);
+                    } else {
+                        hashedPw = m.password;
                     }
-                    return {
+                }
+
+                const baseCols: Record<string, unknown> = {
+                    name: m.name,
+                    username: m.username,
+                    role: m.role,
+                    status: m.status,
+                    shop_name: m.shopName ?? null,
+                    email: m.email?.trim() ? m.email.trim() : null,
+                };
+
+                if (isExisting) {
+                    if (hashedPw) {
+                        baseCols.password = hashedPw;
+                    }
+                    rowsToUpdate.push({ id: memberId, payload: baseCols });
+                } else {
+                    rowsToInsert.push({
+                        id: memberId,
+                        ...baseCols,
+                        password: hashedPw ?? '',
+                    });
+                }
+
+                sanitizedNextMembers.push(
+                    stripSensitiveMemberFields({
                         id: memberId,
                         name: m.name,
                         username: m.username,
-                        password: pw,
+                        password: '',
                         role: m.role,
                         status: m.status,
-                        shop_name: m.shopName ?? null,
-                        email: m.email?.trim() ? m.email.trim() : null,
-                    };
-                })
-            );
+                        shopName: m.shopName ?? undefined,
+                        email: m.email?.trim() ? m.email.trim() : undefined,
+                    })
+                );
+            }
 
-            if (dbMembers.length > 0) {
-                const { error } = await supabase.from('members').upsert(dbMembers, { onConflict: 'id' });
-                if (error) {
-                    console.error('Error updating members:', error);
-                    alert('Üyeler kaydedilirken hata oluştu: ' + error.message);
+            if (rowsToInsert.length > 0) {
+                const { error: insErr } = await supabase.from('members').insert(rowsToInsert);
+                if (insErr) {
+                    console.error('Error inserting members:', insErr);
+                    alert('Yeni üyeler kaydedilirken hata oluştu: ' + insErr.message);
+                    return false;
+                }
+            }
+
+            for (const upd of rowsToUpdate) {
+                const { error: updErr } = await supabase.from('members').update(upd.payload).eq('id', upd.id);
+                if (updErr) {
+                    console.error('Error updating member:', updErr);
+                    alert('Üye güncellenirken hata oluştu: ' + updErr.message);
                     return false;
                 }
             }
@@ -1336,20 +1382,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 }
             }
 
-            setMembers(
-                dbMembers.map((m) =>
-                    stripSensitiveMemberFields({
-                        id: m.id,
-                        name: m.name,
-                        username: m.username,
-                        password: '',
-                        role: m.role,
-                        status: m.status,
-                        shopName: m.shop_name ?? undefined,
-                        email: m.email ?? undefined,
-                    })
-                )
-            );
+            setMembers(sanitizedNextMembers);
             return true;
         } catch (error) {
             console.error('Unexpected error updating members:', error);
@@ -1573,6 +1606,17 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     organization_id: (matched.organization_id as string | undefined) ?? undefined,
                     app_role: (matched.app_role as 'admin' | 'user' | undefined) ?? undefined,
                 });
+            } else if (rpcError.message?.includes('TOO_MANY_ATTEMPTS')) {
+                const match = rpcError.message.match(/TOO_MANY_ATTEMPTS:(\d+)/);
+                const secs = match ? Math.max(1, Number(match[1])) : 900;
+                const mins = Math.ceil(secs / 60);
+                failedAuthRef.current.lockedUntil = Date.now() + secs * 1000;
+                return {
+                    success: false,
+                    error: secs >= 60
+                        ? `Çok fazla başarısız giriş denemesi! Güvenlik kilidi aktif, lütfen ${mins} dakika sonra tekrar deneyin.`
+                        : `Çok fazla başarısız giriş denemesi! Lütfen ${secs} saniye sonra tekrar deneyin.`,
+                };
             } else if (rpcError.code !== 'PGRST202' && rpcError.code !== '42883') {
                 console.warn('RPC verify_member_credentials uyarısı, tablo yedeği deneniyor:', rpcError.message);
             }

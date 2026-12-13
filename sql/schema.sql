@@ -283,6 +283,11 @@ SECURITY DEFINER
 SET search_path = public, extensions
 AS $$
 BEGIN
+    -- Güncelleme sırasında şifre boş bırakılmışsa mevcut şifreyi koru (ezilmesini kesin engelle)
+    IF TG_OP = 'UPDATE' AND (NEW.password IS NULL OR NEW.password = '') THEN
+        NEW.password := OLD.password;
+    END IF;
+
     -- Düz metin şifre girildiyse otomatik Bcrypt ($2a$ / $2b$) ile hashle!
     IF NEW.password IS NOT NULL AND NEW.password <> '' AND NEW.password !~ '^\$2[aby]\$' THEN
         NEW.password := crypt(NEW.password, gen_salt('bf', 10));
@@ -414,7 +419,55 @@ AS $$
     );
 $$;
 
--- Sunucu Taraflı Güvenli Giriş Doğrulama RPC'si (Parola hash'ini tarayıcıya ASLA döndürmez!)
+-- STRESS-04: Sunucu Taraflı Kaba Kuvvet (Brute-Force) Hız Sınırı Tablosu (5 hatada 15 dk kilit)
+CREATE TABLE IF NOT EXISTS public.auth_rate_limits (
+    identifier_key TEXT PRIMARY KEY,
+    fail_count INT NOT NULL DEFAULT 0,
+    first_fail_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    locked_until TIMESTAMPTZ,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.auth_rate_limits ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.auth_rate_limits FROM PUBLIC, anon, authenticated;
+
+CREATE OR REPLACE FUNCTION public.record_auth_rate_limit_failure(p_key TEXT)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_rec public.auth_rate_limits%ROWTYPE;
+    v_next_count INT;
+BEGIN
+    SELECT * INTO v_rec
+    FROM public.auth_rate_limits
+    WHERE identifier_key = p_key
+    FOR UPDATE;
+
+    IF NOT FOUND OR v_rec.first_fail_at < now() - interval '15 minutes' THEN
+        INSERT INTO public.auth_rate_limits (identifier_key, fail_count, first_fail_at, locked_until, updated_at)
+        VALUES (p_key, 1, now(), NULL, now())
+        ON CONFLICT (identifier_key) DO UPDATE
+        SET fail_count = 1,
+            first_fail_at = now(),
+            locked_until = NULL,
+            updated_at = now();
+    ELSE
+        v_next_count := v_rec.fail_count + 1;
+        UPDATE public.auth_rate_limits
+        SET fail_count = v_next_count,
+            locked_until = CASE WHEN v_next_count >= 5 THEN now() + interval '15 minutes' ELSE locked_until END,
+            updated_at = now()
+        WHERE identifier_key = p_key;
+    END IF;
+END;
+$$;
+
+REVOKE EXECUTE ON FUNCTION public.record_auth_rate_limit_failure(TEXT) FROM PUBLIC, anon, authenticated;
+
+-- Sunucu Taraflı Güvenli Giriş Doğrulama RPC'si (Parola hash'ini tarayıcıya ASLA döndürmez, sabit zamanlama ve hız sınırı uygular!)
 CREATE OR REPLACE FUNCTION public.verify_member_credentials(p_identifier TEXT, p_password TEXT)
 RETURNS TABLE (
     id TEXT,
@@ -432,9 +485,39 @@ AS $$
 DECLARE
     v_member public.members%ROWTYPE;
     v_clean TEXT := trim(coalesce(p_identifier, ''));
+    v_headers JSONB;
+    v_client_ip TEXT := 'unknown';
+    v_rate_key TEXT;
+    v_limit_rec public.auth_rate_limits%ROWTYPE;
+    v_wait_secs INT;
+    -- Olmayan kullanıcıda +83.8 ms zamanlama farkını (user enumeration) kapatan sabit Bcrypt cost-10 sahte hash
+    v_dummy_hash CONSTANT TEXT := '$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy';
 BEGIN
     IF v_clean = '' OR coalesce(p_password, '') = '' THEN
         RETURN;
+    END IF;
+
+    BEGIN
+        v_headers := nullif(current_setting('request.headers', true), '')::jsonb;
+        v_client_ip := coalesce(
+            nullif(btrim(split_part(coalesce(v_headers ->> 'x-forwarded-for', ''), ',', 1)), ''),
+            nullif(btrim(coalesce(v_headers ->> 'cf-connecting-ip', '')), ''),
+            'unknown'
+        );
+    EXCEPTION WHEN OTHERS THEN
+        v_client_ip := 'unknown';
+    END;
+
+    v_rate_key := lower(v_clean) || '|' || v_client_ip;
+
+    -- Kilitli istemcide CPU tüketen crypt() fonksiyonunu HİÇ çağırmadan anında reddet (DoS koruması)
+    SELECT * INTO v_limit_rec
+    FROM public.auth_rate_limits
+    WHERE identifier_key = v_rate_key;
+
+    IF FOUND AND v_limit_rec.locked_until IS NOT NULL AND v_limit_rec.locked_until > now() THEN
+        v_wait_secs := GREATEST(1, CEIL(EXTRACT(EPOCH FROM (v_limit_rec.locked_until - now())))::int);
+        RAISE EXCEPTION 'TOO_MANY_ATTEMPTS:%', v_wait_secs;
     END IF;
 
     SELECT * INTO v_member
@@ -445,15 +528,20 @@ BEGIN
     LIMIT 1;
 
     IF NOT FOUND OR v_member.password IS NULL OR v_member.password = '' THEN
+        PERFORM crypt(p_password, v_dummy_hash);
+        PERFORM public.record_auth_rate_limit_failure(v_rate_key);
         RETURN;
     END IF;
 
     IF v_member.password ~ '^\$2[aby]\$' THEN
         IF crypt(p_password, v_member.password) <> v_member.password THEN
+            PERFORM public.record_auth_rate_limit_failure(v_rate_key);
             RETURN;
         END IF;
     ELSE
+        PERFORM crypt(p_password, v_dummy_hash);
         IF v_member.password <> p_password THEN
+            PERFORM public.record_auth_rate_limit_failure(v_rate_key);
             RETURN;
         END IF;
         -- Düz metin kalıntısı varsa anında Bcrypt'e yükselt
@@ -461,6 +549,9 @@ BEGIN
         SET password = crypt(p_password, gen_salt('bf', 10))
         WHERE public.members.id::text = v_member.id::text;
     END IF;
+
+    -- Başarılı giriş: hız sınırı sayacını temizle
+    DELETE FROM public.auth_rate_limits WHERE identifier_key = v_rate_key;
 
     -- STRESS-02 Öz-Onarım: Doğrulanmış aktif üyenin auth.users şifre/e-posta kaydı kaymışsa giriş anında senkronize et (Hayalet Oturum önleyici)
     IF coalesce(v_member.status, 'Aktif') = 'Aktif' THEN
@@ -621,8 +712,13 @@ BEGIN
     DELETE FROM public.history_logs WHERE created_at < now() - interval '90 days';
     DELETE FROM public.activities WHERE created_at < now() - interval '90 days';
     DELETE FROM public.user_sessions WHERE is_active = false AND login_time < now() - interval '30 days';
+    DELETE FROM public.auth_rate_limits WHERE updated_at < now() - interval '1 day';
 END;
 $$;
+
+-- Temizlik fonksiyonunu dış istemcilere (anon/authenticated) kapat; yalnızca sunucu (service_role / pg_cron) çağırabilir
+REVOKE EXECUTE ON FUNCTION public.cleanup_stale_sessions_and_logs() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.cleanup_stale_sessions_and_logs() TO service_role;
 
 -- Tüm tablolarda RLS'i etkinleştir
 ALTER TABLE public.settings ENABLE ROW LEVEL SECURITY;
@@ -677,8 +773,8 @@ CREATE POLICY "ticker_select_public" ON public.ticker_items
 CREATE POLICY "ticker_write_admin" ON public.ticker_items
     FOR ALL USING (public.is_admin_or_manager()) WITH CHECK (public.is_admin_or_manager());
 
--- 4.3. members: Anonim parola hash sızıntısı kapatıldı; Admin harici hiç kimse Admin silemez
-REVOKE SELECT (password) ON public.members FROM anon;
+-- 4.3. members: Hem anon hem authenticated rollerine parola hash sütunu okuması kapatıldı; Admin harici hiç kimse Admin silemez
+REVOKE SELECT (password) ON public.members FROM anon, authenticated;
 CREATE POLICY "members_select_auth_lookup" ON public.members
     FOR SELECT USING (
         public.is_admin_or_manager()
