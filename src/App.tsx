@@ -216,6 +216,7 @@ const DisplayScreen: React.FC = () => {
   return (
     <div
       ref={containerRef}
+      className="display-screen-root"
       style={{
         width: '100%',
         height: '100vh',
@@ -339,7 +340,7 @@ const DisplayScreen: React.FC = () => {
       />
 
       {/* Footer with TV Mode Button */}
-      <div style={{
+      <div className="display-footer" style={{
         flexShrink: 0,
         padding: '6px 16px',
         background: 'rgba(0, 0, 0, 0.3)',

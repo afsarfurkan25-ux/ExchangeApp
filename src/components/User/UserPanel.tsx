@@ -469,14 +469,14 @@ const UserPanel: React.FC = () => {
     };
 
     return (
-        <div style={{
+        <div className="up-root" style={{
             minHeight: '100vh',
             background: '#0a0e1a',
             color: '#C8D4E8',
             fontFamily: "'DM Sans', sans-serif",
         }}>
             {/* Top Bar */}
-            <header style={{
+            <header className="up-header" style={{
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'center',
@@ -514,7 +514,7 @@ const UserPanel: React.FC = () => {
                     </div>
                 </div>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                <div className="up-header-actions" style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
                     {/* Güncellemeleri Al Butonu */}
                     <button
                         onClick={handleGetUpdates}
@@ -748,7 +748,7 @@ const UserPanel: React.FC = () => {
             {/* Active View Indicator */}
             {
                 activeView !== 'dashboard' && (
-                    <div style={{
+                    <div className="up-subbar" style={{
                         padding: '12px 32px',
                         background: 'rgba(212, 167, 49, 0.04)',
                         borderBottom: '1px solid rgba(212, 167, 49, 0.1)',
@@ -772,13 +772,13 @@ const UserPanel: React.FC = () => {
             }
 
             {/* Main Content */}
-            <main style={{ padding: '32px', maxWidth: '1200px', margin: '0 auto' }}>
+            <main className="up-main" style={{ padding: '32px', maxWidth: '1200px', margin: '0 auto' }}>
 
                 {/* ═══════════════════════════ DASHBOARD VIEW ═══════════════════════════ */}
                 {activeView === 'dashboard' && (
                     <>
                         {/* Welcome Banner */}
-                        <div style={{
+                        <div className="up-welcome" style={{
                             background: 'linear-gradient(135deg, rgba(212, 167, 49, 0.1), rgba(212, 167, 49, 0.02))',
                             border: '1px solid rgba(212, 167, 49, 0.2)',
                             borderRadius: '16px',
@@ -802,14 +802,14 @@ const UserPanel: React.FC = () => {
                                         : 'Güncel kur ve döviz fiyatlarını buradan takip edebilirsiniz.'}
                                 </p>
                             </div>
-                            <div style={{ textAlign: 'right' }}>
+                            <div className="up-welcome-meta" style={{ textAlign: 'right' }}>
                                 <div style={{ fontSize: '12px', color: '#5A6480', marginBottom: '4px' }}>Son Güncelleme</div>
                                 <div style={{ fontSize: '14px', color: '#F5D56E', fontWeight: 600 }}>{formatDate(lastUpdated)}</div>
                             </div>
                         </div>
 
                         {/* Live Rates Summary */}
-                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '16px', marginBottom: '28px' }}>
+                        <div className="up-summary-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '16px', marginBottom: '28px' }}>
                             <div style={{
                                 background: 'rgba(20, 28, 50, 0.8)',
                                 border: '1px solid rgba(212, 167, 49, 0.1)',
@@ -873,13 +873,14 @@ const UserPanel: React.FC = () => {
                         )}
 
                         {/* Rate Tables */}
-                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '24px' }}>
+                        <div className="up-tables-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '24px' }}>
                             {/* Gold Rates */}
                             <div style={{
                                 background: 'rgba(20, 28, 50, 0.8)',
                                 border: '1px solid rgba(212, 167, 49, 0.1)',
                                 borderRadius: '14px',
                                 overflow: 'hidden',
+                                minWidth: 0,
                             }}>
                                 <div style={{
                                     padding: '18px 24px',
@@ -912,7 +913,8 @@ const UserPanel: React.FC = () => {
                                         </button>
                                     )}
                                 </div>
-                                <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                                <div className="up-table-scroll" style={{ overflowX: 'auto' }}>
+                                <table className="up-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
                                     <thead>
                                         <tr>
                                             <th style={panelThStyle}>Ürün</th>
@@ -992,6 +994,7 @@ const UserPanel: React.FC = () => {
                                         ))}
                                     </tbody>
                                 </table>
+                                </div>
                             </div>
 
                             {/* Currency / Ticker Tabbed Panel */}
@@ -1002,6 +1005,7 @@ const UserPanel: React.FC = () => {
                                 overflow: 'hidden',
                                 display: 'flex',
                                 flexDirection: 'column',
+                                minWidth: 0,
                             }}>
                                 {/* Tab Header */}
                                 <div style={{
@@ -1055,7 +1059,7 @@ const UserPanel: React.FC = () => {
                                 </div>
 
                                 {/* Table Content */}
-                                <div style={{ flex: 1, overflowY: 'auto' }}>
+                                <div className="up-table-scroll" style={{ flex: 1, overflowY: 'auto', overflowX: 'auto' }}>
                                     {activeRightTab === 'currency' && (
                                         <div style={{
                                             padding: '18px 24px 0',
@@ -1117,7 +1121,7 @@ const UserPanel: React.FC = () => {
                                         </div>
                                     )}
 
-                                    <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                                    <table className="up-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
                                         <thead>
                                             <tr>
                                                 <th style={{ ...panelThStyle, width: '40px' }}></th>
@@ -1390,7 +1394,7 @@ const UserPanel: React.FC = () => {
                             marginBottom: '28px',
                         }}>⚙️ Genel Ayarlar</h2>
 
-                        <div style={{
+                        <div className="up-settings-card" style={{
                             background: 'rgba(20, 28, 50, 0.8)',
                             border: '1px solid rgba(212, 167, 49, 0.1)',
                             borderRadius: '14px',
@@ -1520,7 +1524,7 @@ const UserPanel: React.FC = () => {
                                     <p style={{ fontSize: '12px', color: '#8B97B8', margin: '0 0 16px 0', lineHeight: 1.5 }}>
                                         Buradan gireceğiniz marj <strong>yalnızca kendi dükkanınızın vitrin/TV ekranına</strong> uygulanır. Ana dernek fiyatlarını veya diğer kuyumcuların panosunu kesinlikle değiştirmez. Alış &gt; Satış ve sıfır/negatif değer koruması devrededir.
                                     </p>
-                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 140px', gap: '12px' }}>
+                                    <div className="up-margin-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 140px', gap: '12px' }}>
                                         <div>
                                             <label style={{ display: 'block', color: '#60A5FA', fontSize: '11px', fontWeight: 700, marginBottom: '6px' }}>
                                                 ALIŞ MARJI (Merkez Alış − Değer)
@@ -1730,7 +1734,7 @@ const UserPanel: React.FC = () => {
                             alignItems: 'center',
                             background: '#0F172A'
                         }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                            <div className="up-header-actions" style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
                                 <span style={{ fontSize: '20px' }}>📢</span>
                                 <h2 style={{ margin: 0, fontSize: '18px', color: '#D4A731', fontWeight: 700, letterSpacing: '1px' }}>
                                     DUYURU YÖNETİMİ

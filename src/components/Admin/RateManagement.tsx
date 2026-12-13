@@ -20,6 +20,9 @@ const sectionStyle: React.CSSProperties = {
     border: '1px solid rgba(212, 167, 49, 0.15)',
     padding: '28px',
     backdropFilter: 'blur(10px)',
+    minWidth: 0,
+    maxWidth: '100%',
+    boxSizing: 'border-box',
 };
 
 const sectionTitleStyle: React.CSSProperties = {
@@ -203,9 +206,9 @@ const RateManagement: React.FC<RateManagementProps> = ({
     }, []);
 
     return (
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '30px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '30px', minWidth: 0, maxWidth: '100%' }}>
             {/* Genel Ayarlar */}
-            <section style={sectionStyle}>
+            <section className="rm-section" style={sectionStyle}>
                 <h2 style={sectionTitleStyle}>Genel Ayarlar</h2>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
                     <div>
@@ -276,10 +279,10 @@ const RateManagement: React.FC<RateManagementProps> = ({
             </section>
 
             {/* Fiyat Yönetimi */}
-            <section style={sectionStyle}>
-                <div style={sectionHeaderStyle}>
+            <section className="rm-section" style={sectionStyle}>
+                <div className="rm-section-header" style={sectionHeaderStyle}>
                     <h2 style={{ ...sectionTitleStyle, marginBottom: 0 }}>Fiyat Yönetimi</h2>
-                    <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
+                    <div className="rm-toolbar-actions" style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
                         {/* Font Size Control */}
                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', background: 'rgba(0,0,0,0.2)', padding: '6px 12px', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.05)' }}>
                             <span style={{ color: '#5A6480', fontSize: '13px', fontWeight: 600 }}>Yazı Boyutu:</span>
@@ -314,6 +317,7 @@ const RateManagement: React.FC<RateManagementProps> = ({
                 </div>
                 <div
                     ref={tableContainerRef}
+                    className="rm-resizable-box"
                     style={{
                         position: 'relative',
                         width: tableWidth ? `${tableWidth}px` : '100%',
@@ -494,8 +498,8 @@ const RateManagement: React.FC<RateManagementProps> = ({
             </section>
 
             {/* Alt Bant Veri Yönetimi */}
-            <section style={{ ...sectionStyle, marginTop: '20px' }}>
-                <div style={sectionHeaderStyle}>
+            <section className="rm-section" style={{ ...sectionStyle, marginTop: '20px' }}>
+                <div className="rm-section-header" style={sectionHeaderStyle}>
                     <h2 style={{ ...sectionTitleStyle, marginBottom: 0 }}>Alt Bant Veri Yönetimi</h2>
                     <button onClick={handleAddTickerItem} style={addButtonStyle}>
                         <span>+</span> Yeni Ekle

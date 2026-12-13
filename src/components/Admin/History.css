@@ -450,3 +450,65 @@
         transform: translateY(0);
     }
 }
+
+@media (max-width: 768px) {
+    .history-stats-row {
+        grid-template-columns: repeat(2, 1fr);
+        gap: 10px;
+    }
+
+    .history-stat-chip {
+        padding: 14px 12px;
+        gap: 10px;
+    }
+
+    .h-sc-val {
+        font-size: 20px;
+    }
+
+    .history-filter-bar {
+        padding: 12px 14px;
+    }
+
+    .h-search-wrap,
+    .h-filter-sel,
+    .h-filter-date {
+        min-width: 100%;
+    }
+
+    .acc-header {
+        flex-wrap: wrap;
+    }
+
+    .acc-left {
+        padding: 14px 14px;
+        gap: 10px;
+    }
+
+    .acc-right {
+        padding: 0 14px 14px;
+        gap: 10px;
+        width: 100%;
+        justify-content: space-between;
+    }
+
+    .acc-chevron {
+        display: none;
+    }
+
+    .acc-body-inner {
+        overflow-x: auto;
+    }
+
+    .inner-head,
+    .inner-row {
+        min-width: 480px;
+        padding: 10px 14px;
+    }
+
+    .acc-footer {
+        padding: 10px 14px;
+        flex-wrap: wrap;
+        gap: 6px;
+    }
+}

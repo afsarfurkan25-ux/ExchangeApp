@@ -323,9 +323,14 @@
 /* ── RESPONSIVE ──────────────────────────────────────────────── */
 @media (max-width: 1100px) { .pa-main-grid { grid-template-columns: 1fr; } }
 @media (max-width: 700px) {
-  .pa-page { padding: 18px 0 50px; }
-  .pa-stats-row { grid-template-columns: 1fr 1fr; }
-  .pa-pt-head, .pa-pt-row { grid-template-columns: 1fr 120px 90px; }
+  .pa-page { padding: 12px 0 40px; }
+  .pa-stats-row { grid-template-columns: 1fr 1fr; gap: 10px; }
+  .pa-stat-card { padding: 14px 12px; gap: 10px; }
+  .pa-stat-val { font-size: 20px; }
+  .pa-card-head { padding: 14px 14px; flex-wrap: wrap; gap: 8px; }
+  .pa-pt-head, .pa-pt-row { grid-template-columns: 1fr 100px 76px; padding: 11px 14px; }
   .pa-pt-head > *:nth-child(4), .pa-pt-row > *:nth-child(4),
   .pa-pt-head > *:nth-child(5), .pa-pt-row > *:nth-child(5) { display: none; }
+  .pa-popup-card { width: 100%; max-width: calc(100vw - 32px); }
+  .pa-permission-banner { flex-wrap: wrap; }
 }

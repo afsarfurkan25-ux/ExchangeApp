@@ -81,7 +81,7 @@ const Announcements: React.FC = () => {
     };
 
     return (
-        <div style={{
+        <div className="ann-root" style={{
             padding: '24px',
             color: '#c8d4e8',
             fontFamily: "'Inter', sans-serif",
@@ -123,7 +123,7 @@ const Announcements: React.FC = () => {
             </div>
 
             {/* Top Cards Row */}
-            <div style={{
+            <div className="ann-stats-grid" style={{
                 display: 'grid',
                 gridTemplateColumns: 'repeat(4, 1fr)',
                 gap: '24px',
@@ -159,10 +159,10 @@ const Announcements: React.FC = () => {
                 </div>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(450px, 1fr) 1.2fr', gap: '24px', alignItems: 'start' }}>
+            <div className="ann-main-grid" style={{ display: 'grid', gridTemplateColumns: 'minmax(450px, 1fr) 1.2fr', gap: '24px', alignItems: 'start' }}>
 
                 {/* Left Panel: Create Form */}
-                <div style={{
+                <div className="ann-panel-card" style={{
                     background: 'rgba(20, 28, 50, 0.4)',
                     border: '1px solid rgba(255,255,255,0.05)',
                     borderRadius: '16px',
@@ -233,7 +233,7 @@ const Announcements: React.FC = () => {
                             <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#D4A731', letterSpacing: '1px', marginBottom: '12px', textTransform: 'uppercase' }}>
                                 DUYURU TİPİ
                             </label>
-                            <div style={{ display: 'flex', gap: '8px' }}>
+                            <div className="ann-type-row" style={{ display: 'flex', gap: '8px' }}>
                                 {types.map(t => {
                                     const info = getTypeInfo(t);
                                     const isSelected = type === t;
@@ -306,7 +306,7 @@ const Announcements: React.FC = () => {
                             <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#D4A731', letterSpacing: '1px', marginBottom: '12px', textTransform: 'uppercase' }}>
                                 SEÇENEKLER
                             </label>
-                            <div style={{ display: 'flex', gap: '24px' }}>
+                            <div className="ann-opts-row" style={{ display: 'flex', gap: '24px', flexWrap: 'wrap' }}>
                                 {/* Flash Toggle */}
                                 <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
                                     <div
@@ -444,7 +444,7 @@ const Announcements: React.FC = () => {
                 </div>
 
                 {/* Right Panel: Active Announcements */}
-                <div style={{
+                <div className="ann-panel-card" style={{
                     background: 'rgba(20, 28, 50, 0.4)',
                     border: '1px solid rgba(255,255,255,0.05)',
                     borderRadius: '16px',

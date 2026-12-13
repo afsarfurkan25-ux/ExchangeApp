@@ -128,7 +128,7 @@ const RateTable: React.FC<RateTableProps> = ({ rates }) => {
             marginRight: '8px'
         }}>
             {/* Header */}
-            <div style={{
+            <div className="rt-header-bar" style={{
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'center',
@@ -174,7 +174,7 @@ const RateTable: React.FC<RateTableProps> = ({ rates }) => {
                 display: 'flex',
                 flexDirection: 'column',
             }}>
-                <table style={{
+                <table className="rt-table" style={{
                     width: '100%',
                     height: '100%',
                     borderCollapse: 'separate',

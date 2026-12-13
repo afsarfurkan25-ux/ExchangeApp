@@ -107,7 +107,7 @@ const BottomBar: React.FC<BottomBarProps> = ({
             </div>
 
             {/* Ticker - Takes remaining space (STRESS-09: minWidth:0 + contain:content + yumuşak kenar maskesi ile sağ logoya taşmayı kesin önler) */}
-            <div style={{
+            <div className="bottom-bar-ticker-slot" style={{
                 flex: 1,
                 minWidth: 0,
                 overflow: 'hidden',

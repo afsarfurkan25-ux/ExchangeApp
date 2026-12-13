@@ -334,7 +334,7 @@ const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) => {
             zIndex: 10000,
             padding: '20px'
         }} onClick={onClose}>
-            <div style={{
+            <div className="profile-modal-card" style={{
                 background: '#0d1222',
                 borderRadius: '24px',
                 border: '1px solid rgba(255, 255, 255, 0.05)',
@@ -349,7 +349,7 @@ const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) => {
             }} onClick={e => e.stopPropagation()}>
 
                 {/* Header Section */}
-                <div style={{ padding: '24px 32px 20px', position: 'relative' }}>
+                <div className="profile-modal-header" style={{ padding: '24px 32px 20px', position: 'relative' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '32px' }}>
                         <h2 style={{ color: '#D4A731', margin: 0, fontSize: '20px', fontWeight: 700 }}>Üye Bilgileri</h2>
                         <button onClick={onClose} style={{
@@ -400,13 +400,13 @@ const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) => {
                 <div style={{ height: '1px', background: 'rgba(255, 255, 255, 0.05)' }} />
 
                 {/* Tabs */}
-                <div style={{ display: 'flex', gap: '12px', padding: '24px 32px 0' }}>
+                <div className="profile-modal-tabs" style={{ display: 'flex', gap: '12px', padding: '24px 32px 0' }}>
                     <button style={tabButtonStyle(activeTab === 'info')} onClick={() => setActiveTab('info')}>Bilgilerim</button>
                     <button style={tabButtonStyle(activeTab === 'password')} onClick={() => setActiveTab('password')}>Şifre Değiştir</button>
                 </div>
 
                 {/* Content Container */}
-                <div style={{ padding: '0 32px 32px', flex: 1, overflowY: 'auto' }}>
+                <div className="profile-modal-body" style={{ padding: '0 32px 32px', flex: 1, overflowY: 'auto' }}>
 
                     {/* TAB: BİLGİLERİM */}
                     {activeTab === 'info' && (

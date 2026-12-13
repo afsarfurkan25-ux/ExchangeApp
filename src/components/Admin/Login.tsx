@@ -205,7 +205,7 @@ const Login: React.FC = () => {
                 pointerEvents: 'none'
             }}></div>
 
-            <div style={{
+            <div className="auth-card" style={{
                 position: 'relative',
                 background: 'rgba(20, 28, 50, 0.8)',
                 backdropFilter: 'blur(10px)',
@@ -433,9 +433,10 @@ const Login: React.FC = () => {
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
+                    padding: '16px',
                     zIndex: 100
                 }}>
-                    <div style={{
+                    <div className="auth-modal-card" style={{
                         background: '#141C32',
                         padding: '40px',
                         borderRadius: '24px',
@@ -576,9 +577,10 @@ const Login: React.FC = () => {
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
+                    padding: '16px',
                     zIndex: 110
                 }}>
-                    <div style={{
+                    <div className="auth-modal-card" style={{
                         background: '#141C32',
                         padding: '40px',
                         borderRadius: '24px',

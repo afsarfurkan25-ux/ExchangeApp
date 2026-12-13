@@ -797,6 +797,26 @@
 @media (max-width: 700px) {
     .members-page .stats-grid {
         grid-template-columns: 1fr 1fr;
+        gap: 10px;
+    }
+
+    .members-page .stat-card {
+        padding: 16px 14px;
+    }
+
+    .members-page .stat-value {
+        font-size: 26px;
+    }
+
+    .members-page .content-toolbar {
+        padding: 16px 14px;
+    }
+
+    .members-page .toolbar-right,
+    .members-page .search-wrap,
+    .members-page .search-input,
+    .members-page .filter-select {
+        width: 100%;
     }
 
     .members-page .table-head {
@@ -806,10 +826,14 @@
     .members-page .member-row {
         grid-template-columns: 1fr;
         gap: 12px;
-        padding: 20px 20px;
+        padding: 16px 14px;
     }
 
     .members-page .td {
         padding: 0;
+    }
+
+    .members-page .table-footer {
+        padding: 14px;
     }
 }

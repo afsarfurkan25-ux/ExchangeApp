@@ -84,7 +84,7 @@ const NotificationBell: React.FC = () => {
 
             {/* Dropdown Menu */}
             {isOpen && (
-                <div style={{
+                <div className="notif-dropdown" style={{
                     position: 'absolute',
                     top: 'calc(100% + 12px)',
                     right: 0,

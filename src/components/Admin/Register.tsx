@@ -227,7 +227,7 @@ const Register: React.FC = () => {
                 pointerEvents: 'none'
             }}></div>
 
-            <div style={{
+            <div className="auth-card" style={{
                 position: 'relative',
                 background: 'rgba(20, 28, 50, 0.8)',
                 backdropFilter: 'blur(10px)',
@@ -301,7 +301,7 @@ const Register: React.FC = () => {
                 <form onSubmit={handleRegister} style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
 
                     {/* First Last Name Row */}
-                    <div style={{ display: 'flex', gap: '16px' }}>
+                    <div className="auth-name-row" style={{ display: 'flex', gap: '16px' }}>
                         <div style={{ flex: 1, textAlign: 'left' }}>
                             <label style={{ display: 'block', color: '#8B97B8', fontSize: '12px', marginBottom: '8px', fontWeight: 700, letterSpacing: '0.5px' }}>AD</label>
                             <div style={{ position: 'relative' }}>

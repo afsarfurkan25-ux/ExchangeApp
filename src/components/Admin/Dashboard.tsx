@@ -72,7 +72,7 @@ const Dashboard: React.FC = () => {
     const [tickerDirty, setTickerDirty] = useState(false);
     const [membersDirty, setMembersDirty] = useState(false);
     const [activeTab, setActiveTab] = useState<'home' | 'rates' | 'members' | 'history' | 'user_tracking' | 'kar_hesaplama' | 'announcements'>('home');
-    const [isSidebarOpen, setIsSidebarOpen] = useState(true);
+    const [isSidebarOpen, setIsSidebarOpen] = useState(() => typeof window === 'undefined' || window.innerWidth > 768);
 
     const [dropdownOpen, setDropdownOpen] = useState(false);
     const [showProfileModal, setShowProfileModal] = useState(false);
@@ -775,18 +775,32 @@ const Dashboard: React.FC = () => {
         />
     );
 
+    const handleSelectTab = (tab: typeof activeTab) => {
+        setActiveTab(tab);
+        if (typeof window !== 'undefined' && window.innerWidth <= 768) {
+            setIsSidebarOpen(false);
+        }
+    };
+
     return (
-        <div style={{
+        <div className="adm-root" style={{
             display: 'flex',
             minHeight: '100vh',
             background: '#0a0e1a',
             color: '#C8D4E8',
             fontFamily: "'DM Sans', sans-serif"
         }}>
+            {isSidebarOpen && (
+                <div
+                    className="adm-sidebar-backdrop"
+                    onClick={() => setIsSidebarOpen(false)}
+                />
+            )}
             {/* Sidebar */}
             <aside
-                onMouseEnter={() => setIsSidebarOpen(true)}
-                onMouseLeave={() => setIsSidebarOpen(false)}
+                className={`adm-sidebar ${isSidebarOpen ? 'is-open' : ''}`}
+                onMouseEnter={() => { if (typeof window === 'undefined' || window.innerWidth > 768) setIsSidebarOpen(true); }}
+                onMouseLeave={() => { if (typeof window === 'undefined' || window.innerWidth > 768) setIsSidebarOpen(false); }}
                 style={{
                     width: isSidebarOpen ? '260px' : '80px',
                     background: 'rgba(20, 28, 50, 0.95)',
@@ -849,7 +863,7 @@ const Dashboard: React.FC = () => {
                             label="Piyasa Canlı"
                             tab="home"
                             activeTab={activeTab}
-                            onClick={() => setActiveTab('home')}
+                            onClick={() => handleSelectTab('home')}
                             isOpen={isSidebarOpen}
                         />
                         <li style={{ borderBottom: '1px solid rgba(212, 167, 49, 0.1)', margin: '4px 16px' }}></li>
@@ -857,7 +871,7 @@ const Dashboard: React.FC = () => {
                             label="Kur Güncelleme"
                             tab="rates"
                             activeTab={activeTab}
-                            onClick={() => setActiveTab('rates')}
+                            onClick={() => handleSelectTab('rates')}
                             isOpen={isSidebarOpen}
                         />
                         {(currentUser?.role === 'Admin' || currentUser?.role === 'Yönetici') && (
@@ -865,7 +879,7 @@ const Dashboard: React.FC = () => {
                                 label="Duyurular"
                                 tab="announcements"
                                 activeTab={activeTab}
-                                onClick={() => setActiveTab('announcements')}
+                                onClick={() => handleSelectTab('announcements')}
                                 isOpen={isSidebarOpen}
                             />
                         )}
@@ -873,14 +887,14 @@ const Dashboard: React.FC = () => {
                             label="Üyeler"
                             tab="members"
                             activeTab={activeTab}
-                            onClick={() => setActiveTab('members')}
+                            onClick={() => handleSelectTab('members')}
                             isOpen={isSidebarOpen}
                         />
                         <SidebarItem
                             label="Geçmiş Listeleme"
                             tab="history"
                             activeTab={activeTab}
-                            onClick={() => setActiveTab('history')}
+                            onClick={() => handleSelectTab('history')}
                             isOpen={isSidebarOpen}
                         />
                         <li style={{ borderBottom: '1px solid rgba(212, 167, 49, 0.1)', margin: '4px 16px' }}></li>
@@ -888,14 +902,14 @@ const Dashboard: React.FC = () => {
                             label="Anlık Kullanıcı Takibi"
                             tab="user_tracking"
                             activeTab={activeTab}
-                            onClick={() => setActiveTab('user_tracking')}
+                            onClick={() => handleSelectTab('user_tracking')}
                             isOpen={isSidebarOpen}
                         />
                         <SidebarItem
                             label="Kar Hesaplama"
                             tab="kar_hesaplama"
                             activeTab={activeTab}
-                            onClick={() => setActiveTab('kar_hesaplama')}
+                            onClick={() => handleSelectTab('kar_hesaplama')}
                             isOpen={isSidebarOpen}
                         />
 
@@ -919,14 +933,14 @@ const Dashboard: React.FC = () => {
             </aside>
 
             {/* Main Content */}
-            <main style={{
+            <main className="adm-main" style={{
                 flex: 1,
                 marginLeft: isSidebarOpen ? '260px' : '80px', // STRESS-11: Açılan sol menünün tabloları örtmesini engelle
                 padding: '40px',
                 transition: 'margin-left 0.3s ease',
                 minWidth: 0
             }}>
-                <header style={{
+                <header className="adm-header" style={{
                     display: 'flex',
                     justifyContent: 'space-between',
                     alignItems: 'center',
@@ -934,8 +948,31 @@ const Dashboard: React.FC = () => {
                     borderBottom: '1px solid rgba(212, 167, 49, 0.2)',
                     paddingBottom: '20px'
                 }}>
-                    <div>
-                        <h1 style={{
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
+                        <button
+                            type="button"
+                            className="adm-mobile-menu-btn"
+                            onClick={() => setIsSidebarOpen((v) => !v)}
+                            aria-label="Menüyü Aç/Kapat"
+                            style={{
+                                display: 'none',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                width: '40px',
+                                height: '40px',
+                                borderRadius: '10px',
+                                background: 'rgba(212, 167, 49, 0.12)',
+                                border: '1px solid rgba(212, 167, 49, 0.3)',
+                                color: '#F5D56E',
+                                fontSize: '20px',
+                                cursor: 'pointer',
+                                flexShrink: 0,
+                            }}
+                        >
+                            ☰
+                        </button>
+                        <div style={{ minWidth: 0 }}>
+                        <h1 className="adm-title" style={{
                             fontFamily: "'Playfair Display', serif",
                             fontSize: '32px',
                             fontWeight: 700,
@@ -952,8 +989,9 @@ const Dashboard: React.FC = () => {
 
                         </h1>
                         <p style={{ color: '#8B97B8', fontSize: '14px', marginTop: '4px' }}>Kurmatik.net Yönetim Sistemi</p>
+                        </div>
                     </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                    <div className="adm-header-actions" style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
                         {/* Güncellemeleri Al Butonu */}
                         <button
                             onClick={handleGetUpdates}
@@ -1116,7 +1154,7 @@ const Dashboard: React.FC = () => {
                     </div>
                 </header>
 
-                <div style={{ padding: '0 10px' }}>
+                <div className="adm-content" style={{ padding: '0 10px' }}>
                     {activeTab === 'home' && renderHome()}
                     {activeTab === 'rates' && renderRateManagement()}
                     {activeTab === 'members' && (

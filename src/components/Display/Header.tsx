@@ -24,7 +24,7 @@ const Header: React.FC<HeaderProps> = ({ shopName, onLogoClick }) => {
     };
 
     return (
-        <div style={{
+        <div className="display-header" style={{
             flexShrink: 0,
             padding: '12px 24px',
             textAlign: 'center',
@@ -34,7 +34,7 @@ const Header: React.FC<HeaderProps> = ({ shopName, onLogoClick }) => {
         }}>
             {/* Piyasa Kapalı / Çevrimdışı Sarı Koruma Rozeti */}
             {isStaleOrOffline && (
-                <div style={{
+                <div className="header-offline-badge" style={{
                     position: 'absolute',
                     right: '56px',
                     top: '50%',
@@ -125,7 +125,7 @@ const Header: React.FC<HeaderProps> = ({ shopName, onLogoClick }) => {
                 — Kuyumculuk —
             </div>
 
-            <span style={{
+            <span className="header-star" style={{
                 position: 'absolute',
                 right: '24px',
                 top: '50%',

@@ -327,9 +327,9 @@ const KarHesaplama: React.FC = () => {
                     <h1 className="kh-title">🍀 Kar Hesaplama</h1>
                     <p className="kh-sub">Gelir ve gider kalemlerinizi girerek kar marjınızı hesaplayın. CSV raporu alın.</p>
                 </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', alignItems: 'flex-end' }}>
+                <div className="kh-date-col" style={{ display: 'flex', flexDirection: 'column', gap: '10px', alignItems: 'flex-end' }}>
                     {/* date + hesapla */}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <div className="kh-date-row" style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                         <input type="date" value={dateFrom} onChange={e => setDateFrom(e.target.value)}
                             style={{ width: 'auto', background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '8px', padding: '7px 10px', color: '#e2e8f0', fontSize: '13px', outline: 'none', fontFamily: 'inherit' }} />
                         <span style={{ color: '#475569', fontSize: '12px' }}>—</span>
@@ -351,7 +351,7 @@ const KarHesaplama: React.FC = () => {
             </div>
 
             {/* ════════════════ STAT CARDS ════════════════ */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: '14px', marginBottom: '24px' }}>
+            <div className="kh-stats-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: '14px', marginBottom: '24px' }}>
                 {/* Toplam Gelir */}
                 <div style={{ background: 'linear-gradient(135deg,rgba(16,185,129,0.25) 0%,rgba(16,185,129,0.08) 100%)', border: '1px solid rgba(16,185,129,0.3)', borderRadius: '14px', padding: '20px 20px 16px', position: 'relative', overflow: 'hidden' }}>
                     <span className="kh-stat-badge" style={{ background: 'rgba(16,185,129,0.25)', color: '#10b981' }}>GELİR</span>
@@ -387,7 +387,7 @@ const KarHesaplama: React.FC = () => {
             </div>
 
             {/* ════════════════ TWO-COLUMN LAYOUT ════════════════ */}
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 300px', gap: '20px', alignItems: 'start' }}>
+            <div className="kh-main-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 300px', gap: '20px', alignItems: 'start' }}>
 
                 {/* ── LEFT: Gelir + Gider tables ── */}
                 <div>
