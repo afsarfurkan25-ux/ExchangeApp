@@ -53,7 +53,7 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
 
     const fetchAnnouncements = useCallback(async () => {
         if (!userId || !userRole) {
-            setAnnouncements([]);
+            setAnnouncements(prev => (prev.length === 0 ? prev : []));
             return;
         }
 
@@ -64,9 +64,9 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
                 .order('created_at', { ascending: false });
 
             // Admin ve Yönetici tüm gruplara gönderdiği duyuruları görüp silebilmelidir;
-            // Üye yalnızca Tüm Üyeler ve Standart Üye duyurularını alır.
+            // Üye yalnızca Tüm Üyeler, Tüm Vitrinler (TV) ve Standart Üye duyurularını alır.
             if (userRole === 'Üye') {
-                query.or('target_group.eq.Tüm Üyeler,target_group.eq.Standart Üye');
+                query.or('target_group.eq.Tüm Üyeler,target_group.eq.Standart Üye,target_group.eq.Tüm Vitrinler (TV)');
             }
 
             const { data: annData, error: annError } = await query.limit(50);
@@ -109,13 +109,6 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
     }, [fetchAnnouncements]);
 
     useEffect(() => {
-        if (!userId || !userRole) {
-            setActiveFlash(null);
-            setActiveToasts([]);
-            setTriggerShake(false);
-            return;
-        }
-
         const timers = new Set<ReturnType<typeof setTimeout>>();
         const trackTimer = (fn: () => void, ms: number) => {
             const id = setTimeout(() => {
@@ -132,13 +125,19 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
                 options: (raw.options && typeof raw.options === 'object') ? raw.options : {},
             };
             const tg = newObj.target_group;
+            const isGuestTv = !userId || !userRole;
             const isAdminOrMgr = userRole === 'Admin' || userRole === 'Yönetici';
-            const isTargetedForPopup =
-                tg === 'Tüm Üyeler' ||
-                (tg === 'Yöneticiler' && isAdminOrMgr) ||
-                (tg === 'Standart Üye' && userRole === 'Üye');
+            // STRESS-12: Giriş yapılmamış vitrin TV'leri yalnızca 'Tüm Vitrinler (TV)' acil yayınlarını gösterir
+            const isTargetedForPopup = isGuestTv
+                ? tg === 'Tüm Vitrinler (TV)'
+                : (
+                    tg === 'Tüm Vitrinler (TV)' ||
+                    tg === 'Tüm Üyeler' ||
+                    (tg === 'Yöneticiler' && isAdminOrMgr) ||
+                    (tg === 'Standart Üye' && userRole === 'Üye')
+                );
 
-            if (isTargetedForPopup || isAdminOrMgr) {
+            if (!isGuestTv && (isTargetedForPopup || isAdminOrMgr)) {
                 newObj.is_read = false;
                 setAnnouncements(prev => [newObj, ...prev.filter(a => a.id !== newObj.id)].slice(0, 50));
             }
@@ -160,7 +159,7 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
                     }, 4500);
                 }
 
-                if (opts.bell) {
+                if (!isGuestTv && opts.bell) {
                     setTriggerShake(true);
                     trackTimer(() => {
                         setTriggerShake(false);

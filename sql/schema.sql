@@ -834,9 +834,12 @@ CREATE POLICY "member_settings_isolated" ON public.member_settings
         OR (auth.role() = 'authenticated' AND member_id::text = public.current_member_id())
     );
 
--- 4.5. announcements & user_notifications: Dış kullanıcı duyuru silemez veya yayınlayamaz!
+-- 4.5. announcements & user_notifications: Dış kullanıcı duyuru silemez veya yayınlayamaz; girişsiz TV vitrinleri yalnızca 'Tüm Vitrinler (TV)' acil duyurularını alabilir (STRESS-12)
 CREATE POLICY "announcements_select_authenticated" ON public.announcements
-    FOR SELECT USING (auth.role() = 'authenticated');
+    FOR SELECT USING (
+        auth.role() = 'authenticated'
+        OR target_group = 'Tüm Vitrinler (TV)'
+    );
 CREATE POLICY "announcements_write_admin_only" ON public.announcements
     FOR ALL USING (public.is_admin_or_manager()) WITH CHECK (public.is_admin_or_manager());
 

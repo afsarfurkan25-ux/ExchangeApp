@@ -64,6 +64,7 @@ const Announcements: React.FC = () => {
 
     const targetGroups = [
         { id: 'Tüm Üyeler', icon: '👑', label: 'Tüm Üyeler' },
+        { id: 'Tüm Vitrinler (TV)', icon: '📺', label: 'Tüm Vitrinler (TV)' },
         { id: 'Yöneticiler', icon: '🛡️', label: 'Yöneticiler' },
         { id: 'Standart Üye', icon: '👤', label: 'Standart Üye' },
     ];

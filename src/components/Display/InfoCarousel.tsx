@@ -19,7 +19,29 @@ const InfoCarousel: React.FC = () => {
     const [currentSlide, setCurrentSlide] = useState(0);
     const [isAnimating, setIsAnimating] = useState(false);
     const [slideDirection, setSlideDirection] = useState<'left' | 'right'>('left');
+    const [liveRingBuffer, setLiveRingBuffer] = useState<Record<string, number[]>>({});
+    const [prevDisplayRates, setPrevDisplayRates] = useState(displayRates);
     const animTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    // STRESS-12: Oturumsuz TV vitrinlerinde gelen gerçek canlı fiyatları bellek içi 28 noktalık halkada biriktir (sentetik veri üretmez)
+    if (prevDisplayRates !== displayRates) {
+        setPrevDisplayRates(displayRates);
+        let changed = false;
+        const nextRing: Record<string, number[]> = { ...liveRingBuffer };
+        for (const r of displayRates) {
+            if (!r.name || r.isVisible === false) continue;
+            const sellVal = parseTurkishPrice(r.sell) ?? 0;
+            if (sellVal <= 0) continue;
+            const existing = nextRing[r.name] ?? [];
+            if (existing.length === 0 || existing[existing.length - 1] !== sellVal) {
+                nextRing[r.name] = [...existing, sellVal].slice(-28);
+                changed = true;
+            }
+        }
+        if (changed) {
+            setLiveRingBuffer(nextRing);
+        }
+    }
 
     useEffect(() => {
         return () => {
@@ -63,7 +85,9 @@ const InfoCarousel: React.FC = () => {
                 historyPoints.push(sellNum);
             }
 
-            const hasRealHistory = historyPoints.length >= 2;
+            const ringPoints = liveRingBuffer[target.name] ?? [];
+            const effectivePoints = historyPoints.length >= 2 ? historyPoints : ringPoints;
+            const hasRealHistory = effectivePoints.length >= 2;
 
             return {
                 title: target.name,
@@ -73,11 +97,11 @@ const InfoCarousel: React.FC = () => {
                 spreadPct,
                 change: `${isUp ? '+' : ''}${safeChange.toFixed(2)}%`,
                 isUp,
-                data: hasRealHistory ? historyPoints : [],
+                data: hasRealHistory ? effectivePoints : [],
                 hasRealHistory,
             };
         }).filter((s): s is ChartSlide => s !== null);
-    }, [displayRates, historyLogs]);
+    }, [displayRates, historyLogs, liveRingBuffer]);
 
     const nextSlide = useCallback(() => {
         if (slides.length <= 1) return;
