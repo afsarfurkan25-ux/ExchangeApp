@@ -600,6 +600,24 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         }
     }, []);
 
+    const mapLiveRateRow = useCallback((r: Record<string, unknown>): LiveMarketRate | null => {
+        const symbol = String(r.symbol ?? '');
+        const bid = Number(r.bid);
+        const ask = Number(r.ask);
+        if (!symbol || !Number.isFinite(bid) || !Number.isFinite(ask)) return null;
+        return {
+            symbol,
+            bid,
+            ask,
+            change_pct: r.change_pct !== null && r.change_pct !== undefined ? Number(r.change_pct) : null,
+            category: (r.category as string | null) ?? null,
+            source: String(r.source ?? ''),
+            is_stale: Boolean(r.is_stale),
+            fetched_at: String(r.fetched_at ?? ''),
+            updated_at: String(r.updated_at ?? ''),
+        };
+    }, []);
+
     const fetchLiveMarketRates = useCallback(async () => {
         const { data, error } = await supabase.from('live_rates').select('*');
         if (error) {
@@ -608,22 +626,12 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         }
         if (data) {
             const typed: LiveMarketRate[] = (data as Record<string, unknown>[])
-                .map((r) => ({
-                    symbol: String(r.symbol ?? ''),
-                    bid: Number(r.bid),
-                    ask: Number(r.ask),
-                    change_pct: r.change_pct !== null && r.change_pct !== undefined ? Number(r.change_pct) : null,
-                    category: (r.category as string | null) ?? null,
-                    source: String(r.source ?? ''),
-                    is_stale: Boolean(r.is_stale),
-                    fetched_at: String(r.fetched_at ?? ''),
-                    updated_at: String(r.updated_at ?? ''),
-                }))
-                .filter((r) => Boolean(r.symbol) && Number.isFinite(r.bid) && Number.isFinite(r.ask));
+                .map(mapLiveRateRow)
+                .filter((r): r is LiveMarketRate => r !== null);
             setLiveMarketRates(typed);
             await offlineCache.saveCore('liveMarketRates', typed);
         }
-    }, []);
+    }, [mapLiveRateRow]);
 
     const fetchMembers = useCallback(async () => {
         const { data, error } = await supabase
@@ -767,14 +775,59 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         let disconnectedTicks = 0;
         let reconnecting = false;
         let unmounted = false;
+        const pendingLivePatches = new Map<string, LiveMarketRate>();
+        let livePatchTimer: ReturnType<typeof setTimeout> | null = null;
+        const tableDebounceTimers = new Map<CoreTable, ReturnType<typeof setTimeout>>();
 
-        // Tüm istemcilerin aynı 'exchange-core' konusunu dinlemesini sağla (broadcast uyumu)
+        const scheduleDebouncedCoreRefresh = (table: CoreTable, delayMs = 250) => {
+            const prev = tableDebounceTimers.get(table);
+            if (prev) clearTimeout(prev);
+            tableDebounceTimers.set(
+                table,
+                setTimeout(() => {
+                    tableDebounceTimers.delete(table);
+                    if (!unmounted) refreshCore(table);
+                }, delayMs)
+            );
+        };
+
+        const flushLivePatches = () => {
+            livePatchTimer = null;
+            if (unmounted || pendingLivePatches.size === 0) return;
+            const patches = new Map(pendingLivePatches);
+            pendingLivePatches.clear();
+            setLiveMarketRates((prev) => {
+                const merged = new Map<string, LiveMarketRate>(prev.map((item) => [item.symbol, item]));
+                for (const [sym, row] of patches.entries()) {
+                    merged.set(sym, row);
+                }
+                const nextList = Array.from(merged.values());
+                offlineCache.saveCore('liveMarketRates', nextList).catch(() => {});
+                return nextList;
+            });
+        };
+
+        // Tüm istemcilerin aynı 'exchange-core' konusunu dinlemesini sağla (STRESS-07: live_rates bellek içi birleştirme + 350ms debounce)
         const createCoreChannel = () => {
             const ch = supabase.channel('exchange-core')
-                .on('postgres_changes', { event: '*', schema: 'public', table: 'settings' }, () => refreshCore('settings'))
-                .on('postgres_changes', { event: '*', schema: 'public', table: 'rates' }, () => refreshCore('rates'))
-                .on('postgres_changes', { event: '*', schema: 'public', table: 'ticker_items' }, () => refreshCore('ticker_items'))
-                .on('postgres_changes', { event: '*', schema: 'public', table: 'live_rates' }, () => refreshCore('live_rates'))
+                .on('postgres_changes', { event: '*', schema: 'public', table: 'settings' }, () => scheduleDebouncedCoreRefresh('settings', 150))
+                .on('postgres_changes', { event: '*', schema: 'public', table: 'rates' }, () => scheduleDebouncedCoreRefresh('rates', 250))
+                .on('postgres_changes', { event: '*', schema: 'public', table: 'ticker_items' }, () => scheduleDebouncedCoreRefresh('ticker_items', 250))
+                .on('postgres_changes', { event: '*', schema: 'public', table: 'live_rates' }, (payload) => {
+                    const eventType = (payload as { eventType?: string })?.eventType;
+                    const rawNew = (payload as { new?: Record<string, unknown> })?.new;
+                    if ((eventType === 'INSERT' || eventType === 'UPDATE') && rawNew) {
+                        const parsed = mapLiveRateRow(rawNew);
+                        if (parsed) {
+                            pendingLivePatches.set(parsed.symbol, parsed);
+                            if (!livePatchTimer) {
+                                livePatchTimer = setTimeout(flushLivePatches, 350);
+                            }
+                            return;
+                        }
+                    }
+                    scheduleDebouncedCoreRefresh('live_rates', 350);
+                })
                 .on('broadcast', { event: 'data-update' }, () => refreshCore())
                 .subscribe((status) => {
                     realtimeOk.current = status === 'SUBSCRIBED';
@@ -833,6 +886,14 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
 
         return () => {
             unmounted = true;
+            if (livePatchTimer) {
+                clearTimeout(livePatchTimer);
+                livePatchTimer = null;
+            }
+            for (const t of tableDebounceTimers.values()) {
+                clearTimeout(t);
+            }
+            tableDebounceTimers.clear();
             if (activeChannelRef.current) {
                 supabase.removeChannel(activeChannelRef.current);
                 activeChannelRef.current = null;
@@ -840,7 +901,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             clearInterval(pollInterval);
             window.removeEventListener('online', handleNetworkOnline);
         };
-    }, [refreshCore]);
+    }, [refreshCore, mapLiveRateRow]);
 
     // ─── Merkez Ayarlar (YALNIZCA Admin / Yönetici) ──────────────────────────
     const updateSettings = useCallback(async (newSettings: Settings): Promise<boolean> => {

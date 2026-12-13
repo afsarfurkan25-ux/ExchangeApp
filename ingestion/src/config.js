@@ -63,7 +63,7 @@ export const config = {
     staleMs: num('STALE_MS', 60_000),
     maxSpreadPct: num('MAX_SPREAD_PCT', 5),
     maxJumpPct: num('MAX_JUMP_PCT', 15),
-    writeIntervalMs: num('WRITE_INTERVAL_MS', 1000),
+    writeIntervalMs: num('WRITE_INTERVAL_MS', 2500),
     restPollMs: num('REST_POLL_MS', 30_000),
     // settings/rates yapılandırmasının (marj, kilit, sembol bağı) tazelenme sıklığı
     configRefreshMs: num('CONFIG_REFRESH_MS', 30_000),
