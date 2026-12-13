@@ -2,36 +2,13 @@ import React, { useMemo } from 'react';
 import { useExchange } from '../../hooks/useExchange';
 import type { Rate, TickerItem } from '../../context/ExchangeContext';
 
-const NAME_TO_RATE_MAP: Record<string, string[]> = {
-  'gram altın': ['Gram Altın', '24 Ayar (Has) Gram'],
-  'çeyrek': ['Çeyrek Altın'],
-  'çeyrek altın': ['Çeyrek Altın'],
-  'yarım': ['Yarım Altın'],
-  'yarım altın': ['Yarım Altın'],
-  'tam altın': ['Tam Altın'],
-  'cumhuriyet': ['Cumhuriyet Altını'],
-  'ata altın': ['Ata Altın'],
-  'usd/try': ['Amerikan Doları'],
-  'dolar': ['Amerikan Doları'],
-  'eur/try': ['Euro'],
-  'euro': ['Euro'],
-  'gbp/try': ['İngiliz Sterlini'],
-};
-
 function resolveLiveRate(item: TickerItem, displayRates: Rate[]): Rate | undefined {
-  if (item.liveSymbol) {
-    const bySym = displayRates.find((r) => r.liveSymbol === item.liveSymbol);
-    if (bySym) return bySym;
+  // Yalnızca açıkça canlı sembole (liveSymbol) bağlı olan satırları otomatik güncelle;
+  // Admin tarafından elle düzenlenmiş (liveSymbol === null) alt bant satırlarını ASLA ezme!
+  if (!item.liveSymbol) {
+    return undefined;
   }
-  const norm = item.name.trim().toLowerCase();
-  const candidates = NAME_TO_RATE_MAP[norm];
-  if (candidates) {
-    for (const c of candidates) {
-      const found = displayRates.find((r) => r.name === c);
-      if (found) return found;
-    }
-  }
-  return displayRates.find((r) => r.name.trim().toLowerCase() === norm);
+  return displayRates.find((r) => r.liveSymbol === item.liveSymbol);
 }
 
 const Ticker: React.FC = () => {

@@ -145,6 +145,7 @@ interface RateManagementProps {
     handleDeleteTickerItem: (index: number) => void;
     handleToggleTickerItemVisibility: (index: number) => void;
     moveTicker: (index: number, direction: 'left' | 'right') => void;
+    handleSaveTickerOnly?: () => void;
 }
 
 // ─── Component ──────────────────────────────────────────────────────────────
@@ -167,7 +168,7 @@ const RateManagement: React.FC<RateManagementProps> = ({
     handlePercentIncrease, handlePercentDecrease, handlePercentReset, handleBulkUpdate,
     localTickerItems,
     handleTickerChange, handleAddTickerItem, handleDeleteTickerItem,
-    handleToggleTickerItemVisibility, moveTicker,
+    handleToggleTickerItemVisibility, moveTicker, handleSaveTickerOnly,
 }) => {
     const tableContainerRef = useRef<HTMLDivElement>(null);
     const [tableWidth, setTableWidth] = React.useState<number | null>(null);
@@ -539,12 +540,21 @@ const RateManagement: React.FC<RateManagementProps> = ({
                                         <input type="text" style={{ ...inputStyle, padding: '8px 12px' }} value={item.value} onChange={(e) => handleTickerChange(index, 'value', e.target.value)} />
                                     </td>
                                     <td style={{ padding: '12px' }}>
-                                        <input type="text" style={{ ...inputStyle, padding: '8px 12px', background: 'rgba(255,255,255,0.05)', cursor: 'default', color: '#9CA3AF' }} value={item.change} readOnly title="Otomatik hesaplanır" />
+                                        <input
+                                            type="text"
+                                            style={{ ...inputStyle, padding: '8px 12px' }}
+                                            value={item.change}
+                                            onChange={(e) => handleTickerChange(index, 'change', e.target.value)}
+                                        />
                                     </td>
                                     <td style={{ padding: '12px' }}>
-                                        <select style={{ ...inputStyle, padding: '8px 12px', background: 'rgba(255,255,255,0.05)', cursor: 'default', color: '#9CA3AF' }} value={item.isUp ? 'true' : 'false'} disabled title="Otomatik hesaplanır">
-                                            <option value="true" style={{ background: '#0a0e1a' }}>Yukarı (▲)</option>
-                                            <option value="false" style={{ background: '#0a0e1a' }}>Aşağı (▼)</option>
+                                        <select
+                                            style={{ ...inputStyle, padding: '8px 12px', color: item.isUp ? '#4ADE80' : '#F87171', fontWeight: 600, cursor: 'pointer' }}
+                                            value={item.isUp ? 'true' : 'false'}
+                                            onChange={(e) => handleTickerChange(index, 'isUp', e.target.value === 'true')}
+                                        >
+                                            <option value="true" style={{ background: '#0a0e1a', color: '#4ADE80' }}>Yukarı (▲)</option>
+                                            <option value="false" style={{ background: '#0a0e1a', color: '#F87171' }}>Aşağı (▼)</option>
                                         </select>
                                     </td>
                                     <td style={{ padding: '12px', textAlign: 'center' }}>
@@ -563,7 +573,7 @@ const RateManagement: React.FC<RateManagementProps> = ({
                     </table>
                 </div>
                 <div style={{ marginTop: '20px', display: 'flex', justifyContent: 'flex-end' }}>
-                    <button type="button" onClick={handleSaveSettings} style={saveButtonStyle}>
+                    <button type="button" onClick={handleSaveTickerOnly || handleSaveSettings} style={saveButtonStyle}>
                         ALT BANT VERİLERİNİ KAYDET
                     </button>
                 </div>

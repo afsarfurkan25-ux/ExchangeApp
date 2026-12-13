@@ -464,6 +464,19 @@ const Dashboard: React.FC = () => {
         setShowSavePopup(true);
     };
 
+    const handleSaveTickerOnly = async () => {
+        const tickerOk = await updateTickerItems(localTickerItems);
+        if (!tickerOk) return;
+        setTickerDirty(false);
+        setSavePopupSummary(
+            `<div style="display:flex;justify-content:space-between">
+                <span>📉 Alt Bant Verileri</span>
+                <strong style="color:#4ADE80">${localTickerItems.length} kayıt kalıcı kaydedildi</strong>
+             </div>`
+        );
+        setShowSavePopup(true);
+    };
+
 
 
     const handleRateChange = (index: number, field: 'buy' | 'sell' | 'name', value: string) => {
@@ -507,7 +520,8 @@ const Dashboard: React.FC = () => {
 
     const handleTickerChange = (index: number, field: string, value: string | boolean) => {
         const newItems = [...localTickerItems];
-        const updatedItem = { ...newItems[index], [field]: value };
+        // Elle düzenlenen alt bant satırının canlı kur tarafından ezilmemesi için liveSymbol bağını kopar
+        const updatedItem: TickerItem = { ...newItems[index], [field]: value, liveSymbol: null };
 
         // Auto-calculate direction and percentage if value changes (Türkçe binlik/ondalık uyumlu — BUG-02)
         if (field === 'value') {
@@ -757,6 +771,7 @@ const Dashboard: React.FC = () => {
             handleDeleteTickerItem={handleDeleteTickerItem}
             handleToggleTickerItemVisibility={handleToggleTickerItemVisibility}
             moveTicker={moveTicker}
+            handleSaveTickerOnly={handleSaveTickerOnly}
         />
     );
 

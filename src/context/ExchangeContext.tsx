@@ -586,18 +586,24 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             console.error('Error fetching ticker items:', error);
             return;
         }
-        if (data && data.length > 0) {
-            const mapped: TickerItem[] = data.map((t: Record<string, unknown>) => ({
-                id: t.id as number | undefined,
-                name: String(t.name ?? ''),
-                value: String(t.value ?? '0'),
-                change: String(t.change ?? '0.00%'),
-                isUp: Boolean(t.is_up),
-                isVisible: t.is_visible !== false,
-                liveSymbol: (t.live_symbol as string | null) ?? null,
-            }));
-            setTickerItems(mapped);
-            await offlineCache.saveCore('tickerItems', mapped);
+        if (Array.isArray(data)) {
+            const validRows = (data as Record<string, unknown>[]).filter(
+                (t) => t && typeof t.name === 'string' && t.name.trim().length > 0
+            );
+            // Veritabanı bilerek boşaltılmışsa ([]) veya geçerli satırlar varsa uygula (varsayılan hayalet satırların F5'te geri gelmesini önler)
+            if (data.length === 0 || validRows.length > 0) {
+                const mapped: TickerItem[] = validRows.map((t) => ({
+                    id: t.id as number | undefined,
+                    name: String(t.name ?? ''),
+                    value: String(t.value ?? '0'),
+                    change: String(t.change ?? '0.00%'),
+                    isUp: Boolean(t.is_up),
+                    isVisible: t.is_visible !== false,
+                    liveSymbol: (t.live_symbol as string | null) ?? null,
+                }));
+                setTickerItems(mapped);
+                await offlineCache.saveCore('tickerItems', mapped);
+            }
         }
     }, []);
 
@@ -757,7 +763,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     const validCachedRates = cached.rates.filter((r) => validateRateRow(r).valid);
                     if (validCachedRates.length > 0) setRates(validCachedRates);
                 }
-                if (cached.tickerItems && cached.tickerItems.length > 0) setTickerItems(cached.tickerItems);
+                if (cached.tickerItems !== undefined) setTickerItems(cached.tickerItems);
                 if (cached.settings) setSettings(cached.settings);
                 if (cached.liveMarketRates && cached.liveMarketRates.length > 0) setLiveMarketRates(cached.liveMarketRates);
                 if (cached.lastSyncedAt && !Number.isNaN(Date.parse(cached.lastSyncedAt))) {
@@ -1124,9 +1130,21 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         });
 
         try {
-            const { data: existingItems } = await supabase.from('ticker_items').select('id');
+            if (typeof supabase.auth?.getSession === 'function') {
+                await supabase.auth.getSession().catch(() => {});
+            }
+
+            const { data: existingItems, error: listErr } = await supabase.from('ticker_items').select('id');
+            if (listErr) {
+                console.error('Error reading ticker_items:', listErr);
+                alert('Alt bant tablosu okunamadı: ' + listErr.message);
+                return false;
+            }
             const existingIds = (existingItems ?? []).map((t: { id: number }) => t.id);
-            const keptIds = newItems.map(t => t.id).filter((id): id is number => id !== undefined);
+            const existingIdSet = new Set<number>(existingIds);
+            const keptIds = newItems
+                .map(t => t.id)
+                .filter((id): id is number => id !== undefined && existingIdSet.has(id));
             const idsToDelete = existingIds.filter(id => !keptIds.includes(id));
 
             const existingRows: Record<string, unknown>[] = [];
@@ -1135,14 +1153,15 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             newItems.forEach((item, index) => {
                 const payload = {
                     name: item.name.trim(),
-                    value: item.value,
-                    change: item.change,
-                    is_up: item.isUp,
+                    value: String(item.value).trim(),
+                    change: String(item.change || '0.00%').trim(),
+                    is_up: Boolean(item.isUp),
                     order_index: index + 1,
                     is_visible: item.isVisible !== false,
                     live_symbol: item.liveSymbol ?? null,
                 };
-                if (item.id !== undefined) {
+                // Yalnızca veritabanında gerçekten var olan ID'leri upsert et; varsayılan (henüz DB'ye yazılmamış) satırları BIGSERIAL sıra bozmadan insert et!
+                if (item.id !== undefined && existingIdSet.has(item.id)) {
                     existingRows.push({ id: item.id, ...payload });
                 } else {
                     newRows.push(payload);
@@ -1150,19 +1169,25 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             });
 
             if (existingRows.length > 0) {
-                const { error } = await supabase.from('ticker_items').upsert(existingRows, { onConflict: 'id' });
-                if (error) {
-                    console.error('Error updating ticker items:', error);
-                    alert('Alt bant verileri kaydedilirken hata oluştu: ' + error.message);
+                const { data: upRows, error } = await supabase
+                    .from('ticker_items')
+                    .upsert(existingRows, { onConflict: 'id' })
+                    .select('id');
+                if (error || !upRows || upRows.length === 0) {
+                    console.error('Error updating ticker items:', error ?? '0 rows affected (RLS)');
+                    alert('Alt bant verileri kaydedilirken yetki/veritabanı hatası oluştu: ' + (error?.message || 'Oturumunuzu yenileyip tekrar deneyin.'));
                     return false;
                 }
             }
 
             if (newRows.length > 0) {
-                const { error: insErr } = await supabase.from('ticker_items').insert(newRows);
-                if (insErr) {
-                    console.error('Error inserting ticker items:', insErr);
-                    alert('Yeni alt bant verisi eklenirken hata oluştu: ' + insErr.message);
+                const { data: insRows, error: insErr } = await supabase
+                    .from('ticker_items')
+                    .insert(newRows)
+                    .select('id');
+                if (insErr || !insRows || insRows.length === 0) {
+                    console.error('Error inserting ticker items:', insErr ?? '0 rows affected (RLS)');
+                    alert('Yeni alt bant verisi eklenirken yetki/veritabanı hatası oluştu: ' + (insErr?.message || 'Oturumunuzu yenileyip tekrar deneyin.'));
                     return false;
                 }
             }
@@ -1172,18 +1197,14 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 if (deleteError) {
                     console.error('Error deleting ticker items:', deleteError);
                     alert('Silme işlemi sırasında hata oluştu: ' + deleteError.message);
+                    return false;
                 }
             }
 
             const nowIso = new Date().toISOString();
-            setTickerItems(newItems);
             setLastUpdated(new Date(nowIso));
-            await offlineCache.saveCore('tickerItems', newItems);
             await offlineCache.saveCore('lastSyncedAt', nowIso);
-
-            if (newRows.length > 0) {
-                await fetchTickerItems();
-            }
+            await fetchTickerItems();
 
             if (historyInserts.length > 0) {
                 const { error: histError } = await supabase.from('history_logs').insert(historyInserts);

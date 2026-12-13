@@ -189,7 +189,7 @@ const UserPanel: React.FC = () => {
 
     const handleTickerChange = (index: number, field: string, value: string | boolean) => {
         const newItems = [...localTickerItems];
-        const updatedItem = { ...newItems[index], [field]: value };
+        const updatedItem: TickerItem = { ...newItems[index], [field]: value, liveSymbol: null };
 
         if (field === 'value') {
             const newVal = parseTurkishPrice(String(value));
