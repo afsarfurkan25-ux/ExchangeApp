@@ -728,15 +728,16 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
     }, [runDeduped, fetchSettings, fetchRates, fetchTickerItems, fetchLiveMarketRates]);
 
     const refreshTables = useCallback(async (tables: LazyTable[]) => {
+        // STRESS-13: Hızlı sekme geçişlerinde (20x tıklama) aynı tabloya mükerrer paralel sorgu yığılmasını önle
         await Promise.all(tables.map((t) => {
             switch (t) {
-                case 'members': return fetchMembers();
-                case 'history_logs': return fetchHistoryLogs();
-                case 'user_sessions': return fetchSessions();
-                case 'activities': return fetchActivities();
+                case 'members': return runDeduped('members', fetchMembers);
+                case 'history_logs': return runDeduped('history_logs', fetchHistoryLogs);
+                case 'user_sessions': return runDeduped('user_sessions', fetchSessions);
+                case 'activities': return runDeduped('activities', fetchActivities);
             }
         }));
-    }, [fetchMembers, fetchHistoryLogs, fetchSessions, fetchActivities]);
+    }, [runDeduped, fetchMembers, fetchHistoryLogs, fetchSessions, fetchActivities]);
 
     const refreshAllData = useCallback(async () => {
         await Promise.all([

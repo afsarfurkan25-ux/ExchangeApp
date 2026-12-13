@@ -22,6 +22,7 @@ const InfoCarousel: React.FC = () => {
     const [liveRingBuffer, setLiveRingBuffer] = useState<Record<string, number[]>>({});
     const [prevDisplayRates, setPrevDisplayRates] = useState(displayRates);
     const animTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+    const isAnimatingRef = React.useRef(false);
 
     // STRESS-12: Oturumsuz TV vitrinlerinde gelen gerçek canlı fiyatları bellek içi 28 noktalık halkada biriktir (sentetik veri üretmez)
     if (prevDisplayRates !== displayRates) {
@@ -104,12 +105,14 @@ const InfoCarousel: React.FC = () => {
     }, [displayRates, historyLogs, liveRingBuffer]);
 
     const nextSlide = useCallback(() => {
-        if (slides.length <= 1) return;
+        if (slides.length <= 1 || isAnimatingRef.current) return;
+        isAnimatingRef.current = true;
         setSlideDirection('left');
         setIsAnimating(true);
         if (animTimerRef.current) clearTimeout(animTimerRef.current);
         animTimerRef.current = setTimeout(() => {
             setCurrentSlide((prev) => (prev + 1) % slides.length);
+            isAnimatingRef.current = false;
             setIsAnimating(false);
         }, 500);
     }, [slides.length]);
@@ -369,12 +372,14 @@ const InfoCarousel: React.FC = () => {
                         tabIndex={-1}
                         aria-label={`${s.title} grafiği`}
                         onClick={() => {
-                            if (i === safeSlideIndex) return;
+                            if (i === safeSlideIndex || isAnimatingRef.current) return;
+                            isAnimatingRef.current = true;
                             setSlideDirection(i > safeSlideIndex ? 'left' : 'right');
                             setIsAnimating(true);
                             if (animTimerRef.current) clearTimeout(animTimerRef.current);
                             animTimerRef.current = setTimeout(() => {
                                 setCurrentSlide(i);
+                                isAnimatingRef.current = false;
                                 setIsAnimating(false);
                             }, 500);
                         }}
