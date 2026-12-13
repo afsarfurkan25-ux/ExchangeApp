@@ -1,8 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { supabase } from '../../supabaseClient';
-import * as bcrypt from 'bcryptjs';
-import { validateEmail, validatePasswordStrength } from '../../utils/validation';
+import { validateEmail, validatePasswordStrength, hashPasswordBcrypt } from '../../utils/validation';
 
 const Register: React.FC = () => {
     const navigate = useNavigate();
@@ -73,45 +72,96 @@ const Register: React.FC = () => {
         setIsLoading(true);
 
         try {
-            // 1. Create user in Supabase Auth
-            const { data: authData, error: authError } = await supabase.auth.signUp({
-                email,
-                password,
-            });
+            const cleanFirst = firstName.trim();
+            const cleanLast = lastName.trim();
+            const cleanUsername = username.trim();
+            const cleanShopName = shopName.trim();
+            const cleanEmail = email.trim().toLowerCase();
+            const fullName = `${cleanFirst} ${cleanLast}`;
 
-            if (authError) {
-                console.error("Auth Error:", authError);
-                setError('Kayıt işlemi başarısız: ' + authError.message);
+            if (/\s/.test(cleanUsername) || cleanUsername.length < 3) {
+                setError('Kullanıcı adı en az 3 karakter olmalı ve boşluk içermemelidir.');
                 setIsLoading(false);
                 return;
             }
 
-            // 2. Insert into 'members' table
-            const fullName = `${firstName.trim()} ${lastName.trim()}`;
+            // Önceki oturum kalıntısının yeni kayıt RLS kontrolünü (auth.uid()) bozmaması için yerel oturumu temizle
+            await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
 
-            // Generate a secure but random password hash since Supabase handles actual auth,
-            // we will just store a dummy hash or generic string for the legacy 'members' table if it requires one.
-            // But we can just pass the plain password if the system uses it for local check, or handle it via trigger.
-            // Since the user is using an existing system that previously checked `members.password`, 
-            // we should ideally insert the entered password or rely on the backend. For now we insert it directly as requested originally.
+            // 1. Supabase Auth üzerinde kullanıcı oluştur (daha önce yarım kalmış kayıt varsa şifre doğrulayarak kurtar)
+            let authUserId: string | null = null;
+            const { data: authData, error: authError } = await supabase.auth.signUp({
+                email: cleanEmail,
+                password,
+                options: {
+                    data: {
+                        name: fullName,
+                        username: cleanUsername,
+                        shop_name: cleanShopName,
+                    },
+                },
+            });
 
-            // Hash the password before storing - we never store plaintext
-            const hashedPassword = await bcrypt.hash(password, 10);
+            if (authError) {
+                const isAlreadyRegistered =
+                    authError.message?.toLowerCase().includes('already registered') ||
+                    (authError as { code?: string }).code === 'user_already_exists';
 
-            if (!authData.user?.id) {
+                if (isAlreadyRegistered) {
+                    const { data: recoveredSignIn, error: recoverErr } = await supabase.auth.signInWithPassword({
+                        email: cleanEmail,
+                        password,
+                    });
+                    if (recoverErr || !recoveredSignIn?.user?.id) {
+                        setError('Bu e-posta adresi zaten kayıtlı. Giriş ekranından mevcut şifrenizle giriş yapabilir veya "Şifremi unuttum" seçeneğini kullanabilirsiniz.');
+                        setIsLoading(false);
+                        return;
+                    }
+                    const { data: existingProfile } = await supabase
+                        .from('members')
+                        .select('id')
+                        .eq('id', recoveredSignIn.user.id)
+                        .maybeSingle();
+                    if (existingProfile?.id) {
+                        await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+                        setError('Bu e-posta adresiyle zaten aktif bir hesabınız bulunuyor. Lütfen Giriş Yap sekmesini kullanın.');
+                        setIsLoading(false);
+                        return;
+                    }
+                    authUserId = recoveredSignIn.user.id;
+                } else {
+                    console.error('Auth Error:', authError);
+                    setError('Kayıt işlemi başarısız: ' + authError.message);
+                    setIsLoading(false);
+                    return;
+                }
+            } else {
+                authUserId = authData.user?.id ?? null;
+                if (authUserId && !authData.session) {
+                    await supabase.auth.signInWithPassword({
+                        email: cleanEmail,
+                        password,
+                    }).catch(() => {});
+                }
+            }
+
+            if (!authUserId) {
                 setError('Kullanıcı kimliği oluşturulamadı.');
                 setIsLoading(false);
                 return;
             }
 
+            // 2. PostgreSQL pgcrypto ile %100 uyumlu ($2a$10$) Bcrypt hash üret ve members tablosuna kaydet
+            const hashedPassword = await hashPasswordBcrypt(password, 10);
+
             const insertData = {
-                id: authData.user.id, // Link to Auth ID
+                id: authUserId,
                 name: fullName,
-                username: username.trim(),
+                username: cleanUsername,
                 password: hashedPassword,
                 role: 'Üye',
-                shop_name: shopName.trim(),
-                email: email.trim(),
+                shop_name: cleanShopName,
+                email: cleanEmail,
                 status: 'Aktif'
             };
 
@@ -120,12 +170,20 @@ const Register: React.FC = () => {
                 .insert([insertData]);
 
             if (dbError) {
-                console.error("DB Error:", dbError);
-                // Even if DB insert fails, Auth user was created. This is an edge case, but we log it.
-                setError('Kullanıcı oluşturuldu ancak profil bilgileri kaydedilemedi: ' + dbError.message);
+                console.error('DB Error:', dbError);
+                const rawMsg = dbError?.message || '';
+                if (dbError?.code === '23505' || /duplicate key|unique/i.test(rawMsg)) {
+                    setError('Bu kullanıcı adı veya e-posta adresi zaten kullanılıyor. Lütfen farklı bir kullanıcı adı seçin.');
+                } else {
+                    setError('Profil bilgileri kaydedilemedi: ' + (rawMsg || 'Yetki doğrulaması tamamlanamadı (lütfen e-posta onayını kontrol edin).'));
+                }
+                await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
                 setIsLoading(false);
                 return;
             }
+
+            // Giriş ekranında temiz authenticateUser akışıyla tam oturum açılması için geçici kayıt oturumunu kapat
+            await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
 
             // Success
             setSuccessMsg('Kayıt başarılı! Giriş ekranına yönlendiriliyorsunuz...');
@@ -136,7 +194,7 @@ const Register: React.FC = () => {
 
             // Redirect after a short delay
             if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
-            redirectTimerRef.current = setTimeout(() => navigate('/login'), 1500);
+            redirectTimerRef.current = setTimeout(() => navigate('/login'), 1200);
 
         } catch (err: unknown) {
             console.error("Unexpected error:", err);

@@ -1,8 +1,7 @@
 import React from 'react';
 import type { Member, UserRole } from '../../context/ExchangeContext';
-import { validatePasswordStrength } from '../../utils/validation';
+import { validatePasswordStrength, hashPasswordBcrypt } from '../../utils/validation';
 import { supabase } from '../../supabaseClient';
-import * as bcrypt from 'bcryptjs';
 import './Members.css';
 
 // Shared styles (copied from Dashboard to avoid circular dependency)
@@ -48,6 +47,7 @@ interface MemberManagementProps {
     getRoleColor: (role: string) => { bg: string; text: string; border: string };
     getInitials: (name: string) => string;
     updateMemberPassword: (memberId: string, newPassword: string, oldEmail?: string) => Promise<boolean>;
+    onMembersSynced?: () => void;
 }
 
 const AVATAR_COLORS = ['#D4AF37', '#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#ef4444'];
@@ -71,6 +71,7 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
     getRoleColor,
     getInitials,
     updateMemberPassword,
+    onMembersSynced,
 }) => {
     const activeCount = localMembers.filter(m => m.status === 'Aktif').length;
     const adminCount = localMembers.filter(m => m.role === 'Admin').length;
@@ -459,15 +460,32 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
                             <button disabled={addSaving}
                                 onClick={async () => {
                                     if (!addName.trim() || !addUsername.trim() || !addPassword.trim()) { setAddError('Tüm alanları doldurun.'); return; }
+                                    const cleanUser = addUsername.trim();
+                                    if (/\s/.test(cleanUser) || cleanUser.length < 3) {
+                                        setAddError('Kullanıcı adı en az 3 karakter olmalı ve boşluk içermemelidir.');
+                                        return;
+                                    }
+                                    if (localMembers.some(m => m.username.toLowerCase() === cleanUser.toLowerCase())) {
+                                        setAddError('Bu kullanıcı adı zaten kayıtlı.');
+                                        return;
+                                    }
                                     const pwValidation = validatePasswordStrength(addPassword);
                                     if (!pwValidation.isValid) { setAddError(pwValidation.message); return; }
                                     setAddSaving(true);
-                                    const hashedPw = await bcrypt.hash(addPassword, 10);
+                                    const hashedPw = await hashPasswordBcrypt(addPassword, 10);
                                     const newId = crypto.randomUUID();
+                                    const memberEmail = `${cleanUser.toLowerCase()}@kurmatik.local`;
                                     const shopNameVal = addShopName.trim() || `${addName.trim().toUpperCase()} SARRAFİYE`;
-                                    const newMember = { id: newId, name: addName.trim(), username: addUsername.trim(), shopName: shopNameVal, password: hashedPw, role: addRole as UserRole, status: 'Aktif' as const };
-                                    const { error: dbError } = await supabase.from('members').insert([{ id: newId, name: addName.trim(), username: addUsername.trim(), shop_name: shopNameVal, password: hashedPw, role: addRole, status: 'Aktif' }]);
-                                    if (dbError) { setAddError('Kayıt hatası: ' + dbError.message); setAddSaving(false); return; }
+                                    const newMember = { id: newId, name: addName.trim(), username: cleanUser, email: memberEmail, shopName: shopNameVal, password: '', role: addRole as UserRole, status: 'Aktif' as const };
+                                    const { data: insRows, error: dbError } = await supabase
+                                        .from('members')
+                                        .insert([{ id: newId, name: addName.trim(), username: cleanUser, email: memberEmail, shop_name: shopNameVal, password: hashedPw, role: addRole, status: 'Aktif' }])
+                                        .select('id');
+                                    if (dbError || !insRows || insRows.length === 0) {
+                                        setAddError('Kayıt hatası: ' + (dbError?.message || 'Yetki sınırı (RLS)'));
+                                        setAddSaving(false);
+                                        return;
+                                    }
                                     if (typeof supabase.rpc === 'function') {
                                         await Promise.resolve(
                                             supabase.rpc('sync_auth_user_credentials', {
@@ -477,7 +495,8 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
                                             })
                                         ).catch(() => {});
                                     }
-                                    setLocalMembers([...localMembers, { ...newMember, password: '' }]);
+                                    setLocalMembers([...localMembers, newMember]);
+                                    onMembersSynced?.();
                                     setAddSaving(false);
                                     setShowAddModal(false);
                                 }}

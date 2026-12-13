@@ -4,6 +4,7 @@ import React, { useState, useEffect, type ReactNode, createContext, useMemo, use
 import { onMemberLogin, onMemberLogout, escapeHtml } from '../lib/authHelpers';
 import { usePresence } from '../hooks/usePresence';
 import * as bcrypt from 'bcryptjs';
+import { hashPasswordBcrypt } from '../utils/validation';
 import {
     validateRateList,
     validateRateRow,
@@ -1363,9 +1364,9 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 if (m.password) {
                     if (!m.password.startsWith('$2')) {
                         plainPwSyncQueue.push({ id: memberId, plainPassword: m.password });
-                        hashedPw = await bcrypt.hash(m.password, 10);
+                        hashedPw = await hashPasswordBcrypt(m.password, 10);
                     } else {
-                        hashedPw = m.password;
+                        hashedPw = m.password.replace(/^\$2[by]\$/, '$2a$');
                     }
                 }
 
@@ -1474,7 +1475,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             }
 
             // 2. Geriye Dönük Yedek Yol
-            const hashedPassword = await bcrypt.hash(newPassword, 10);
+            const hashedPassword = await hashPasswordBcrypt(newPassword, 10);
             const { data, error } = await supabase
                 .from('members')
                 .update({ password: hashedPassword })
@@ -1650,6 +1651,100 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 const rpcRows = Array.isArray(rpcData) ? rpcData : (rpcData ? [rpcData] : []);
                 const matched = rpcRows[0] as Record<string, unknown> | undefined;
                 if (!matched) {
+                    // Öz-Onarım Kurtarma Yolu:
+                    // 1) Daha önce $2b$ önekiyle kaydedilmiş bir hesap varsa veya
+                    // 2) Kayıt Ol sırasında auth.users oluşup public.members satırı yarım kalmışsa,
+                    // Supabase Auth doğrulaması başarılıysa profili $2a$ ile otomatik onar!
+                    const candidateEmail = cleanIdentifier.includes('@')
+                        ? cleanIdentifier.toLowerCase()
+                        : `${cleanIdentifier.toLowerCase()}@kurmatik.local`;
+                    const { data: recoverAuth } = await supabase.auth.signInWithPassword({
+                        email: candidateEmail,
+                        password,
+                    });
+
+                    if (recoverAuth?.user?.id && recoverAuth?.session?.access_token) {
+                        accessTokenRef.current = recoverAuth.session.access_token;
+                        const fixedHash = await hashPasswordBcrypt(password, 10);
+                        const { data: existingMember } = await supabase
+                            .from('members')
+                            .select('id, name, username, role, status, shop_name, email')
+                            .eq('id', recoverAuth.user.id)
+                            .maybeSingle();
+
+                        if (existingMember) {
+                            if (existingMember.status === 'Pasif') {
+                                await supabase.auth?.signOut?.({ scope: 'local' }).catch(() => {});
+                                accessTokenRef.current = null;
+                                return { success: false, error: 'Hesabınız pasif durumdadır. Yöneticinizle iletişime geçin.' };
+                            }
+                            await supabase.from('members').update({ password: fixedHash }).eq('id', existingMember.id);
+                            safeMember = stripSensitiveMemberFields({
+                                id: String(existingMember.id),
+                                name: String(existingMember.name ?? ''),
+                                username: String(existingMember.username ?? ''),
+                                password: '',
+                                role: (existingMember.role as UserRole) ?? 'Üye',
+                                status: 'Aktif',
+                                shopName: (existingMember.shop_name as string | undefined) ?? undefined,
+                                email: (existingMember.email as string | undefined) ?? undefined,
+                            });
+                        } else {
+                            const meta = (recoverAuth.user.user_metadata || {}) as Record<string, unknown>;
+                            const emailPrefix = (recoverAuth.user.email || candidateEmail).split('@')[0] || 'uye';
+                            const fallbackUsername = String(meta.username || emailPrefix).trim().replace(/\s+/g, '');
+                            const fallbackName = String(meta.name || fallbackUsername).trim();
+                            const fallbackShop = String(meta.shop_name || `${fallbackName.toUpperCase()} SARRAFİYE`).trim();
+                            const recoveredEmail = (recoverAuth.user.email || candidateEmail).toLowerCase();
+
+                            const { error: createErr } = await supabase
+                                .from('members')
+                                .insert([{
+                                    id: recoverAuth.user.id,
+                                    name: fallbackName,
+                                    username: fallbackUsername,
+                                    password: fixedHash,
+                                    role: 'Üye',
+                                    status: 'Aktif',
+                                    shop_name: fallbackShop,
+                                    email: recoveredEmail,
+                                }]);
+
+                            if (!createErr) {
+                                safeMember = stripSensitiveMemberFields({
+                                    id: recoverAuth.user.id,
+                                    name: fallbackName,
+                                    username: fallbackUsername,
+                                    password: '',
+                                    role: 'Üye',
+                                    status: 'Aktif',
+                                    shopName: fallbackShop,
+                                    email: recoveredEmail,
+                                });
+                            }
+                        }
+
+                        if (safeMember) {
+                            failedAuthRef.current = { count: 0, lockedUntil: 0 };
+                            sessionStorage.setItem('kurmatik_tab_alive', '1');
+                            setCurrentUser(safeMember);
+                            localStorage.setItem('currentUser', JSON.stringify(safeMember));
+                            if (rememberMe) {
+                                localStorage.setItem('kurmatik_session_persistent', 'true');
+                            } else {
+                                localStorage.removeItem('kurmatik_session_persistent');
+                            }
+                            await loadPreferencesForMember(safeMember);
+                            try {
+                                const sessionData = await onMemberLogin(safeMember);
+                                if (sessionData?.id) localStorage.setItem('currentSessionId', sessionData.id);
+                            } catch (e) {
+                                console.error('Session logging error:', e);
+                            }
+                            return { success: true, user: safeMember };
+                        }
+                    }
+
                     recordAuthFailure();
                     return { success: false, error: 'Kullanıcı adı veya şifre hatalı!' };
                 }
@@ -1754,7 +1849,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             accessTokenRef.current = authData.session.access_token;
             if (legacyPlaintextUpgradeId) {
                 const targetId = legacyPlaintextUpgradeId;
-                bcrypt.hash(password, 10).then(hashed => {
+                hashPasswordBcrypt(password, 10).then(hashed => {
                     supabase.from('members').update({ password: hashed }).eq('id', targetId);
                 }).catch(() => {});
             }
@@ -1783,7 +1878,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
 
         if (legacyPlaintextUpgradeId) {
             try {
-                const upgradedHash = await bcrypt.hash(password, 10);
+                const upgradedHash = await hashPasswordBcrypt(password, 10);
                 await supabase.from('members').update({ password: upgradedHash }).eq('id', legacyPlaintextUpgradeId);
             } catch (e) {
                 console.error('Legacy şifre bcrypt yükseltme hatası:', e);

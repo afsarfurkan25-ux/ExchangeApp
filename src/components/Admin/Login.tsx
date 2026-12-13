@@ -2,8 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useExchange } from '../../hooks/useExchange';
 import { supabase } from '../../supabaseClient';
-import * as bcrypt from 'bcryptjs';
-import { validateEmail, validatePasswordStrength } from '../../utils/validation';
+import { validateEmail, validatePasswordStrength, hashPasswordBcrypt } from '../../utils/validation';
 
 const Login: React.FC = () => {
     const savedRememberMe = localStorage.getItem('kurmatik_remember_me') === 'true';
@@ -155,7 +154,7 @@ const Login: React.FC = () => {
             // members tablosundaki bcrypt şifresini de senkronize et (çift doğrulama tutarlılığı)
             const authUser = userRes?.user;
             if (authUser?.id || authUser?.email) {
-                const hashedPassword = await bcrypt.hash(resetNewPw, 10);
+                const hashedPassword = await hashPasswordBcrypt(resetNewPw, 10);
                 if (authUser.id) {
                     await supabase.from('members').update({ password: hashedPassword }).eq('id', authUser.id);
                 }

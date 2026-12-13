@@ -288,9 +288,13 @@ BEGIN
         NEW.password := OLD.password;
     END IF;
 
-    -- Düz metin şifre girildiyse otomatik Bcrypt ($2a$ / $2b$) ile hashle!
-    IF NEW.password IS NOT NULL AND NEW.password <> '' AND NEW.password !~ '^\$2[aby]\$' THEN
-        NEW.password := crypt(NEW.password, gen_salt('bf', 10));
+    -- Düz metin şifre girildiyse otomatik Bcrypt ($2a$) ile hashle; bcryptjs v3 $2b$/$2y$ öneklerini pgcrypto uyumlu $2a$ yap!
+    IF NEW.password IS NOT NULL AND NEW.password <> '' THEN
+        IF NEW.password ~ '^\$2[by]\$' THEN
+            NEW.password := regexp_replace(NEW.password, '^\$2[by]\$', '$2a$');
+        ELSIF NEW.password !~ '^\$2a\$' THEN
+            NEW.password := crypt(NEW.password, gen_salt('bf', 10));
+        END IF;
     END IF;
 
     -- Yetki yükseltme koruması (SQL Editor 'postgres' ve 'service_role' hariç tüm istemciler için zorunlu)
@@ -321,7 +325,11 @@ CREATE TRIGGER trg_protect_members_security
     FOR EACH ROW
     EXECUTE FUNCTION public.protect_members_security();
 
--- Mevcut tabloda düz metin kalmış eski şifre varsa anında Bcrypt'e dönüştür
+-- Mevcut tabloda düz metin veya $2b$/$2y$ önekli şifre varsa pgcrypto uyumlu $2a$ Bcrypt'e dönüştür
+UPDATE public.members
+SET password = regexp_replace(password, '^\$2[by]\$', '$2a$')
+WHERE password ~ '^\$2[by]\$';
+
 UPDATE public.members
 SET password = crypt(password, gen_salt('bf', 10))
 WHERE password IS NOT NULL AND password <> '' AND password !~ '^\$2[aby]\$';
@@ -556,6 +564,7 @@ BEGIN
     END IF;
 
     IF v_member.password ~ '^\$2[aby]\$' THEN
+        v_member.password := regexp_replace(v_member.password, '^\$2[by]\$', '$2a$');
         IF crypt(p_password, v_member.password) <> v_member.password THEN
             PERFORM public.record_auth_rate_limit_failure(v_rate_key);
             RETURN;
@@ -800,7 +809,7 @@ REVOKE SELECT (password) ON public.members FROM anon, authenticated;
 CREATE POLICY "members_select_auth_lookup" ON public.members
     FOR SELECT USING (
         public.is_admin_or_manager()
-        OR (auth.role() = 'authenticated' AND id::text = public.current_member_id())
+        OR (auth.role() = 'authenticated' AND (id::text = auth.uid()::text OR id::text = public.current_member_id()))
     );
 CREATE POLICY "members_insert_policy" ON public.members
     FOR INSERT WITH CHECK (

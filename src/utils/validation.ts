@@ -1,6 +1,18 @@
+import * as bcrypt from 'bcryptjs';
+
 export const validateEmail = (email: string): boolean => {
     const re = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     return re.test(email.trim());
+};
+
+/**
+ * PostgreSQL pgcrypto crypt() fonksiyonu Blowfish doğrulamasında yalnızca $2a$ önekini tanır
+ * ($2b$ önekinde geleneksel DES'e düşüp şifreyi yanlış sayar). bcryptjs v3 $2b$ ürettiği için
+ * birebir aynı algoritma/tuz yapısına sahip $2a$ önekine normalize ediyoruz.
+ */
+export const hashPasswordBcrypt = async (password: string, rounds = 10): Promise<string> => {
+    const rawHash = await bcrypt.hash(password, rounds);
+    return rawHash.replace(/^\$2[by]\$/, '$2a$');
 };
 
 export const validatePasswordStrength = (password: string): { isValid: boolean; message: string } => {

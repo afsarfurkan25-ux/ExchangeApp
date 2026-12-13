@@ -1125,6 +1125,10 @@ const Dashboard: React.FC = () => {
                             getRoleColor={getRoleColor}
                             getInitials={getInitials}
                             updateMemberPassword={updateMemberPassword}
+                            onMembersSynced={() => {
+                                setMembersDirty(false);
+                                refreshTables(['members']);
+                            }}
                         />
                     )}
                     {activeTab === 'user_tracking' && (

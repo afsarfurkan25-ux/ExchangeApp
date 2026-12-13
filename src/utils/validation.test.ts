@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import * as bcrypt from 'bcryptjs';
-import { validateEmail, validatePasswordStrength } from './validation';
+import { validateEmail, validatePasswordStrength, hashPasswordBcrypt } from './validation';
 
 describe('Validation & Bcrypt Güvenlik Doğrulamaları', () => {
     it('should validate correct email addresses', () => {
@@ -16,11 +16,11 @@ describe('Validation & Bcrypt Güvenlik Doğrulamaları', () => {
         expect(validatePasswordStrength('StrongPass1!').isValid).toBe(true);
     });
 
-    it('should hash passwords with bcrypt and never leave plaintext', async () => {
-        const raw = 'Kuyumcu2026!';
-        const hash = await bcrypt.hash(raw, 10);
+    it('should hash passwords with pgcrypto-compatible $2a$ bcrypt prefix and never leave plaintext', async () => {
+        const raw = 'Afsar4545';
+        const hash = await hashPasswordBcrypt(raw, 10);
         expect(hash).not.toBe(raw);
-        expect(hash.startsWith('$2')).toBe(true);
+        expect(hash.startsWith('$2a$10$')).toBe(true);
         expect(await bcrypt.compare(raw, hash)).toBe(true);
         expect(await bcrypt.compare('YanlisSifre1', hash)).toBe(false);
     });
