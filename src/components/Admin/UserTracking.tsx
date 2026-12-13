@@ -40,7 +40,7 @@ interface SessionData {
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 const HB_INTERVAL = 30; // seconds
-const OFFLINE_THRESHOLD = 60; // seconds
+const OFFLINE_THRESHOLD = 90; // STRESS-10: 3x kalp atışı toleransı + sunucu saati damgası ile sahte çevrimdışı düşmeyi önler
 
 const ROL = {
     admin: { color: '#ef4444', label: 'Admin' },
@@ -65,7 +65,7 @@ function avatarColor(name: string) {
 function timeSince(dateStr: string | null): string {
     if (!dateStr) return 'Hiç giriş yapmadı';
     const ms = Date.now() - new Date(dateStr).getTime();
-    const s = Math.floor(ms / 1000);
+    const s = Math.max(0, Math.floor(ms / 1000));
     if (s < 60) return s + ' sn önce';
     if (s < 3600) return Math.floor(s / 60) + ' dk önce';
     return Math.floor(s / 3600) + 'sa ' + Math.floor((s % 3600) / 60) + 'dk önce';

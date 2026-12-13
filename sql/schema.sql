@@ -365,6 +365,28 @@ CREATE TRIGGER trg_validate_rate_math
     FOR EACH ROW
     EXECUTE FUNCTION public.validate_rate_math();
 
+-- 3.3. STRESS-10: İstemci PC/TV saat kaymasından (clock skew) etkilenmemek için user_presence.last_seen alanını her zaman sunucu saatiyle (now()) damgala
+CREATE OR REPLACE FUNCTION public.stamp_user_presence_server_time()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+    NEW.last_seen := now();
+    IF TG_OP = 'INSERT' THEN
+        NEW.login_time := coalesce(NEW.login_time, now());
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_stamp_user_presence_server_time ON public.user_presence;
+CREATE TRIGGER trg_stamp_user_presence_server_time
+    BEFORE INSERT OR UPDATE ON public.user_presence
+    FOR EACH ROW
+    EXECUTE FUNCTION public.stamp_user_presence_server_time();
+
 -- ==============================================================================
 -- 4. RLS YARDIMCI FONKSİYONLARI VE SIKILAŞTIRILMIŞ POLİTİKALAR
 -- ==============================================================================
