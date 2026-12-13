@@ -10,7 +10,8 @@
 --   6. Realtime yayınları ve canlı sembol (live_symbol) ön bağlantıları.
 -- ==============================================================================
 
--- 1. GEREKLİ EKLENTİLER
+-- 1. GEREKLİ EKLENTİLER VE ARAMA YOLU (Supabase 'extensions' ve standart 'public' tam uyumu)
+SET search_path TO public, extensions;
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 
@@ -95,9 +96,9 @@ ALTER TABLE public.ticker_items
     ADD COLUMN IF NOT EXISTS live_symbol TEXT,
     ADD COLUMN IF NOT EXISTS order_index INTEGER NOT NULL DEFAULT 0;
 
--- 2.4. ÜYELER VE KULLANICILAR (members)
+-- 2.4. ÜYELER VE KULLANICILAR (members — UUID birincil anahtar; mevcut UUID veya TEXT şemalarla %100 uyumlu)
 CREATE TABLE IF NOT EXISTS public.members (
-    id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name TEXT NOT NULL,
     username TEXT UNIQUE NOT NULL,
     password TEXT NOT NULL,
@@ -118,20 +119,33 @@ CREATE UNIQUE INDEX IF NOT EXISTS members_lower_email_uniq_idx
     WHERE email IS NOT NULL AND email <> '';
 
 -- 2.5. KİRACI / ÜYE İZOLE DÜKKAN VE MARJ AYARLARI (member_settings)
--- Kuyumcunun kendi ekranında yaptığı mağaza adı, kayan yazı, QR kod ve marj
--- değişiklikleri YALNIZCA bu tabloda tutulur; merkez fiyatları ASLA etkilemez.
-CREATE TABLE IF NOT EXISTS public.member_settings (
-    member_id TEXT PRIMARY KEY REFERENCES public.members(id) ON DELETE CASCADE,
-    shop_name TEXT,
-    scrolling_text TEXT,
-    qr_url TEXT,
-    display_font_size INTEGER NOT NULL DEFAULT 100 CHECK (display_font_size BETWEEN 70 AND 160),
-    margin_type TEXT NOT NULL DEFAULT 'percent' CHECK (margin_type IN ('percent', 'amount')),
-    margin_buy NUMERIC NOT NULL DEFAULT 0,
-    margin_sell NUMERIC NOT NULL DEFAULT 0,
-    rate_overrides JSONB NOT NULL DEFAULT '{}'::jsonb,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
+-- Mevcut veritabanında public.members.id sütunu UUID veya TEXT olmasına göre yabancı anahtar tipini dinamik eşleştirir!
+DO $$
+DECLARE
+    v_id_type TEXT;
+BEGIN
+    SELECT CASE WHEN udt_name = 'uuid' THEN 'UUID' ELSE 'TEXT' END
+    INTO v_id_type
+    FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'members' AND column_name = 'id';
+
+    v_id_type := coalesce(v_id_type, 'UUID');
+
+    EXECUTE format($sql$
+        CREATE TABLE IF NOT EXISTS public.member_settings (
+            member_id %s PRIMARY KEY REFERENCES public.members(id) ON DELETE CASCADE,
+            shop_name TEXT,
+            scrolling_text TEXT,
+            qr_url TEXT,
+            display_font_size INTEGER NOT NULL DEFAULT 100 CHECK (display_font_size BETWEEN 70 AND 160),
+            margin_type TEXT NOT NULL DEFAULT 'percent' CHECK (margin_type IN ('percent', 'amount')),
+            margin_buy NUMERIC NOT NULL DEFAULT 0,
+            margin_sell NUMERIC NOT NULL DEFAULT 0,
+            rate_overrides JSONB NOT NULL DEFAULT '{}'::jsonb,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
+    $sql$, v_id_type);
+END $$;
 
 -- 2.6. CANLI PİYASA VERİLERİ (live_rates — Yalnızca Ingestion Servisi Yazar)
 -- PostgreSQL NUMERIC tipinde 'NaN'::numeric > 'Infinity'::numeric olduğu için < 'Infinity'::numeric ikisini de reddeder!
@@ -175,64 +189,87 @@ CREATE TABLE IF NOT EXISTS public.history_logs (
 
 CREATE INDEX IF NOT EXISTS history_logs_created_at_idx ON public.history_logs (created_at DESC);
 
--- 2.8. OTURUM GEÇMİŞİ (user_sessions)
-CREATE TABLE IF NOT EXISTS public.user_sessions (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    member_id TEXT REFERENCES public.members(id) ON DELETE CASCADE,
-    login_time TIMESTAMPTZ NOT NULL DEFAULT now(),
-    logout_time TIMESTAMPTZ,
-    ip_address TEXT,
-    device_info TEXT,
-    is_active BOOLEAN NOT NULL DEFAULT true
-);
+-- 2.8..2.12. members(id) YABANCI ANAHTARLI TABLOLAR (UUID ve TEXT tam uyumlu dinamik kurulum)
+DO $$
+DECLARE
+    v_id_type TEXT;
+BEGIN
+    SELECT CASE WHEN udt_name = 'uuid' THEN 'UUID' ELSE 'TEXT' END
+    INTO v_id_type
+    FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'members' AND column_name = 'id';
+
+    v_id_type := coalesce(v_id_type, 'UUID');
+
+    EXECUTE format($sql$
+        CREATE TABLE IF NOT EXISTS public.user_sessions (
+            id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+            member_id %s REFERENCES public.members(id) ON DELETE CASCADE,
+            login_time TIMESTAMPTZ NOT NULL DEFAULT now(),
+            logout_time TIMESTAMPTZ,
+            ip_address TEXT,
+            device_info TEXT,
+            is_active BOOLEAN NOT NULL DEFAULT true
+        );
+    $sql$, v_id_type);
+
+    EXECUTE format($sql$
+        CREATE TABLE IF NOT EXISTS public.user_presence (
+            member_id %s PRIMARY KEY REFERENCES public.members(id) ON DELETE CASCADE,
+            member_name TEXT,
+            member_role TEXT,
+            is_online BOOLEAN NOT NULL DEFAULT true,
+            last_seen TIMESTAMPTZ NOT NULL DEFAULT now(),
+            login_time TIMESTAMPTZ NOT NULL DEFAULT now(),
+            device_info TEXT
+        );
+    $sql$, v_id_type);
+
+    EXECUTE format($sql$
+        CREATE TABLE IF NOT EXISTS public.activities (
+            id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+            member_id %s REFERENCES public.members(id) ON DELETE SET NULL,
+            user_name TEXT NOT NULL,
+            type TEXT NOT NULL,
+            icon TEXT,
+            text_content TEXT NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
+    $sql$, v_id_type);
+
+    EXECUTE format($sql$
+        CREATE TABLE IF NOT EXISTS public.announcements (
+            id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+            title VARCHAR(255) NOT NULL,
+            message TEXT,
+            type VARCHAR(50) NOT NULL DEFAULT 'onemli',
+            target_group VARCHAR(100) NOT NULL DEFAULT 'Tüm Üyeler',
+            options JSONB NOT NULL DEFAULT '{}'::jsonb,
+            created_by TEXT,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
+    $sql$);
+
+    EXECUTE format($sql$
+        CREATE TABLE IF NOT EXISTS public.user_notifications (
+            id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+            user_id %s REFERENCES public.members(id) ON DELETE CASCADE,
+            announcement_id UUID REFERENCES public.announcements(id) ON DELETE CASCADE,
+            is_read BOOLEAN NOT NULL DEFAULT false,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            UNIQUE(user_id, announcement_id)
+        );
+    $sql$, v_id_type);
+END $$;
+
+ALTER TABLE public.user_presence
+    ADD COLUMN IF NOT EXISTS member_name TEXT,
+    ADD COLUMN IF NOT EXISTS member_role TEXT,
+    ADD COLUMN IF NOT EXISTS login_time TIMESTAMPTZ NOT NULL DEFAULT now(),
+    ADD COLUMN IF NOT EXISTS device_info TEXT;
 
 CREATE INDEX IF NOT EXISTS user_sessions_member_idx ON public.user_sessions (member_id, login_time DESC);
-
--- 2.9. CANLI ÇEVRİMİÇİ TAKİBİ (user_presence)
-CREATE TABLE IF NOT EXISTS public.user_presence (
-    member_id TEXT PRIMARY KEY REFERENCES public.members(id) ON DELETE CASCADE,
-    member_name TEXT,
-    member_role TEXT,
-    is_online BOOLEAN NOT NULL DEFAULT true,
-    last_seen TIMESTAMPTZ NOT NULL DEFAULT now(),
-    login_time TIMESTAMPTZ NOT NULL DEFAULT now(),
-    device_info TEXT
-);
-
--- 2.10. AKTİVİTE LOGLARI (activities)
-CREATE TABLE IF NOT EXISTS public.activities (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    member_id TEXT REFERENCES public.members(id) ON DELETE SET NULL,
-    user_name TEXT NOT NULL,
-    type TEXT NOT NULL,
-    icon TEXT,
-    text_content TEXT NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
 CREATE INDEX IF NOT EXISTS activities_created_at_idx ON public.activities (created_at DESC);
-
--- 2.11. DUYURULAR (announcements)
-CREATE TABLE IF NOT EXISTS public.announcements (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    title VARCHAR(255) NOT NULL,
-    message TEXT,
-    type VARCHAR(50) NOT NULL DEFAULT 'onemli',
-    target_group VARCHAR(100) NOT NULL DEFAULT 'Tüm Üyeler',
-    options JSONB NOT NULL DEFAULT '{}'::jsonb,
-    created_by TEXT REFERENCES public.members(id) ON DELETE SET NULL,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
--- 2.12. OKUNDU BİLGİSİ (user_notifications)
-CREATE TABLE IF NOT EXISTS public.user_notifications (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id TEXT REFERENCES public.members(id) ON DELETE CASCADE,
-    announcement_id UUID REFERENCES public.announcements(id) ON DELETE CASCADE,
-    is_read BOOLEAN NOT NULL DEFAULT false,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    UNIQUE(user_id, announcement_id)
-);
 
 -- ==============================================================================
 -- 3. GÜVENLİK VE MATEMATİKSEL KORUMA TRIGGER'LARI
@@ -243,23 +280,25 @@ CREATE OR REPLACE FUNCTION public.protect_members_security()
 RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, extensions
 AS $$
 BEGIN
     -- Düz metin şifre girildiyse otomatik Bcrypt ($2a$ / $2b$) ile hashle!
     IF NEW.password IS NOT NULL AND NEW.password <> '' AND NEW.password !~ '^\$2[aby]\$' THEN
-        NEW.password := extensions.crypt(NEW.password, extensions.gen_salt('bf', 10));
+        NEW.password := crypt(NEW.password, gen_salt('bf', 10));
     END IF;
 
-    -- Yetki yükseltme koruması: Admin olmayan bir istemci kimliğini, rolünü, durumunu, kullanıcı adını veya e-postasını değiştiremez
-    IF TG_OP = 'UPDATE' AND coalesce(auth.role(), '') <> 'service_role' THEN
+    -- Yetki yükseltme koruması (SQL Editor 'postgres' ve 'service_role' hariç tüm istemciler için zorunlu)
+    IF TG_OP = 'UPDATE'
+       AND coalesce(auth.role(), '') <> 'service_role'
+       AND current_user NOT IN ('postgres', 'supabase_admin', 'supabase_auth_admin') THEN
         IF OLD.role = 'Admin' OR NEW.role = 'Admin' THEN
             IF NOT public.is_strict_admin() THEN
                 RAISE EXCEPTION 'Yetkisiz işlem: Admin rolü üzerinde yalnızca tam yetkili Admin işlem yapabilir.';
             END IF;
         END IF;
 
-        IF OLD.id <> NEW.id OR OLD.role <> NEW.role OR OLD.status <> NEW.status
+        IF OLD.id::text <> NEW.id::text OR OLD.role <> NEW.role OR OLD.status <> NEW.status
            OR OLD.username <> NEW.username THEN
             IF NOT public.is_admin_or_manager() THEN
                 RAISE EXCEPTION 'Yetkisiz işlem: Kullanıcı kimliği, kullanıcı adı, rolü veya durumu yalnızca yönetici tarafından değiştirilebilir.';
@@ -279,7 +318,7 @@ CREATE TRIGGER trg_protect_members_security
 
 -- Mevcut tabloda düz metin kalmış eski şifre varsa anında Bcrypt'e dönüştür
 UPDATE public.members
-SET password = extensions.crypt(password, extensions.gen_salt('bf', 10))
+SET password = crypt(password, gen_salt('bf', 10))
 WHERE password IS NOT NULL AND password <> '' AND password !~ '^\$2[aby]\$';
 
 -- 3.2. Matematiksel Fiyat Güvenlik Duvarı (Alış > Satış, <= 0 ve NaN Engeli)
@@ -330,16 +369,16 @@ RETURNS text
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, extensions
 AS $$
-    SELECT m.id
+    SELECT m.id::text
     FROM public.members m
-    WHERE m.id = auth.uid()::text
+    WHERE m.id::text = auth.uid()::text
        OR (
            auth.role() = 'authenticated'
            AND lower(coalesce(m.email, m.username || '@kurmatik.local')) = lower(coalesce(auth.jwt()->>'email', ''))
        )
-    ORDER BY (m.id = auth.uid()::text) DESC, m.created_at ASC
+    ORDER BY (m.id::text = auth.uid()::text) DESC, m.created_at ASC
     LIMIT 1;
 $$;
 
@@ -348,12 +387,12 @@ RETURNS boolean
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, extensions
 AS $$
     SELECT EXISTS (
         SELECT 1
         FROM public.members m
-        WHERE m.id = public.current_member_id()
+        WHERE m.id::text = public.current_member_id()
           AND m.role = 'Admin'
           AND m.status = 'Aktif'
     );
@@ -364,12 +403,12 @@ RETURNS boolean
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, extensions
 AS $$
     SELECT EXISTS (
         SELECT 1
         FROM public.members m
-        WHERE m.id = public.current_member_id()
+        WHERE m.id::text = public.current_member_id()
           AND m.role IN ('Admin', 'Yönetici')
           AND m.status = 'Aktif'
     );
@@ -388,7 +427,7 @@ RETURNS TABLE (
 )
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, extensions
 AS $$
 DECLARE
     v_member public.members%ROWTYPE;
@@ -410,7 +449,7 @@ BEGIN
     END IF;
 
     IF v_member.password ~ '^\$2[aby]\$' THEN
-        IF extensions.crypt(p_password, v_member.password) <> v_member.password THEN
+        IF crypt(p_password, v_member.password) <> v_member.password THEN
             RETURN;
         END IF;
     ELSE
@@ -419,12 +458,19 @@ BEGIN
         END IF;
         -- Düz metin kalıntısı varsa anında Bcrypt'e yükselt
         UPDATE public.members
-        SET password = extensions.crypt(p_password, extensions.gen_salt('bf', 10))
-        WHERE public.members.id = v_member.id;
+        SET password = crypt(p_password, gen_salt('bf', 10))
+        WHERE public.members.id::text = v_member.id::text;
     END IF;
 
     RETURN QUERY
-    SELECT v_member.id, v_member.name, v_member.username, v_member.role, v_member.status, v_member.shop_name, v_member.email;
+    SELECT
+        v_member.id::text,
+        v_member.name::text,
+        v_member.username::text,
+        v_member.role::text,
+        v_member.status::text,
+        v_member.shop_name::text,
+        v_member.email::text;
 END;
 $$;
 
@@ -435,7 +481,7 @@ CREATE OR REPLACE FUNCTION public.cleanup_stale_sessions_and_logs()
 RETURNS void
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, extensions
 AS $$
 BEGIN
     -- Elektrik kesintisi sonrası kalp atışı 5 dakikayı aşmış yetim oturumları kapat
@@ -449,7 +495,7 @@ BEGIN
     WHERE s.is_active = true
       AND EXISTS (
           SELECT 1 FROM public.user_presence p
-          WHERE p.member_id = s.member_id
+          WHERE p.member_id::text = s.member_id::text
             AND p.last_seen < now() - interval '5 minutes'
       );
 
@@ -517,21 +563,21 @@ REVOKE SELECT (password) ON public.members FROM anon;
 CREATE POLICY "members_select_auth_lookup" ON public.members
     FOR SELECT USING (
         public.is_admin_or_manager()
-        OR (auth.role() = 'authenticated' AND id = public.current_member_id())
+        OR (auth.role() = 'authenticated' AND id::text = public.current_member_id())
     );
 CREATE POLICY "members_insert_policy" ON public.members
     FOR INSERT WITH CHECK (
         public.is_admin_or_manager()
-        OR (auth.role() = 'authenticated' AND id = auth.uid()::text AND role = 'Üye')
+        OR (auth.role() = 'authenticated' AND id::text = auth.uid()::text AND role = 'Üye')
     );
 CREATE POLICY "members_update_policy" ON public.members
     FOR UPDATE USING (
         public.is_admin_or_manager()
-        OR (auth.role() = 'authenticated' AND id = public.current_member_id())
+        OR (auth.role() = 'authenticated' AND id::text = public.current_member_id())
     )
     WITH CHECK (
         public.is_admin_or_manager()
-        OR (auth.role() = 'authenticated' AND id = public.current_member_id())
+        OR (auth.role() = 'authenticated' AND id::text = public.current_member_id())
     );
 CREATE POLICY "members_delete_admin_only" ON public.members
     FOR DELETE USING (
@@ -544,11 +590,11 @@ CREATE POLICY "member_settings_isolated" ON public.member_settings
     FOR ALL
     USING (
         public.is_admin_or_manager()
-        OR (auth.role() = 'authenticated' AND member_id = public.current_member_id())
+        OR (auth.role() = 'authenticated' AND member_id::text = public.current_member_id())
     )
     WITH CHECK (
         public.is_admin_or_manager()
-        OR (auth.role() = 'authenticated' AND member_id = public.current_member_id())
+        OR (auth.role() = 'authenticated' AND member_id::text = public.current_member_id())
     );
 
 -- 4.5. announcements & user_notifications: Dış kullanıcı duyuru silemez veya yayınlayamaz!
@@ -561,31 +607,31 @@ CREATE POLICY "user_notifications_own_only" ON public.user_notifications
     FOR ALL
     USING (
         public.is_admin_or_manager()
-        OR (auth.role() = 'authenticated' AND user_id = public.current_member_id())
+        OR (auth.role() = 'authenticated' AND user_id::text = public.current_member_id())
     )
     WITH CHECK (
         public.is_admin_or_manager()
-        OR (auth.role() = 'authenticated' AND user_id = public.current_member_id())
+        OR (auth.role() = 'authenticated' AND user_id::text = public.current_member_id())
     );
 
 -- 4.6. user_sessions: Hiçbir dış kullanıcı başkasının oturumunu kapatamaz veya silemez!
 CREATE POLICY "sessions_select_own_or_admin" ON public.user_sessions
     FOR SELECT USING (
         public.is_admin_or_manager()
-        OR (auth.role() = 'authenticated' AND member_id = public.current_member_id())
+        OR (auth.role() = 'authenticated' AND member_id::text = public.current_member_id())
     );
 CREATE POLICY "sessions_insert_own" ON public.user_sessions
     FOR INSERT WITH CHECK (
-        auth.role() = 'authenticated' AND member_id = public.current_member_id()
+        auth.role() = 'authenticated' AND member_id::text = public.current_member_id()
     );
 CREATE POLICY "sessions_update_own_or_admin" ON public.user_sessions
     FOR UPDATE USING (
         public.is_admin_or_manager()
-        OR (auth.role() = 'authenticated' AND member_id = public.current_member_id())
+        OR (auth.role() = 'authenticated' AND member_id::text = public.current_member_id())
     )
     WITH CHECK (
         public.is_admin_or_manager()
-        OR (auth.role() = 'authenticated' AND member_id = public.current_member_id())
+        OR (auth.role() = 'authenticated' AND member_id::text = public.current_member_id())
     );
 CREATE POLICY "sessions_delete_admin_only" ON public.user_sessions
     FOR DELETE USING (public.is_admin_or_manager());
@@ -594,17 +640,17 @@ CREATE POLICY "sessions_delete_admin_only" ON public.user_sessions
 CREATE POLICY "presence_select_authenticated" ON public.user_presence
     FOR SELECT USING (
         public.is_admin_or_manager()
-        OR (auth.role() = 'authenticated' AND member_id = public.current_member_id())
+        OR (auth.role() = 'authenticated' AND member_id::text = public.current_member_id())
     );
 CREATE POLICY "presence_write_own_or_admin" ON public.user_presence
     FOR INSERT WITH CHECK (
         public.is_admin_or_manager()
-        OR (auth.role() = 'authenticated' AND member_id = public.current_member_id())
+        OR (auth.role() = 'authenticated' AND member_id::text = public.current_member_id())
     );
 CREATE POLICY "presence_update_own_or_admin" ON public.user_presence
     FOR UPDATE USING (
         public.is_admin_or_manager()
-        OR (auth.role() = 'authenticated' AND member_id = public.current_member_id())
+        OR (auth.role() = 'authenticated' AND member_id::text = public.current_member_id())
     );
 CREATE POLICY "presence_delete_admin_only" ON public.user_presence
     FOR DELETE USING (public.is_admin_or_manager());
@@ -620,12 +666,12 @@ CREATE POLICY "history_delete_admin_only" ON public.history_logs
 CREATE POLICY "activities_select_authenticated" ON public.activities
     FOR SELECT USING (
         public.is_admin_or_manager()
-        OR (auth.role() = 'authenticated' AND member_id = public.current_member_id())
+        OR (auth.role() = 'authenticated' AND member_id::text = public.current_member_id())
     );
 CREATE POLICY "activities_insert_authenticated" ON public.activities
     FOR INSERT WITH CHECK (
         public.is_admin_or_manager()
-        OR (auth.role() = 'authenticated' AND member_id = public.current_member_id())
+        OR (auth.role() = 'authenticated' AND member_id::text = public.current_member_id())
     );
 CREATE POLICY "activities_delete_admin_only" ON public.activities
     FOR DELETE USING (public.is_admin_or_manager());
@@ -671,12 +717,11 @@ VALUES (
 ON CONFLICT (id) DO NOTHING;
 
 -- Varsayılan Admin Kullanıcısı (Sabit bilinen test hash'i yerine her kurulumda benzersiz kriptografik Bcrypt üretilir)
-INSERT INTO public.members (id, name, username, password, role, status, email)
+INSERT INTO public.members (name, username, password, role, status, email)
 VALUES (
-    '00000000-0000-0000-0000-000000000001',
     'Merkez Yönetici',
     'admin',
-    extensions.crypt(gen_random_uuid()::text, extensions.gen_salt('bf', 10)),
+    crypt(gen_random_uuid()::text, gen_salt('bf', 10)),
     'Admin',
     'Aktif',
     'admin@kurmatik.local'
