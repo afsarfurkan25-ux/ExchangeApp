@@ -906,9 +906,9 @@ const Dashboard: React.FC = () => {
             {/* Main Content */}
             <main style={{
                 flex: 1,
-                marginLeft: '80px', // Keep content at fixed margin to prevent jumping
+                marginLeft: isSidebarOpen ? '260px' : '80px', // STRESS-11: Açılan sol menünün tabloları örtmesini engelle
                 padding: '40px',
-                transition: 'all 0.3s ease',
+                transition: 'margin-left 0.3s ease',
                 minWidth: 0
             }}>
                 <header style={{
@@ -1051,15 +1051,14 @@ const Dashboard: React.FC = () => {
                                     top: '100%',
                                     right: 0,
                                     marginTop: '8px',
-                                    background: 'rgba(20, 28, 50, 0.98)',
-                                    border: '1px solid rgba(212, 167, 49, 0.2)',
+                                    background: '#11182d',
+                                    border: '1px solid rgba(212, 167, 49, 0.28)',
                                     borderRadius: '14px',
                                     padding: '8px',
                                     minWidth: '220px',
-                                    boxShadow: '0 12px 40px rgba(0,0,0,0.5)',
-                                    backdropFilter: 'blur(20px)',
+                                    boxShadow: '0 16px 48px rgba(0,0,0,0.75)',
                                     animation: 'fadeIn 0.2s ease',
-                                    zIndex: 200,
+                                    zIndex: 400,
                                 }}>
                                     <div style={{ padding: '8px 12px', borderBottom: '1px solid rgba(255,255,255,0.05)', marginBottom: '4px' }}>
                                         <div style={{ color: '#fff', fontSize: '14px', fontWeight: 600 }}>{currentUser?.name}</div>

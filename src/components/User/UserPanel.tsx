@@ -626,15 +626,14 @@ const UserPanel: React.FC = () => {
                                 top: '100%',
                                 right: 0,
                                 marginTop: '8px',
-                                background: 'rgba(20, 28, 50, 0.98)',
-                                border: '1px solid rgba(212, 167, 49, 0.2)',
+                                background: '#11182d',
+                                border: '1px solid rgba(212, 167, 49, 0.28)',
                                 borderRadius: '14px',
                                 padding: '8px',
                                 minWidth: '220px',
-                                boxShadow: '0 12px 40px rgba(0,0,0,0.5)',
-                                backdropFilter: 'blur(20px)',
+                                boxShadow: '0 16px 48px rgba(0,0,0,0.75)',
                                 animation: 'fadeIn 0.2s ease',
-                                zIndex: 200,
+                                zIndex: 400,
                             }}>
                                 <button
                                     onClick={() => { setActiveView('dashboard'); setDropdownOpen(false); }}
@@ -926,9 +925,9 @@ const UserPanel: React.FC = () => {
                                     <tbody>
                                         {goldRates.map((r, i) => (
                                             <tr key={i} style={{ borderBottom: '1px solid rgba(255,255,255,0.03)' }}>
-                                                <td style={{ ...panelTdStyle, color: '#C8D4E8', fontWeight: 600 }}>
+                                                <td style={{ ...panelTdStyle, color: '#C8D4E8', fontWeight: 600, minWidth: '170px' }}>
                                                     {canEdit ? (
-                                                        <input type="text" style={{ ...editableInputStyle, width: '100%', textAlign: 'left' }} value={r.name}
+                                                        <input type="text" style={{ ...editableInputStyle, width: '100%', minWidth: '170px', textAlign: 'left' }} value={r.name}
                                                             onChange={(e) => handleGoldRateChange(i, 'name', e.target.value)}
                                                             onFocus={(e) => e.target.style.borderColor = '#D4A731'}
                                                             onBlur={(e) => e.target.style.borderColor = 'rgba(255, 255, 255, 0.08)'} />
@@ -1166,9 +1165,9 @@ const UserPanel: React.FC = () => {
                                                                 </div>
                                                             )}
                                                         </td>
-                                                        <td style={{ ...panelTdStyle, color: '#C8D4E8', fontWeight: 600 }}>
+                                                        <td style={{ ...panelTdStyle, color: '#C8D4E8', fontWeight: 600, minWidth: '170px' }}>
                                                             {canEdit ? (
-                                                                <input type="text" style={{ ...editableInputStyle, width: '100%' }} value={r.name}
+                                                                <input type="text" style={{ ...editableInputStyle, width: '100%', minWidth: '170px', textAlign: 'left' }} value={r.name}
                                                                     onChange={(e) => handleCurrencyRateChange(i, 'name', e.target.value)}
                                                                     onFocus={(e) => e.target.style.borderColor = '#D4A731'}
                                                                     onBlur={(e) => e.target.style.borderColor = 'rgba(255, 255, 255, 0.08)'} />
@@ -1269,9 +1268,9 @@ const UserPanel: React.FC = () => {
                                                                 </div>
                                                             )}
                                                         </td>
-                                                        <td style={panelTdStyle}>
+                                                        <td style={{ ...panelTdStyle, minWidth: '170px' }}>
                                                             {canEdit ? (
-                                                                <input type="text" style={{ ...editableInputStyle, width: '100%', textAlign: 'left' }} value={item.name}
+                                                                <input type="text" style={{ ...editableInputStyle, width: '100%', minWidth: '170px', textAlign: 'left' }} value={item.name}
                                                                     onChange={(e) => handleTickerChange(index, 'name', e.target.value)}
                                                                     onFocus={(e) => e.target.style.borderColor = '#D4A731'}
                                                                     onBlur={(e) => e.target.style.borderColor = 'rgba(255, 255, 255, 0.08)'} />
