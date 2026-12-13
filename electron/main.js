@@ -29,7 +29,13 @@ process.on('unhandledRejection', (reason) => {
 });
 
 const isDev = !app.isPackaged && !process.argv.includes('--preview');
-const { setupAutoUpdater, stopAutoUpdater } = require('./updater');
+const {
+    setupAutoUpdater,
+    stopAutoUpdater,
+    checkForUpdatesManual,
+    installUpdateNow,
+    getUpdaterStatus,
+} = require('./updater');
 
 let Store = null;
 let storeInitPromise = null;
@@ -378,6 +384,18 @@ function createTray() {
                     applyAutoStartSetting(nextVal);
                 },
             },
+            {
+                label: 'Güncellemeleri Denetle',
+                click: () => {
+                    if (mainWindow && !mainWindow.isDestroyed()) {
+                        mainWindow.show();
+                        mainWindow.focus();
+                    }
+                    checkForUpdatesManual().catch((err) => {
+                        log.warn('Tray update check warning:', err?.message || err);
+                    });
+                },
+            },
             { type: 'separator' },
             {
                 label: 'Çıkış',
@@ -438,10 +456,39 @@ app.whenReady().then(async () => {
         }
     }, 300_000);
 
+    const sendUpdaterStatusToRenderer = (status) => {
+        if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
+            mainWindow.webContents.send('updater-status', status);
+        }
+    };
+
+    const prepareWindowForUpdateInstall = () => {
+        app.isQuitting = true;
+        if (powerWatchdogTimer) {
+            clearInterval(powerWatchdogTimer);
+            powerWatchdogTimer = null;
+        }
+        if (blockerId !== undefined && powerSaveBlocker.isStarted(blockerId)) {
+            powerSaveBlocker.stop(blockerId);
+        }
+        if (mainWindow && !mainWindow.isDestroyed()) {
+            try {
+                mainWindow.setAlwaysOnTop(false);
+                mainWindow.setKiosk(false);
+                mainWindow.setFullScreen(false);
+            } catch {
+                // ignore window state unlock errors during shutdown
+            }
+        }
+    };
+
     if (app.isPackaged) {
         const autoStartEnabled = store ? store.get('autoStartEnabled', true) !== false : true;
         applyAutoStartSetting(autoStartEnabled);
-        setupAutoUpdater();
+        setupAutoUpdater({
+            onStatus: sendUpdaterStatusToRenderer,
+            onPrepareInstall: prepareWindowForUpdateInstall,
+        });
     }
 
     app.on('activate', () => {
@@ -489,6 +536,21 @@ app.on('will-quit', () => {
 ipcMain.handle('get-app-version', (event) => {
     if (!isTrustedIpcSender(event)) return '';
     return app.getVersion();
+});
+
+ipcMain.handle('updater-get-status', (event) => {
+    if (!isTrustedIpcSender(event)) return null;
+    return getUpdaterStatus();
+});
+
+ipcMain.handle('updater-check', async (event) => {
+    if (!isTrustedIpcSender(event)) return null;
+    return await checkForUpdatesManual();
+});
+
+ipcMain.handle('updater-install', (event) => {
+    if (!isTrustedIpcSender(event)) return false;
+    return installUpdateNow();
 });
 
 ipcMain.handle('store-get', async (event, key) => {

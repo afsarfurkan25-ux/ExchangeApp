@@ -37,6 +37,7 @@ public class MainActivity extends BridgeActivity {
     private static long lastCrashElapsedMs = 0L;
 
     private PowerManager.WakeLock cpuWakeLock;
+    private TvApkUpdater tvApkUpdater;
     private final Handler watchdogHandler = new Handler(Looper.getMainLooper());
     private boolean crashGuardAttached = false;
     private boolean isActivityResumed = false;
@@ -106,6 +107,10 @@ public class MainActivity extends BridgeActivity {
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         applyImmersiveFullscreen();
+        if (tvApkUpdater == null) {
+            tvApkUpdater = new TvApkUpdater(this);
+            tvApkUpdater.scheduleSilentStartupPrefetch();
+        }
         attachWebViewSurvivalShield();
     }
 
@@ -129,6 +134,9 @@ public class MainActivity extends BridgeActivity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         applyImmersiveFullscreen();
         ensureCpuWakeLock();
+        if (tvApkUpdater != null) {
+            tvApkUpdater.onActivityResumed();
+        }
 
         watchdogHandler.removeCallbacks(screenWatchdog);
         watchdogHandler.postDelayed(screenWatchdog, WATCHDOG_INTERVAL_MS);
@@ -148,6 +156,10 @@ public class MainActivity extends BridgeActivity {
     public void onDestroy() {
         isActivityResumed = false;
         watchdogHandler.removeCallbacksAndMessages(null);
+        if (tvApkUpdater != null) {
+            tvApkUpdater.shutdown();
+            tvApkUpdater = null;
+        }
         releaseCpuWakeLock();
         super.onDestroy();
     }
@@ -189,6 +201,11 @@ public class MainActivity extends BridgeActivity {
 
         final WebView webView = currentBridge.getWebView();
         webView.setKeepScreenOn(true);
+
+        if (tvApkUpdater == null) {
+            tvApkUpdater = new TvApkUpdater(this);
+        }
+        tvApkUpdater.attachToWebView(webView);
 
         WebSettings settings = webView.getSettings();
         settings.setDomStorageEnabled(true);

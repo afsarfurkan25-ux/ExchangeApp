@@ -21,7 +21,10 @@ if %ERRORLEVEL% GEQ 8 (
 
 if not exist "C:\KurmatikWeb\indir" mkdir "C:\KurmatikWeb\indir"
 
-if exist "Kurmatik-Exchange-TV.apk" copy /Y "Kurmatik-Exchange-TV.apk" "C:\KurmatikWeb\indir\Kurmatik-Exchange-TV.apk" >nul
+if exist "Kurmatik-Exchange-TV.apk" (
+    copy /Y "Kurmatik-Exchange-TV.apk" "C:\KurmatikWeb\indir\Kurmatik-Exchange-TV.apk" >nul
+    node "scripts\generate-android-manifest.mjs" "C:\KurmatikWeb\indir\Kurmatik-Exchange-TV.apk" "C:\KurmatikWeb\indir\android-latest.json"
+)
 
 REM Atomik electron-updater yayini: once .exe ve .blockmap kopyalanir, EN SON latest.yml yazilir!
 if exist "build-release\Kurmatik-Exchange-PC-Setup.exe" (

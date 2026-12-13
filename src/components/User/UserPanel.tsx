@@ -7,6 +7,8 @@ import NotificationBell from '../Shared/NotificationBell';
 import Announcements from '../Admin/Announcements';
 import PriceAlerts from '../Admin/PriceAlerts';
 import ProfileModal from '../Shared/ProfileModal';
+import AppUpdateModal from '../Shared/AppUpdateModal';
+import { useAppUpdater } from '../../hooks/useAppUpdater';
 
 
 import { useNavigate, Link } from 'react-router-dom';
@@ -33,41 +35,27 @@ const UserPanel: React.FC = () => {
         liveMarketRates,
         refreshAllData,
     } = useExchange();
-    const [isRefreshing, setIsRefreshing] = useState(false);
-    const [refreshSuccess, setRefreshSuccess] = useState(false);
-    const refreshTimersRef = React.useRef<ReturnType<typeof setTimeout>[]>([]);
-
-    useEffect(() => {
-        const timers = refreshTimersRef.current;
-        return () => {
-            timers.forEach(clearTimeout);
-        };
-    }, []);
+    const {
+        platform: updaterPlatform,
+        isBusy: isUpdaterBusy,
+        buttonLabel: updateBtnLabel,
+        buttonTone: updateBtnTone,
+        updaterStatus,
+        showInstallModal,
+        closeInstallModal,
+        triggerGetUpdates,
+        confirmInstallUpdate,
+    } = useAppUpdater();
 
     const handleGetUpdates = async () => {
-        setIsRefreshing(true);
-        try {
-            await refreshAllData();
-            setRefreshSuccess(true);
-            // Canlı Vercel ortamında çalışıyorsa yeni kod paketini anında çekmek için sayfayı yenile
-            if (window.location.hostname.includes('vercel.app') || window.location.hostname.includes('kurmatik.net')) {
-                refreshTimersRef.current.push(setTimeout(() => {
-                    window.location.reload();
-                }, 800));
-                return;
-            }
+        await triggerGetUpdates(refreshAllData, () => {
             setHasChanges(false);
             setSettingsDirty(false);
             setLocalShopName(displaySettings.shopName);
             setLocalScrollingText(displaySettings.scrollingText);
             setLocalQrUrl(displaySettings.qrUrl || '');
             setLocalFontSize(displaySettings.displayFontSize || 100);
-            refreshTimersRef.current.push(setTimeout(() => setRefreshSuccess(false), 2500));
-        } catch (e) {
-            console.error('Veri yenileme hatası:', e);
-        } finally {
-            setIsRefreshing(false);
-        }
+        });
     };
 
     const canEdit = currentUser?.role === 'Admin' || currentUser?.role === 'Yönetici';
@@ -515,37 +503,51 @@ const UserPanel: React.FC = () => {
                 </div>
 
                 <div className="up-header-actions" style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                    {/* Güncellemeleri Al Butonu */}
+                    {/* Güncellemeleri Al Butonu (Veri + PC EXE / Android TV APK Yazılım Güncelleyici) */}
                     <button
+                        type="button"
                         onClick={handleGetUpdates}
-                        disabled={isRefreshing}
+                        disabled={isUpdaterBusy}
                         style={{
                             display: 'flex',
                             alignItems: 'center',
                             gap: '6px',
                             padding: '8px 14px',
-                            background: refreshSuccess
-                                ? 'rgba(16, 185, 129, 0.15)'
-                                : 'linear-gradient(135deg, rgba(212, 167, 49, 0.15), rgba(212, 167, 49, 0.05))',
-                            border: refreshSuccess
-                                ? '1px solid rgba(16, 185, 129, 0.4)'
-                                : '1px solid rgba(212, 167, 49, 0.3)',
+                            background:
+                                updateBtnTone === 'ready'
+                                    ? 'linear-gradient(135deg, rgba(16, 185, 129, 0.28), rgba(212, 167, 49, 0.22))'
+                                    : updateBtnTone === 'success'
+                                        ? 'rgba(16, 185, 129, 0.15)'
+                                        : updateBtnTone === 'warning'
+                                            ? 'rgba(245, 158, 11, 0.15)'
+                                            : 'linear-gradient(135deg, rgba(212, 167, 49, 0.15), rgba(212, 167, 49, 0.05))',
+                            border:
+                                updateBtnTone === 'ready' || updateBtnTone === 'success'
+                                    ? '1px solid rgba(16, 185, 129, 0.45)'
+                                    : updateBtnTone === 'warning'
+                                        ? '1px solid rgba(245, 158, 11, 0.4)'
+                                        : '1px solid rgba(212, 167, 49, 0.3)',
                             borderRadius: '10px',
-                            color: refreshSuccess ? '#34D399' : '#F5D56E',
+                            color:
+                                updateBtnTone === 'ready' || updateBtnTone === 'success'
+                                    ? '#34D399'
+                                    : updateBtnTone === 'warning'
+                                        ? '#FBBF24'
+                                        : '#F5D56E',
                             fontSize: '13px',
                             fontWeight: 600,
-                            cursor: isRefreshing ? 'wait' : 'pointer',
+                            cursor: isUpdaterBusy ? 'wait' : 'pointer',
                             transition: 'all 0.3s ease',
-                            opacity: isRefreshing ? 0.7 : 1,
+                            opacity: isUpdaterBusy ? 0.8 : 1,
                         }}
-                        title="Sunucudaki en güncel fiyat ve ayarları anında çek"
+                        title="Sunucudaki en güncel fiyat, ayar ve uygulama yazılım güncellemesini denetle"
                     >
                         <span style={{
                             display: 'inline-block',
                             transition: 'transform 0.5s',
-                            transform: isRefreshing ? 'rotate(360deg)' : 'none'
-                        }}>🔄</span>
-                        <span>{isRefreshing ? 'Alınıyor...' : refreshSuccess ? 'Güncellendi!' : 'Güncellemeleri Al'}</span>
+                            transform: isUpdaterBusy ? 'rotate(360deg)' : 'none'
+                        }}>{updateBtnTone === 'ready' ? '🚀' : '🔄'}</span>
+                        <span>{updateBtnLabel}</span>
                     </button>
 
                     {/* Ana Sayfa Link */}
@@ -1699,6 +1701,15 @@ const UserPanel: React.FC = () => {
 
             {/* User Profile Modal */}
             <ProfileModal isOpen={showProfileModal} onClose={() => setShowProfileModal(false)} />
+
+            {/* PC EXE / Android TV APK Yazılım Güncelleme Onay Penceresi */}
+            <AppUpdateModal
+                isOpen={showInstallModal}
+                platform={updaterPlatform}
+                status={updaterStatus}
+                onConfirmInstall={confirmInstallUpdate}
+                onClose={closeInstallModal}
+            />
 
             {/* Announcements Popup */}
             {showAnnouncementsPopup && (

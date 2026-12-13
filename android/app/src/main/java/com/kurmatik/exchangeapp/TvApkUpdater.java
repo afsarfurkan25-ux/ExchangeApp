@@ -1,0 +1,508 @@
+package com.kurmatik.exchangeapp;
+
+import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.provider.Settings;
+import android.util.Log;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebView;
+import androidx.core.content.FileProvider;
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.json.JSONObject;
+
+/**
+ * Kurmatik Exchange — Android TV & TV Box Yerel APK Güncelleme Motoru
+ * (Google Play gerektirmeden https://kurmatik.net/indir/android-latest.json üzerinden
+ * SHA-256 doğrulamalı indirme + Android 8-14 REQUEST_INSTALL_PACKAGES izin akışı).
+ */
+public class TvApkUpdater {
+    private static final String TAG = "KurmatikTVUpdater";
+    private static final String MANIFEST_URL = "https://kurmatik.net/indir/android-latest.json";
+    private static final String DEFAULT_APK_URL = "https://kurmatik.net/indir/Kurmatik-Exchange-TV.apk";
+
+    private final MainActivity activity;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final AtomicBoolean checkInProgress = new AtomicBoolean(false);
+
+    private volatile WebView attachedWebView;
+    private volatile File readyApkFile;
+    private volatile String readyVersionName = "";
+    private volatile int readyVersionCode = 0;
+    private volatile boolean waitingForInstallPermission = false;
+
+    private volatile String currentState = "idle";
+    private volatile String statusVersion = "";
+    private volatile int statusPercent = 0;
+    private volatile String statusMessage = "";
+
+    public TvApkUpdater(MainActivity activity) {
+        this.activity = activity;
+    }
+
+    public void attachToWebView(WebView webView) {
+        if (webView == null) return;
+        this.attachedWebView = webView;
+        try {
+            webView.removeJavascriptInterface("KurmatikAndroidUpdater");
+        } catch (Exception ignored) {
+        }
+        webView.addJavascriptInterface(this, "KurmatikAndroidUpdater");
+    }
+
+    public void scheduleSilentStartupPrefetch() {
+        // TV açılışından 15 sn sonra yeni APK varsa arka planda sessizce önbelleğe indir (ekranı bölmez)
+        mainHandler.postDelayed(() -> {
+            if (!activity.isFinishing() && !activity.isDestroyed()) {
+                checkForUpdates(true);
+            }
+        }, 15_000L);
+    }
+
+    public void onActivityResumed() {
+        if (waitingForInstallPermission && canInstallPackages()) {
+            waitingForInstallPermission = false;
+            File apk = getVerifiedCachedUpdateApk();
+            if (apk != null && apk.exists()) {
+                Log.i(TAG, "Yükleme izni verildi, bekleyen APK kurulumu otomatik başlatılıyor...");
+                launchPackageInstallerOnMain(apk);
+            }
+        }
+    }
+
+    public void shutdown() {
+        mainHandler.removeCallbacksAndMessages(null);
+        worker.shutdownNow();
+    }
+
+    @JavascriptInterface
+    public String getAppInfoJson() {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("versionName", getLocalVersionName());
+            obj.put("versionCode", getLocalVersionCode());
+            obj.put("canInstall", canInstallPackages());
+            return obj.toString();
+        } catch (Exception e) {
+            return "{\"versionName\":\"\",\"versionCode\":0,\"canInstall\":false}";
+        }
+    }
+
+    @JavascriptInterface
+    public String getUpdaterStatusJson() {
+        return buildStatusJson(currentState, statusVersion, statusPercent, statusMessage).toString();
+    }
+
+    @JavascriptInterface
+    public void checkForUpdates(final boolean silent) {
+        // Daha önce indirilip doğrulanmış hazır bir yeni sürüm önbellekte varsa anında bildir
+        File cachedApk = getVerifiedCachedUpdateApk();
+        if (cachedApk != null && cachedApk.exists() && readyVersionCode > getLocalVersionCode()) {
+            emitStatus("downloaded", readyVersionName, 100, "Yeni TV sürümü (v" + readyVersionName + ") kuruluma hazır.", silent);
+            return;
+        }
+
+        if (!checkInProgress.compareAndSet(false, true)) {
+            if (!silent) {
+                emitStatus(currentState, statusVersion, statusPercent, statusMessage, false);
+            }
+            return;
+        }
+
+        worker.execute(() -> {
+            HttpURLConnection manifestConn = null;
+            HttpURLConnection apkConn = null;
+            try {
+                int localCode = getLocalVersionCode();
+                String localName = getLocalVersionName();
+                emitStatus("checking", localName, 0, "Yeni TV sürümü denetleniyor...", silent);
+
+                URL manifestUrl = new URL(MANIFEST_URL + "?t=" + System.currentTimeMillis());
+                manifestConn = (HttpURLConnection) manifestUrl.openConnection();
+                manifestConn.setRequestMethod("GET");
+                manifestConn.setConnectTimeout(10_000);
+                manifestConn.setReadTimeout(15_000);
+                manifestConn.setUseCaches(false);
+                manifestConn.setRequestProperty("Cache-Control", "no-cache, no-store, must-revalidate");
+                manifestConn.setRequestProperty("Pragma", "no-cache");
+
+                int code = manifestConn.getResponseCode();
+                if (code != HttpURLConnection.HTTP_OK) {
+                    throw new Exception("Sunucu yanıt kodu: HTTP " + code);
+                }
+
+                StringBuilder sb = new StringBuilder();
+                try (BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(manifestConn.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        sb.append(line);
+                    }
+                }
+
+                JSONObject manifest = new JSONObject(sb.toString());
+                int remoteCode = manifest.optInt("versionCode", 0);
+                String remoteName = manifest.optString("versionName", "").trim();
+                String apkUrlStr = manifest.optString("apkUrl", DEFAULT_APK_URL).trim();
+                String expectedSha256 = manifest.optString("sha256", "").trim();
+                long expectedSize = manifest.optLong("size", -1L);
+
+                if (apkUrlStr.isEmpty()) {
+                    apkUrlStr = DEFAULT_APK_URL;
+                }
+
+                boolean hasNewerVersion = (remoteCode > localCode)
+                        || (remoteCode == localCode && compareSemver(remoteName, localName) > 0);
+
+                if (!hasNewerVersion) {
+                    emitStatus("up-to-date", localName, 100, "TV uygulaması güncel (v" + localName + ")", silent);
+                    return;
+                }
+
+                String targetLabel = remoteName.isEmpty() ? String.valueOf(remoteCode) : remoteName;
+                emitStatus("downloading", targetLabel, 0, "Yeni TV sürümü (v" + targetLabel + ") indiriliyor...", silent);
+
+                File updatesDir = new File(activity.getCacheDir(), "updates");
+                if (!updatesDir.exists() && !updatesDir.mkdirs()) {
+                    throw new Exception("Güncelleme önbellek klasörü oluşturulamadı.");
+                }
+
+                File partFile = new File(updatesDir, "Kurmatik-Exchange-TV.part");
+                File finalFile = new File(updatesDir, "Kurmatik-Exchange-TV.apk");
+                if (partFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    partFile.delete();
+                }
+
+                URL apkUrl = new URL(apkUrlStr + (apkUrlStr.contains("?") ? "&" : "?") + "t=" + System.currentTimeMillis());
+                apkConn = (HttpURLConnection) apkUrl.openConnection();
+                apkConn.setRequestMethod("GET");
+                apkConn.setConnectTimeout(15_000);
+                apkConn.setReadTimeout(30_000);
+                apkConn.setUseCaches(false);
+                apkConn.setRequestProperty("Accept-Encoding", "identity");
+                apkConn.setRequestProperty("Cache-Control", "no-cache");
+
+                int apkHttpCode = apkConn.getResponseCode();
+                if (apkHttpCode != HttpURLConnection.HTTP_OK) {
+                    throw new Exception("APK indirme hatası: HTTP " + apkHttpCode);
+                }
+
+                long totalBytes = apkConn.getContentLengthLong();
+                if (totalBytes <= 0 && expectedSize > 0) {
+                    totalBytes = expectedSize;
+                }
+
+                MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
+                long downloaded = 0L;
+                int lastReportedPct = -1;
+                long lastReportTime = 0L;
+
+                try (InputStream in = apkConn.getInputStream();
+                     FileOutputStream out = new FileOutputStream(partFile)) {
+                    byte[] buffer = new byte[32 * 1024];
+                    int read;
+                    while ((read = in.read(buffer)) != -1) {
+                        out.write(buffer, 0, read);
+                        sha256.update(buffer, 0, read);
+                        downloaded += read;
+
+                        if (totalBytes > 0) {
+                            int pct = (int) Math.min(99L, (downloaded * 100L) / totalBytes);
+                            long now = SystemClock.elapsedRealtime();
+                            if (pct >= lastReportedPct + 2 || (now - lastReportTime) > 300L) {
+                                lastReportedPct = pct;
+                                lastReportTime = now;
+                                emitStatus("downloading", targetLabel, pct, "TV güncellemesi indiriliyor (%" + pct + ")...", silent);
+                            }
+                        }
+                    }
+                    out.getFD().sync();
+                }
+
+                if (downloaded < 500_000L || (expectedSize > 0 && downloaded != expectedSize)) {
+                    //noinspection ResultOfMethodCallIgnored
+                    partFile.delete();
+                    throw new Exception("İndirilen APK boyutu eksik veya bozuk (" + downloaded + " bayt).");
+                }
+
+                String actualSha256 = bytesToHex(sha256.digest());
+                if (!expectedSha256.isEmpty() && !expectedSha256.equalsIgnoreCase(actualSha256)) {
+                    //noinspection ResultOfMethodCallIgnored
+                    partFile.delete();
+                    throw new Exception("APK bütünlük doğrulaması (SHA-256) başarısız oldu.");
+                }
+
+                PackageInfo archiveInfo = getArchivePackageInfo(partFile);
+                if (archiveInfo == null || !activity.getPackageName().equals(archiveInfo.packageName)) {
+                    //noinspection ResultOfMethodCallIgnored
+                    partFile.delete();
+                    throw new Exception("İndirilen paket geçerli bir Kurmatik TV APK dosyası değil.");
+                }
+
+                if (finalFile.exists() && !finalFile.delete()) {
+                    Log.w(TAG, "Eski önbellek APK silinemedi, üzerine yazılıyor.");
+                }
+                if (!partFile.renameTo(finalFile)) {
+                    throw new Exception("İndirilen APK hazırlanamadı.");
+                }
+
+                readyApkFile = finalFile;
+                readyVersionName = targetLabel;
+                readyVersionCode = Math.max(remoteCode, getPackageVersionCode(archiveInfo));
+                Log.i(TAG, "Yeni TV APK indirildi ve doğrulandı: v" + readyVersionName + " (code=" + readyVersionCode + ")");
+                emitStatus("downloaded", readyVersionName, 100, "Yeni TV sürümü (v" + readyVersionName + ") indirildi ve kuruluma hazır.", silent);
+            } catch (Exception e) {
+                Log.w(TAG, "TV güncelleme denetimi hatası: " + e.getMessage());
+                emitStatus("error", getLocalVersionName(), 0, "Güncelleme denetlenemedi: " + e.getMessage(), silent);
+            } finally {
+                if (manifestConn != null) {
+                    try { manifestConn.disconnect(); } catch (Exception ignored) {}
+                }
+                if (apkConn != null) {
+                    try { apkConn.disconnect(); } catch (Exception ignored) {}
+                }
+                checkInProgress.set(false);
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public boolean installDownloadedUpdate() {
+        final File apk = getVerifiedCachedUpdateApk();
+        if (apk == null || !apk.exists()) {
+            emitStatus("error", getLocalVersionName(), 0, "Kurulacak hazır APK bulunamadı, lütfen tekrar denetleyin.", false);
+            return false;
+        }
+        launchPackageInstallerOnMain(apk);
+        return true;
+    }
+
+    private void launchPackageInstallerOnMain(final File apkFile) {
+        mainHandler.post(() -> {
+            if (activity.isFinishing() || activity.isDestroyed()) return;
+
+            if (!canInstallPackages()) {
+                waitingForInstallPermission = true;
+                emitStatus(
+                        "permission_required",
+                        readyVersionName,
+                        100,
+                        "Android TV güvenlik ekranından 'Kurmatik Exchange' için yükleme iznini açıp kumandadan GERİ tuşuna basın; kurulum otomatik başlayacaktır.",
+                        false
+                );
+                openUnknownSourcesSettings();
+                return;
+            }
+
+            try {
+                waitingForInstallPermission = false;
+                Uri apkUri = FileProvider.getUriForFile(
+                        activity,
+                        activity.getPackageName() + ".fileprovider",
+                        apkFile
+                );
+
+                Intent installIntent = new Intent(Intent.ACTION_VIEW);
+                installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+                installIntent.addFlags(
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                | Intent.FLAG_ACTIVITY_NEW_TASK
+                                | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                );
+                installIntent.putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true);
+                installIntent.putExtra(Intent.EXTRA_INSTALLER_PACKAGE_NAME, activity.getPackageName());
+
+                emitStatus("installing", readyVersionName, 100, "Android TV kurulum ekranı açılıyor...", false);
+                activity.startActivity(installIntent);
+            } catch (Exception e) {
+                Log.e(TAG, "APK kurulum ekranı açılamadı: " + e.getMessage());
+                emitStatus("error", readyVersionName, 0, "Kurulum başlatılamadı: " + e.getMessage(), false);
+            }
+        });
+    }
+
+    private void openUnknownSourcesSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                Intent intent = new Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + activity.getPackageName())
+                );
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                activity.startActivity(intent);
+                return;
+            } catch (Exception e) {
+                Log.w(TAG, "Paket bazlı bilinmeyen kaynaklar ekranı bulunamadı, genel güvenlik ayarları deneniyor.");
+            }
+        }
+        try {
+            Intent secIntent = new Intent(Settings.ACTION_SECURITY_SETTINGS);
+            secIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            activity.startActivity(secIntent);
+        } catch (Exception e) {
+            try {
+                Intent settingsIntent = new Intent(Settings.ACTION_SETTINGS);
+                settingsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                activity.startActivity(settingsIntent);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private boolean canInstallPackages() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                return activity.getPackageManager().canRequestPackageInstalls();
+            } catch (Exception e) {
+                return true;
+            }
+        }
+        return true;
+    }
+
+    private File getVerifiedCachedUpdateApk() {
+        File file = readyApkFile;
+        if (file == null) {
+            file = new File(new File(activity.getCacheDir(), "updates"), "Kurmatik-Exchange-TV.apk");
+        }
+        if (!file.exists() || file.length() < 500_000L) {
+            return null;
+        }
+        PackageInfo info = getArchivePackageInfo(file);
+        if (info == null || !activity.getPackageName().equals(info.packageName)) {
+            return null;
+        }
+        int archiveCode = getPackageVersionCode(info);
+        if (archiveCode <= getLocalVersionCode() && compareSemver(info.versionName, getLocalVersionName()) <= 0) {
+            return null;
+        }
+        readyApkFile = file;
+        if (readyVersionName == null || readyVersionName.isEmpty()) {
+            readyVersionName = info.versionName != null ? info.versionName : String.valueOf(archiveCode);
+        }
+        readyVersionCode = archiveCode;
+        return file;
+    }
+
+    @SuppressWarnings("deprecation")
+    private PackageInfo getArchivePackageInfo(File apkFile) {
+        try {
+            PackageManager pm = activity.getPackageManager();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                return pm.getPackageArchiveInfo(apkFile.getAbsolutePath(), PackageManager.PackageInfoFlags.of(0));
+            }
+            return pm.getPackageArchiveInfo(apkFile.getAbsolutePath(), 0);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private PackageInfo getSelfPackageInfo() {
+        try {
+            PackageManager pm = activity.getPackageManager();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                return pm.getPackageInfo(activity.getPackageName(), PackageManager.PackageInfoFlags.of(0));
+            }
+            return pm.getPackageInfo(activity.getPackageName(), 0);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private int getPackageVersionCode(PackageInfo info) {
+        if (info == null) return 0;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            return (int) info.getLongVersionCode();
+        }
+        return info.versionCode;
+    }
+
+    private int getLocalVersionCode() {
+        return getPackageVersionCode(getSelfPackageInfo());
+    }
+
+    private String getLocalVersionName() {
+        PackageInfo info = getSelfPackageInfo();
+        return (info != null && info.versionName != null) ? info.versionName : "1.0.0";
+    }
+
+    private JSONObject buildStatusJson(String state, String version, int percent, String message) {
+        JSONObject obj = new JSONObject();
+        try {
+            obj.put("state", state != null ? state : "idle");
+            obj.put("version", version != null ? version : "");
+            obj.put("currentVersion", getLocalVersionName());
+            obj.put("percent", Math.max(0, Math.min(100, percent)));
+            obj.put("message", message != null ? message : "");
+        } catch (Exception ignored) {
+        }
+        return obj;
+    }
+
+    private void emitStatus(String state, String version, int percent, String message, boolean silent) {
+        this.currentState = state;
+        this.statusVersion = version;
+        this.statusPercent = percent;
+        this.statusMessage = message;
+
+        if (silent && !"downloaded".equals(state)) {
+            return;
+        }
+
+        final String payloadJson = buildStatusJson(state, version, percent, message).toString();
+        mainHandler.post(() -> {
+            WebView wv = attachedWebView;
+            if (wv == null || activity.isFinishing() || activity.isDestroyed()) return;
+            String js = "window.dispatchEvent(new CustomEvent('kurmatik-apk-updater',{detail:" + payloadJson + "}));";
+            wv.evaluateJavascript(js, null);
+        });
+    }
+
+    private static String bytesToHex(byte[] bytes) {
+        StringBuilder sb = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) {
+            sb.append(String.format(Locale.US, "%02x", b & 0xff));
+        }
+        return sb.toString();
+    }
+
+    private static int compareSemver(String a, String b) {
+        if (a == null || b == null || a.isEmpty() || b.isEmpty()) return 0;
+        String[] pa = a.replaceAll("^[^0-9]+", "").split("\\.");
+        String[] pb = b.replaceAll("^[^0-9]+", "").split("\\.");
+        int len = Math.max(pa.length, pb.length);
+        for (int i = 0; i < len; i++) {
+            int na = 0;
+            int nb = 0;
+            try {
+                if (i < pa.length) na = Integer.parseInt(pa[i].replaceAll("[^0-9].*$", ""));
+            } catch (Exception ignored) {}
+            try {
+                if (i < pb.length) nb = Integer.parseInt(pb[i].replaceAll("[^0-9].*$", ""));
+            } catch (Exception ignored) {}
+            if (na != nb) return Integer.compare(na, nb);
+        }
+        return 0;
+    }
+}

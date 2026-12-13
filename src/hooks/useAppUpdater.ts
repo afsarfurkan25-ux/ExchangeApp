@@ -1,0 +1,274 @@
+import { useState, useEffect, useCallback, useRef } from 'react';
+import type { NativeUpdaterStatus } from '../types/electron';
+
+export type AppPlatform = 'electron' | 'android' | 'web';
+
+function detectPlatform(): AppPlatform {
+    if (typeof window === 'undefined') return 'web';
+    if (window.KurmatikAndroidUpdater) return 'android';
+    if (window.electronAPI && typeof window.electronAPI.checkForUpdates === 'function') return 'electron';
+    return 'web';
+}
+
+export interface UseAppUpdaterResult {
+    platform: AppPlatform;
+    isBusy: boolean;
+    buttonLabel: string;
+    buttonTone: 'default' | 'success' | 'ready' | 'warning';
+    updaterStatus: NativeUpdaterStatus;
+    showInstallModal: boolean;
+    closeInstallModal: () => void;
+    triggerGetUpdates: (refreshAllData: () => Promise<void>, onAfterDataSync?: () => void) => Promise<void>;
+    confirmInstallUpdate: () => Promise<void>;
+}
+
+function readInitialUpdaterStatus(): NativeUpdaterStatus {
+    if (typeof window !== 'undefined' && window.KurmatikAndroidUpdater) {
+        try {
+            const raw = window.KurmatikAndroidUpdater.getUpdaterStatusJson();
+            if (raw) {
+                const parsed = JSON.parse(raw) as NativeUpdaterStatus;
+                if (parsed && parsed.state) {
+                    return parsed;
+                }
+            }
+        } catch {
+            // ignore malformed initial status
+        }
+    }
+    return { state: 'idle' };
+}
+
+export function useAppUpdater(): UseAppUpdaterResult {
+    const platform = detectPlatform();
+    const [isBusy, setIsBusy] = useState(false);
+    const [webRefreshed, setWebRefreshed] = useState(false);
+    const [showInstallModal, setShowInstallModal] = useState(false);
+    const [updaterStatus, setUpdaterStatus] = useState<NativeUpdaterStatus>(readInitialUpdaterStatus);
+    const timersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+    const manualTriggerActiveRef = useRef(false);
+
+    const scheduleResetToIdle = useCallback((delayMs = 3500) => {
+        const timer = setTimeout(() => {
+            setWebRefreshed(false);
+            setUpdaterStatus((prev) =>
+                prev.state === 'up-to-date' || prev.state === 'error'
+                    ? { ...prev, state: 'idle' }
+                    : prev
+            );
+        }, delayMs);
+        timersRef.current.push(timer);
+    }, []);
+
+    useEffect(() => {
+        const timers = timersRef.current;
+        let unsubElectron: (() => void) | undefined;
+
+        if (typeof window !== 'undefined' && window.electronAPI) {
+            window.electronAPI.getUpdaterStatus?.()
+                .then((initial) => {
+                    if (initial && initial.state && initial.state !== 'idle') {
+                        setUpdaterStatus(initial);
+                    }
+                })
+                .catch(() => {});
+
+            if (typeof window.electronAPI.onUpdaterStatus === 'function') {
+                unsubElectron = window.electronAPI.onUpdaterStatus((nextStatus) => {
+                    if (!nextStatus) return;
+                    setUpdaterStatus(nextStatus);
+
+                    if (nextStatus.state === 'checking' || nextStatus.state === 'downloading') {
+                        setIsBusy(true);
+                    } else {
+                        setIsBusy(false);
+                    }
+
+                    if (nextStatus.state === 'downloaded' && manualTriggerActiveRef.current) {
+                        manualTriggerActiveRef.current = false;
+                        setShowInstallModal(true);
+                    } else if (nextStatus.state === 'up-to-date' || nextStatus.state === 'error') {
+                        manualTriggerActiveRef.current = false;
+                        scheduleResetToIdle(3500);
+                    }
+                });
+            }
+        }
+
+        const handleAndroidEvent = (ev: Event) => {
+            const detail = (ev as CustomEvent<NativeUpdaterStatus>).detail;
+            if (!detail) return;
+            setUpdaterStatus(detail);
+
+            if (detail.state === 'checking' || detail.state === 'downloading') {
+                setIsBusy(true);
+            } else {
+                setIsBusy(false);
+            }
+
+            if (
+                (detail.state === 'downloaded' || detail.state === 'permission_required') &&
+                manualTriggerActiveRef.current
+            ) {
+                if (detail.state === 'downloaded') {
+                    manualTriggerActiveRef.current = false;
+                }
+                setShowInstallModal(true);
+            } else if (detail.state === 'up-to-date' || detail.state === 'error') {
+                manualTriggerActiveRef.current = false;
+                scheduleResetToIdle(4000);
+            }
+        };
+
+        if (typeof window !== 'undefined' && window.KurmatikAndroidUpdater) {
+            window.addEventListener('kurmatik-apk-updater', handleAndroidEvent);
+        }
+
+        return () => {
+            timers.forEach(clearTimeout);
+            unsubElectron?.();
+            if (typeof window !== 'undefined') {
+                window.removeEventListener('kurmatik-apk-updater', handleAndroidEvent);
+            }
+        };
+    }, [scheduleResetToIdle]);
+
+    const triggerGetUpdates = useCallback(async (
+        refreshAllData: () => Promise<void>,
+        onAfterDataSync?: () => void
+    ) => {
+        // Hazır indirilmiş güncelleme bekliyorsa veriyi yenileyip doğrudan kurulum onayını aç
+        if (updaterStatus.state === 'downloaded' || updaterStatus.state === 'permission_required') {
+            setShowInstallModal(true);
+            refreshAllData().then(() => onAfterDataSync?.()).catch(() => {});
+            return;
+        }
+
+        setIsBusy(true);
+        try {
+            await refreshAllData();
+            onAfterDataSync?.();
+        } catch (err) {
+            console.error('Veri yenileme hatası:', err);
+        }
+
+        const currentPlatform = detectPlatform();
+
+        if (currentPlatform === 'electron' && window.electronAPI?.checkForUpdates) {
+            manualTriggerActiveRef.current = true;
+            try {
+                const result = await window.electronAPI.checkForUpdates();
+                if (result) {
+                    setUpdaterStatus(result);
+                    if (result.state === 'downloaded') {
+                        manualTriggerActiveRef.current = false;
+                        setIsBusy(false);
+                        setShowInstallModal(true);
+                        return;
+                    }
+                    if (result.state === 'up-to-date' || result.state === 'error') {
+                        manualTriggerActiveRef.current = false;
+                        setIsBusy(false);
+                        scheduleResetToIdle(3500);
+                        return;
+                    }
+                }
+            } catch (err) {
+                console.error('Masaüstü güncelleme kontrolü hatası:', err);
+                manualTriggerActiveRef.current = false;
+            }
+            setIsBusy(false);
+            return;
+        }
+
+        if (currentPlatform === 'android' && window.KurmatikAndroidUpdater) {
+            manualTriggerActiveRef.current = true;
+            try {
+                window.KurmatikAndroidUpdater.checkForUpdates(false);
+                // İlerleme ve bitiş 'kurmatik-apk-updater' CustomEvent üzerinden asenkron gelir;
+                // olası ağ kilitlenmesine karşı 45 sn güvenlik zaman aşımı:
+                const safetyTimer = setTimeout(() => {
+                    setIsBusy(false);
+                }, 45_000);
+                timersRef.current.push(safetyTimer);
+            } catch (err) {
+                console.error('Android TV APK güncelleme kontrolü hatası:', err);
+                manualTriggerActiveRef.current = false;
+                setIsBusy(false);
+            }
+            return;
+        }
+
+        // Web tarayıcısı (https://kurmatik.net)
+        setIsBusy(false);
+        setWebRefreshed(true);
+        if (
+            typeof window !== 'undefined' &&
+            (window.location.hostname.includes('vercel.app') || window.location.hostname.includes('kurmatik.net'))
+        ) {
+            const reloadTimer = setTimeout(() => {
+                window.location.reload();
+            }, 800);
+            timersRef.current.push(reloadTimer);
+            return;
+        }
+        scheduleResetToIdle(2500);
+    }, [updaterStatus.state, scheduleResetToIdle]);
+
+    const confirmInstallUpdate = useCallback(async () => {
+        const currentPlatform = detectPlatform();
+        if (currentPlatform === 'electron' && window.electronAPI?.installUpdate) {
+            setShowInstallModal(false);
+            await window.electronAPI.installUpdate();
+            return;
+        }
+        if (currentPlatform === 'android' && window.KurmatikAndroidUpdater) {
+            window.KurmatikAndroidUpdater.installDownloadedUpdate();
+        }
+    }, []);
+
+    const closeInstallModal = useCallback(() => {
+        setShowInstallModal(false);
+    }, []);
+
+    let buttonLabel = 'Güncellemeleri Al';
+    let buttonTone: 'default' | 'success' | 'ready' | 'warning' = 'default';
+
+    if (updaterStatus.state === 'downloading') {
+        const pct = typeof updaterStatus.percent === 'number' ? updaterStatus.percent : 0;
+        buttonLabel = `İndiriliyor %${pct}...`;
+        buttonTone = 'default';
+    } else if (updaterStatus.state === 'checking' || isBusy) {
+        buttonLabel = 'Denetleniyor...';
+        buttonTone = 'default';
+    } else if (updaterStatus.state === 'downloaded' || updaterStatus.state === 'permission_required') {
+        const ver = updaterStatus.version ? ` (v${updaterStatus.version})` : '';
+        buttonLabel = `Güncellemeyi Kur${ver}`;
+        buttonTone = 'ready';
+    } else if (updaterStatus.state === 'installing') {
+        buttonLabel = 'Kuruluyor...';
+        buttonTone = 'ready';
+    } else if (updaterStatus.state === 'up-to-date') {
+        const ver = updaterStatus.currentVersion || updaterStatus.version;
+        buttonLabel = ver ? `Güncel (v${ver})` : 'Güncel!';
+        buttonTone = 'success';
+    } else if (updaterStatus.state === 'error') {
+        buttonLabel = 'Veriler Güncellendi';
+        buttonTone = 'warning';
+    } else if (webRefreshed) {
+        buttonLabel = 'Güncellendi!';
+        buttonTone = 'success';
+    }
+
+    return {
+        platform,
+        isBusy: isBusy || updaterStatus.state === 'checking' || updaterStatus.state === 'downloading',
+        buttonLabel,
+        buttonTone,
+        updaterStatus,
+        showInstallModal,
+        closeInstallModal,
+        triggerGetUpdates,
+        confirmInstallUpdate,
+    };
+}

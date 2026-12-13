@@ -703,4 +703,114 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
         });
         expect(zombieLogin.success).toBe(false);
     });
+
+    it('PC Setup (.exe) içinde "Güncellemeleri Al" butonuna basıldığında hem verileri yeniler hem de yeni sürüm varsa indirip kurulum onayını açar', async () => {
+        const checkForUpdatesMock = vi.fn().mockResolvedValue({
+            state: 'downloaded',
+            version: '1.3.9',
+            currentVersion: '1.3.8',
+            percent: 100,
+        });
+        const installUpdateMock = vi.fn().mockResolvedValue(true);
+
+        window.electronAPI = {
+            getAppVersion: vi.fn().mockResolvedValue('1.3.8'),
+            storeGet: vi.fn().mockResolvedValue(null),
+            storeSet: vi.fn().mockResolvedValue(true),
+            getUpdaterStatus: vi.fn().mockResolvedValue({ state: 'idle', currentVersion: '1.3.8' }),
+            checkForUpdates: checkForUpdatesMock,
+            installUpdate: installUpdateMock,
+            onUpdaterStatus: vi.fn().mockReturnValue(() => {}),
+        };
+
+        try {
+            const refreshAllDataMock = vi.fn().mockResolvedValue(undefined);
+            const ctx = createMockContext({
+                currentUser: {
+                    id: 'admin-1',
+                    name: 'Admin',
+                    username: 'admin',
+                    password: '',
+                    role: 'Admin',
+                    status: 'Aktif',
+                },
+                refreshAllData: refreshAllDataMock,
+            });
+
+            renderWithProviders(<Dashboard />, ctx);
+
+            const updateBtn = screen.getByRole('button', { name: /Güncellemeleri Al/i });
+            await act(async () => {
+                fireEvent.click(updateBtn);
+            });
+
+            expect(refreshAllDataMock).toHaveBeenCalledTimes(1);
+            expect(checkForUpdatesMock).toHaveBeenCalledTimes(1);
+            expect(await screen.findByText(/Yeni Masaüstü Güncellemesi Hazır!/i)).toBeTruthy();
+
+            const confirmBtn = screen.getByRole('button', { name: /Şimdi Kur & Yeniden Başlat/i });
+            await act(async () => {
+                fireEvent.click(confirmBtn);
+            });
+            expect(installUpdateMock).toHaveBeenCalledTimes(1);
+        } finally {
+            delete window.electronAPI;
+        }
+    });
+
+    it('Android TV (.apk) içinde "Güncellemeleri Al" butonuna basıldığında TV APK güncelleyicisini çalıştırır ve yeni APK inince kurulum ekranını tetikler', async () => {
+        const checkApkMock = vi.fn(() => {
+            window.dispatchEvent(new CustomEvent('kurmatik-apk-updater', {
+                detail: {
+                    state: 'downloaded',
+                    version: '1.3.9',
+                    currentVersion: '1.3.8',
+                    percent: 100,
+                },
+            }));
+        });
+        const installApkMock = vi.fn().mockReturnValue(true);
+
+        window.KurmatikAndroidUpdater = {
+            getAppInfoJson: () => JSON.stringify({ versionName: '1.3.8', versionCode: 12, canInstall: true }),
+            getUpdaterStatusJson: () => JSON.stringify({ state: 'idle', currentVersion: '1.3.8' }),
+            checkForUpdates: checkApkMock,
+            installDownloadedUpdate: installApkMock,
+        };
+
+        try {
+            const refreshAllDataMock = vi.fn().mockResolvedValue(undefined);
+            const ctx = createMockContext({
+                currentUser: {
+                    id: 'member-1',
+                    name: 'Furkan Afşar',
+                    username: 'afsar45',
+                    password: '',
+                    role: 'Üye',
+                    status: 'Aktif',
+                    shopName: 'AFŞAR SARRAFİYE',
+                },
+                refreshAllData: refreshAllDataMock,
+            });
+
+            renderWithProviders(<UserPanel />, ctx);
+
+            const updateBtn = screen.getByRole('button', { name: /Güncellemeleri Al/i });
+            await act(async () => {
+                fireEvent.click(updateBtn);
+            });
+
+            expect(refreshAllDataMock).toHaveBeenCalledTimes(1);
+            expect(checkApkMock).toHaveBeenCalledWith(false);
+            expect(await screen.findByText(/Yeni Android TV Güncellemesi Hazır!/i)).toBeTruthy();
+
+            const tvInstallBtn = screen.getByRole('button', { name: /Şimdi Güncelle \(TV\)/i });
+            await act(async () => {
+                fireEvent.click(tvInstallBtn);
+            });
+            expect(installApkMock).toHaveBeenCalledTimes(1);
+        } finally {
+            delete window.KurmatikAndroidUpdater;
+        }
+    });
 });
