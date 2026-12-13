@@ -2,8 +2,10 @@ import { useEffect, useRef } from 'react';
 import { supabase } from '../supabaseClient';
 import type { Member } from '../context/ExchangeContext';
 
-export function usePresence(currentUser: Member | null) {
+export function usePresence(currentUser: Member | null, onInvalidMember?: () => void) {
     const pingIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+    const onInvalidRef = useRef(onInvalidMember);
+    onInvalidRef.current = onInvalidMember;
     const memberId = currentUser?.id ?? null;
     const memberName = currentUser?.name ?? '';
     const memberRole = currentUser?.role ?? 'Üye';
@@ -26,7 +28,14 @@ export function usePresence(currentUser: Member | null) {
                     last_seen: new Date().toISOString(),
                 }, { onConflict: 'member_id' });
 
-                if (error && !cancelled) throw error;
+                if (error && !cancelled) {
+                    // 23503: Üye public.members tablosundan silinmişse açık oturumu anında düşür
+                    if (error.code === '23503') {
+                        onInvalidRef.current?.();
+                        return;
+                    }
+                    throw error;
+                }
             } catch (err) {
                 if (!cancelled && navigator.onLine) {
                     console.error('Ping error:', err);

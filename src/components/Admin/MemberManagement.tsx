@@ -1,7 +1,7 @@
 import React from 'react';
 import type { Member, UserRole } from '../../context/ExchangeContext';
-import { validatePasswordStrength, hashPasswordBcrypt } from '../../utils/validation';
-import { supabase } from '../../supabaseClient';
+import { validateEmail, validatePasswordStrength, hashPasswordBcrypt } from '../../utils/validation';
+import { supabase, createEphemeralAuthClient } from '../../supabaseClient';
 import './Members.css';
 
 // Shared styles (copied from Dashboard to avoid circular dependency)
@@ -83,6 +83,7 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
     const [editMemberId, setEditMemberId] = React.useState<string | null>(null);
     const [editName, setEditName] = React.useState('');
     const [editUsername, setEditUsername] = React.useState('');
+    const [editEmail, setEditEmail] = React.useState('');
     const [editShopName, setEditShopName] = React.useState('');
     const [editPwNew, setEditPwNew] = React.useState('');
     const [editPwConfirm, setEditPwConfirm] = React.useState('');
@@ -93,6 +94,7 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
     const [showAddModal, setShowAddModal] = React.useState(false);
     const [addName, setAddName] = React.useState('');
     const [addUsername, setAddUsername] = React.useState('');
+    const [addEmail, setAddEmail] = React.useState('');
     const [addShopName, setAddShopName] = React.useState('');
     const [addPassword, setAddPassword] = React.useState('');
     const [addRole, setAddRole] = React.useState('Üye');
@@ -103,7 +105,7 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
     const [showRoleManager, setShowRoleManager] = React.useState(false);
 
     const handleAddMemberClick = () => {
-        setAddName(''); setAddUsername(''); setAddShopName('');
+        setAddName(''); setAddUsername(''); setAddEmail(''); setAddShopName('');
         setAddPassword(''); setAddRole('Üye'); setAddError(null);
         setShowAddModal(true);
     };
@@ -304,6 +306,7 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
                                                     setEditMemberId(member.id);
                                                     setEditName(member.name);
                                                     setEditUsername(member.username);
+                                                    setEditEmail(member.email || '');
                                                     setEditShopName(member.shopName || '');
                                                     setEditPwNew(''); setEditPwConfirm(''); setEditPwError(null);
                                                 }}>✎</button>
@@ -341,6 +344,10 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
                                 <input type="text" value={editUsername} onChange={e => setEditUsername(e.target.value)} style={{ ...inputStyle, boxSizing: 'border-box' }} />
                             </div>
                             <div>
+                                <label style={{ display: 'block', fontSize: '13px', color: '#94a3b8', marginBottom: '6px' }}>E-Posta</label>
+                                <input type="email" value={editEmail} onChange={e => { setEditEmail(e.target.value); setEditPwError(null); }} style={{ ...inputStyle, boxSizing: 'border-box' }} placeholder="ornek@email.com (boşsa otomatik)" />
+                            </div>
+                            <div>
                                 <label style={{ display: 'block', fontSize: '13px', color: '#94a3b8', marginBottom: '6px' }}>Dükkan İsmi</label>
                                 <input type="text" value={editShopName} onChange={e => setEditShopName(e.target.value)} style={{ ...inputStyle, boxSizing: 'border-box' }} />
                             </div>
@@ -364,6 +371,11 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
                                         setEditPwError('Ad Soyad ve Kullanıcı Adı boş bırakılamaz.');
                                         return;
                                     }
+                                    const cleanEditEmail = editEmail.trim().toLowerCase();
+                                    if (cleanEditEmail && !cleanEditEmail.endsWith('@kurmatik.local') && !validateEmail(cleanEditEmail)) {
+                                        setEditPwError('Lütfen geçerli bir e-posta adresi girin.');
+                                        return;
+                                    }
                                     if (editPwNew) {
                                         const pwCheck = validatePasswordStrength(editPwNew);
                                         if (!pwCheck.isValid) { setEditPwError(pwCheck.message); return; }
@@ -374,11 +386,13 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
                                     const oldEmail = (prevMember?.email && prevMember.email.trim())
                                         ? prevMember.email.trim()
                                         : `${prevMember?.username || editUsername.trim()}@kurmatik.local`;
+                                    const nextEmailVal = cleanEditEmail || `${editUsername.trim().toLowerCase()}@kurmatik.local`;
                                     const { data: updRows, error: updErr } = await supabase
                                         .from('members')
                                         .update({
                                             name: editName.trim(),
                                             username: editUsername.trim(),
+                                            email: nextEmailVal,
                                             shop_name: editShopName.trim() || null,
                                         })
                                         .eq('id', editMemberId!)
@@ -395,6 +409,7 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
                                             ...newMembers[index],
                                             name: editName.trim(),
                                             username: editUsername.trim(),
+                                            email: nextEmailVal,
                                             shopName: editShopName.trim(),
                                         };
                                         setLocalMembers(newMembers);
@@ -402,7 +417,7 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
                                     if (editPwNew) {
                                         const ok = await updateMemberPassword(editMemberId!, editPwNew, oldEmail);
                                         if (!ok) { setEditPwError('Şifre güncellenirken hata oluştu.'); setEditPwSaving(false); return; }
-                                    } else if (prevMember && prevMember.username !== editUsername.trim() && typeof supabase.rpc === 'function') {
+                                    } else if (prevMember && (prevMember.username !== editUsername.trim() || oldEmail.toLowerCase() !== nextEmailVal.toLowerCase()) && typeof supabase.rpc === 'function') {
                                         await Promise.resolve(
                                             supabase.rpc('sync_auth_user_credentials', {
                                                 p_member_id: editMemberId!,
@@ -411,6 +426,7 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
                                             })
                                         ).catch(() => {});
                                     }
+                                    onMembersSynced?.();
                                     setEditPwSaving(false);
                                     setEditMemberId(null);
                                 }}
@@ -439,6 +455,10 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
                                 <input type="text" value={addUsername} onChange={e => { setAddUsername(e.target.value); setAddError(null); }} style={{ ...inputStyle, boxSizing: 'border-box' }} placeholder="Örn: ahmet" />
                             </div>
                             <div>
+                                <label style={{ display: 'block', fontSize: '13px', color: '#94a3b8', marginBottom: '6px' }}>E-Posta (Opsiyonel)</label>
+                                <input type="email" value={addEmail} onChange={e => { setAddEmail(e.target.value); setAddError(null); }} style={{ ...inputStyle, boxSizing: 'border-box' }} placeholder="Boş bırakılırsa otomatik tanımlanır" />
+                            </div>
+                            <div>
                                 <label style={{ display: 'block', fontSize: '13px', color: '#94a3b8', marginBottom: '6px' }}>Dükkan İsmi</label>
                                 <input type="text" value={addShopName} onChange={e => { setAddShopName(e.target.value); setAddError(null); }} style={{ ...inputStyle, boxSizing: 'border-box' }} placeholder="Örn: SADO SARRAFİYE" />
                             </div>
@@ -465,40 +485,103 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
                                         setAddError('Kullanıcı adı en az 3 karakter olmalı ve boşluk içermemelidir.');
                                         return;
                                     }
-                                    if (localMembers.some(m => m.username.toLowerCase() === cleanUser.toLowerCase())) {
-                                        setAddError('Bu kullanıcı adı zaten kayıtlı.');
+                                    const cleanAddEmail = addEmail.trim().toLowerCase();
+                                    if (cleanAddEmail && !cleanAddEmail.endsWith('@kurmatik.local') && !validateEmail(cleanAddEmail)) {
+                                        setAddError('Lütfen geçerli bir e-posta adresi girin.');
+                                        return;
+                                    }
+                                    const memberEmail = cleanAddEmail || `${cleanUser.toLowerCase()}@kurmatik.local`;
+                                    if (localMembers.some(m =>
+                                        m.username.toLowerCase() === cleanUser.toLowerCase() ||
+                                        (m.email && m.email.toLowerCase() === memberEmail)
+                                    )) {
+                                        setAddError('Bu kullanıcı adı veya e-posta adresi zaten kayıtlı.');
                                         return;
                                     }
                                     const pwValidation = validatePasswordStrength(addPassword);
                                     if (!pwValidation.isValid) { setAddError(pwValidation.message); return; }
                                     setAddSaving(true);
-                                    const hashedPw = await hashPasswordBcrypt(addPassword, 10);
-                                    const newId = crypto.randomUUID();
-                                    const memberEmail = `${cleanUser.toLowerCase()}@kurmatik.local`;
-                                    const shopNameVal = addShopName.trim() || `${addName.trim().toUpperCase()} SARRAFİYE`;
-                                    const newMember = { id: newId, name: addName.trim(), username: cleanUser, email: memberEmail, shopName: shopNameVal, password: '', role: addRole as UserRole, status: 'Aktif' as const };
-                                    const { data: insRows, error: dbError } = await supabase
-                                        .from('members')
-                                        .insert([{ id: newId, name: addName.trim(), username: cleanUser, email: memberEmail, shop_name: shopNameVal, password: hashedPw, role: addRole, status: 'Aktif' }])
-                                        .select('id');
-                                    if (dbError || !insRows || insRows.length === 0) {
-                                        setAddError('Kayıt hatası: ' + (dbError?.message || 'Yetki sınırı (RLS)'));
+                                    try {
+                                        const hashedPw = await hashPasswordBcrypt(addPassword, 10);
+                                        const shopNameVal = addShopName.trim() || `${addName.trim().toUpperCase()} SARRAFİYE`;
+
+                                        // 1. Önce Admin oturumunu bozmayan izole istemciyle Supabase Authentication (auth.users) kaydını paralel oluştur
+                                        let newId: string = crypto.randomUUID();
+                                        try {
+                                            if (typeof createEphemeralAuthClient === 'function') {
+                                                const ephemeral = createEphemeralAuthClient();
+                                                const { data: authSignUp, error: authSignUpErr } = await ephemeral.auth.signUp({
+                                                    email: memberEmail,
+                                                    password: addPassword,
+                                                    options: {
+                                                        data: {
+                                                            name: addName.trim(),
+                                                            username: cleanUser,
+                                                            shop_name: shopNameVal,
+                                                        },
+                                                    },
+                                                });
+                                                if (authSignUp?.user?.id) {
+                                                    newId = authSignUp.user.id;
+                                                } else if (authSignUpErr && !/already registered/i.test(authSignUpErr.message || '')) {
+                                                    console.warn('Ephemeral auth.signUp uyarısı (SQL RPC ile tamamlanacak):', authSignUpErr.message);
+                                                }
+                                            }
+                                        } catch (authCreateErr) {
+                                            console.warn('Ephemeral Auth oluşturma yedeğe devredildi:', authCreateErr);
+                                        }
+
+                                        // 2. Database (public.members) kaydını birebir aynı UUID ile ekle
+                                        const newMember = {
+                                            id: newId,
+                                            name: addName.trim(),
+                                            username: cleanUser,
+                                            email: memberEmail,
+                                            shopName: shopNameVal,
+                                            password: '',
+                                            role: addRole as UserRole,
+                                            status: 'Aktif' as const,
+                                        };
+                                        const { data: insRows, error: dbError } = await supabase
+                                            .from('members')
+                                            .insert([{
+                                                id: newId,
+                                                name: addName.trim(),
+                                                username: cleanUser,
+                                                email: memberEmail,
+                                                shop_name: shopNameVal,
+                                                password: hashedPw,
+                                                role: addRole,
+                                                status: 'Aktif',
+                                            }])
+                                            .select('id');
+                                        if (dbError || !insRows || insRows.length === 0) {
+                                            setAddError('Kayıt hatası: ' + (dbError?.message || 'Yetki sınırı (RLS)'));
+                                            setAddSaving(false);
+                                            return;
+                                        }
+
+                                        // 3. auth.users kaydını onayla / eksikse veritabanı tarafında da birebir aynı UUID ile oluştur
+                                        if (typeof supabase.rpc === 'function') {
+                                            await Promise.resolve(
+                                                supabase.rpc('sync_auth_user_credentials', {
+                                                    p_member_id: newId,
+                                                    p_plain_password: addPassword,
+                                                    p_old_email: null,
+                                                })
+                                            ).catch(() => {});
+                                        }
+
+                                        // 4. Local UI state ve üst ExchangeContext listesini anında eşitle
+                                        setLocalMembers([...localMembers, newMember]);
+                                        onMembersSynced?.();
                                         setAddSaving(false);
-                                        return;
+                                        setShowAddModal(false);
+                                    } catch (unexpectedErr) {
+                                        console.error('Yeni üye ekleme hatası:', unexpectedErr);
+                                        setAddError('Beklenmeyen bir hata oluştu.');
+                                        setAddSaving(false);
                                     }
-                                    if (typeof supabase.rpc === 'function') {
-                                        await Promise.resolve(
-                                            supabase.rpc('sync_auth_user_credentials', {
-                                                p_member_id: newId,
-                                                p_plain_password: addPassword,
-                                                p_old_email: null,
-                                            })
-                                        ).catch(() => {});
-                                    }
-                                    setLocalMembers([...localMembers, newMember]);
-                                    onMembersSynced?.();
-                                    setAddSaving(false);
-                                    setShowAddModal(false);
                                 }}
                                 style={{ ...saveButtonStyle, marginTop: 0, padding: '10px 20px', borderRadius: '8px', display: 'flex', alignItems: 'center', gap: '6px', opacity: addSaving ? 0.6 : 1 }}
                             >➕ Ekle</button>

@@ -148,6 +148,7 @@ export interface ExchangeContextType {
     updateRates: (newRates: Rate[]) => Promise<boolean>;
     updateTickerItems: (newItems: TickerItem[]) => Promise<boolean>;
     updateMembers: (newMembers: Member[]) => Promise<boolean>;
+    deleteMembers: (memberIds: string[]) => Promise<{ ok: boolean; error?: string }>;
     updateMemberPassword: (memberId: string, newPassword: string, oldEmail?: string) => Promise<boolean>;
     updateCurrentMemberProfile: (updates: { name: string; email?: string; shopName?: string }) => Promise<boolean>;
     clearHistory: () => Promise<void>;
@@ -253,8 +254,19 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
     const accessTokenRef = useRef<string | null>(null);
     const failedAuthRef = useRef<{ count: number; lockedUntil: number }>({ count: 0, lockedUntil: 0 });
 
-    // Tüm rotalarda (/, /admin, /panel) çevrimiçi kalp atışını sürdür
-    usePresence(currentUser);
+    const forceDropDeletedCurrentSession = useCallback(() => {
+        supabase.auth?.signOut?.({ scope: 'local' }).catch(() => {});
+        accessTokenRef.current = null;
+        setCurrentUser(null);
+        setMemberPreferences(null);
+        localStorage.removeItem('currentUser');
+        localStorage.removeItem('currentSessionId');
+        localStorage.removeItem('kurmatik_session_persistent');
+        sessionStorage.removeItem('kurmatik_tab_alive');
+    }, []);
+
+    // Tüm rotalarda (/, /admin, /panel) çevrimiçi kalp atışını sürdür; üye silinmişse (23503) oturumu anında düşür
+    usePresence(currentUser, forceDropDeletedCurrentSession);
 
     useEffect(() => {
         currentUserIdRef.current = currentUser?.id ?? null;
@@ -444,6 +456,17 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                                 email: (liveMember.email as string | undefined) ?? savedUser.email,
                             });
                             localStorage.setItem('currentUser', JSON.stringify(savedUser));
+                        } else if (!memberErr && !liveMember && Boolean(accessTokenRef.current) && navigator.onLine) {
+                            // Üye veritabanından silinmişse yerel hayalet oturumu anında sonlandır
+                            await supabase.auth?.signOut?.({ scope: 'local' }).catch(() => {});
+                            accessTokenRef.current = null;
+                            localStorage.removeItem('currentUser');
+                            localStorage.removeItem('currentSessionId');
+                            localStorage.removeItem('kurmatik_session_persistent');
+                            sessionStorage.removeItem('kurmatik_tab_alive');
+                            setCurrentUser(null);
+                            setIsAuthChecking(false);
+                            return;
                         }
                     } catch {
                         // Ağ veya RLS kısıtında mevcut yerel oturumla devam et
@@ -836,7 +859,18 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     }
                     scheduleDebouncedCoreRefresh('live_rates', 350);
                 })
-                .on('broadcast', { event: 'data-update' }, () => refreshCore())
+                .on('broadcast', { event: 'data-update' }, (msg) => {
+                    const payload = (msg as { payload?: { type?: string; deletedIds?: string[] } })?.payload;
+                    if (payload?.type === 'members-deleted' && Array.isArray(payload.deletedIds)) {
+                        if (currentUserIdRef.current && payload.deletedIds.includes(currentUserIdRef.current)) {
+                            forceDropDeletedCurrentSession();
+                            return;
+                        }
+                        refreshTables(['members', 'user_sessions', 'activities']);
+                        return;
+                    }
+                    refreshCore();
+                })
                 .subscribe((status) => {
                     realtimeOk.current = status === 'SUBSCRIBED';
                     if (status === 'SUBSCRIBED') {
@@ -909,7 +943,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             clearInterval(pollInterval);
             window.removeEventListener('online', handleNetworkOnline);
         };
-    }, [refreshCore, mapLiveRateRow]);
+    }, [refreshCore, mapLiveRateRow, forceDropDeletedCurrentSession, refreshTables]);
 
     // ─── Merkez Ayarlar (YALNIZCA Admin / Yönetici) ──────────────────────────
     const updateSettings = useCallback(async (newSettings: Settings): Promise<boolean> => {
@@ -1460,9 +1494,20 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             }
 
             if (idsToDelete.length > 0) {
-                const { error: delErr } = await supabase.from('members').delete().in('id', idsToDelete);
-                if (delErr) {
-                    console.error('Error deleting removed members:', delErr);
+                let deletedViaRpc = false;
+                if (typeof supabase.rpc === 'function') {
+                    const { error: rpcDelErr } = await supabase.rpc('delete_members_sync', {
+                        p_member_ids: idsToDelete,
+                    });
+                    if (!rpcDelErr) {
+                        deletedViaRpc = true;
+                    }
+                }
+                if (!deletedViaRpc) {
+                    const { error: delErr } = await supabase.from('members').delete().in('id', idsToDelete);
+                    if (delErr) {
+                        console.error('Error deleting removed members:', delErr);
+                    }
                 }
             }
 
@@ -1474,6 +1519,83 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             return false;
         }
     }, [currentUser]);
+
+    // ─── Atomik 3 Taraflı Üye Silme (Local State + public.members + auth.users) ───
+    const deleteMembers = useCallback(async (
+        memberIds: string[]
+    ): Promise<{ ok: boolean; error?: string }> => {
+        if (!currentUser || (currentUser.role !== 'Admin' && currentUser.role !== 'Yönetici')) {
+            return { ok: false, error: 'Üye silme işlemi için Admin veya Yönetici yetkisi gereklidir.' };
+        }
+
+        const uniqueIds = Array.from(new Set(memberIds.map((id) => id.trim()).filter(Boolean)));
+        if (uniqueIds.length === 0) {
+            return { ok: false, error: 'Silinecek üye seçilmedi.' };
+        }
+        if (uniqueIds.includes(currentUser.id)) {
+            return { ok: false, error: 'Kendi aktif yönetici hesabınızı silemezsiniz.' };
+        }
+
+        const targetMembers = members.filter((m) => uniqueIds.includes(m.id));
+        if (targetMembers.some((m) => m.role === 'Admin' || m.username.toLowerCase() === 'admin')) {
+            return { ok: false, error: 'Admin kullanıcısı silinemez!' };
+        }
+
+        try {
+            if (typeof supabase.auth?.getSession === 'function') {
+                await supabase.auth.getSession().catch(() => {});
+            }
+
+            let deletedViaRpc = false;
+            if (typeof supabase.rpc === 'function') {
+                const { data: deletedCount, error: rpcErr } = await supabase.rpc('delete_members_sync', {
+                    p_member_ids: uniqueIds,
+                });
+                if (!rpcErr) {
+                    if (typeof deletedCount === 'number' && deletedCount <= 0) {
+                        return { ok: false, error: 'Seçilen üye bulunamadı veya silme yetkiniz doğrulanamadı.' };
+                    }
+                    deletedViaRpc = true;
+                } else if (rpcErr.code !== 'PGRST202' && rpcErr.code !== '42883') {
+                    console.warn('delete_members_sync RPC uyarısı, tablo silme yedeği deneniyor:', rpcErr.message);
+                }
+            }
+
+            if (!deletedViaRpc) {
+                const { data: delRows, error: delErr } = await supabase
+                    .from('members')
+                    .delete()
+                    .in('id', uniqueIds)
+                    .select('id');
+
+                if (delErr) {
+                    console.error('Error deleting members:', delErr);
+                    return { ok: false, error: delErr.message };
+                }
+                if (!delRows || delRows.length === 0) {
+                    return { ok: false, error: 'Silme işlemi yetki sınırı (RLS) nedeniyle gerçekleştirilemedi. Lütfen oturumunuzu yenileyip tekrar deneyin.' };
+                }
+            }
+
+            const deletedSet = new Set(uniqueIds);
+            setMembers((prev) => prev.filter((m) => !deletedSet.has(m.id)));
+            setSessions((prev) => prev.filter((s) => !deletedSet.has(s.member_id)));
+            setActivities((prev) => prev.filter((a) => !a.member_id || !deletedSet.has(a.member_id)));
+
+            activeChannelRef.current?.send({
+                type: 'broadcast',
+                event: 'data-update',
+                payload: { type: 'members-deleted', deletedIds: uniqueIds },
+            });
+
+            await refreshTables(['members', 'user_sessions', 'activities']).catch(() => {});
+            return { ok: true };
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            console.error('Unexpected error deleting members:', err);
+            return { ok: false, error: msg };
+        }
+    }, [currentUser, members, refreshTables]);
 
     const updateMemberPassword = useCallback(async (memberId: string, newPassword: string, oldEmail?: string): Promise<boolean> => {
         try {
@@ -1711,38 +1833,11 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                                 email: (existingMember.email as string | undefined) ?? undefined,
                             });
                         } else {
-                            const meta = (recoverAuth.user.user_metadata || {}) as Record<string, unknown>;
-                            const emailPrefix = (recoverAuth.user.email || candidateEmail).split('@')[0] || 'uye';
-                            const fallbackUsername = String(meta.username || emailPrefix).trim().replace(/\s+/g, '');
-                            const fallbackName = String(meta.name || fallbackUsername).trim();
-                            const fallbackShop = String(meta.shop_name || `${fallbackName.toUpperCase()} SARRAFİYE`).trim();
-                            const recoveredEmail = (recoverAuth.user.email || candidateEmail).toLowerCase();
-
-                            const { error: createErr } = await supabase
-                                .from('members')
-                                .insert([{
-                                    id: recoverAuth.user.id,
-                                    name: fallbackName,
-                                    username: fallbackUsername,
-                                    password: fixedHash,
-                                    role: 'Üye',
-                                    status: 'Aktif',
-                                    shop_name: fallbackShop,
-                                    email: recoveredEmail,
-                                }]);
-
-                            if (!createErr) {
-                                safeMember = stripSensitiveMemberFields({
-                                    id: recoverAuth.user.id,
-                                    name: fallbackName,
-                                    username: fallbackUsername,
-                                    password: '',
-                                    role: 'Üye',
-                                    status: 'Aktif',
-                                    shopName: fallbackShop,
-                                    email: recoveredEmail,
-                                });
-                            }
+                            // Zombi Geri Dirilme Koruması:
+                            // public.members tablosundan silinmiş bir kullanıcının yetim auth.users kaydı üzerinden
+                            // otomatik olarak yeniden public.members satırı oluşturup içeri girmesini KESİNLİKLE engelle!
+                            await supabase.auth?.signOut?.({ scope: 'local' }).catch(() => {});
+                            accessTokenRef.current = null;
                         }
 
                         if (safeMember) {
@@ -2014,6 +2109,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         updateRates,
         updateTickerItems,
         updateMembers,
+        deleteMembers,
         updateMemberPassword,
         updateCurrentMemberProfile,
         clearHistory,
@@ -2030,7 +2126,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
     }), [
         rates, displayRates, settings, displaySettings, memberPreferences, updateMemberPreferences,
         tickerItems, members, liveRates, historyLogs, sessions, activities, currentUser,
-        updateSettings, updateRates, updateTickerItems, updateMembers, updateMemberPassword,
+        updateSettings, updateRates, updateTickerItems, updateMembers, deleteMembers, updateMemberPassword,
         updateCurrentMemberProfile, clearHistory, refreshTables, refreshAllData, liveMarketRates, updateRateMargin,
         authenticateUser, logoutUser, lastUpdated, isOffline, isStaleOrOffline, isAuthChecking,
     ]);

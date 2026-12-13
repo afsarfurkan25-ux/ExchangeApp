@@ -23,3 +23,19 @@ export const supabase = createClient(supabaseUrl, supabaseKey, {
         detectSessionInUrl: true,
     },
 });
+
+/**
+ * Admin panelinden yeni üye eklenirken aktif Admin oturumunu (localStorage JWT)
+ * kesinlikle bozmadan Supabase Auth (auth.users + auth.identities) kaydını
+ * aynı anda oluşturmak için kullanılan tek kullanımlık bellek-içi istemci.
+ */
+export function createEphemeralAuthClient() {
+    return createClient(supabaseUrl, supabaseKey, {
+        auth: {
+            persistSession: false,
+            autoRefreshToken: false,
+            detectSessionInUrl: false,
+            storageKey: 'kurmatik_ephemeral_admin_auth',
+        },
+    });
+}

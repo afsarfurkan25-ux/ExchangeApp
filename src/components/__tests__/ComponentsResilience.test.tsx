@@ -53,6 +53,11 @@ vi.mock('../../supabaseClient', () => {
     return {
         supabaseUrl: 'https://test.supabase.co',
         supabaseKey: 'test-anon-key',
+        createEphemeralAuthClient: () => ({
+            auth: {
+                signUp: () => Promise.resolve({ data: { user: { id: 'ephemeral-auth-uuid-1' }, session: null }, error: null }),
+            },
+        }),
         supabase: {
             from: (table: string) => makeChain(table),
             rpc: (...args: unknown[]) => mockRpc(...args),
@@ -118,6 +123,7 @@ function createMockContext(overrides: Partial<ExchangeContextType> = {}): Exchan
         updateRates: vi.fn().mockResolvedValue(true),
         updateTickerItems: vi.fn().mockResolvedValue(true),
         updateMembers: vi.fn().mockResolvedValue(true),
+        deleteMembers: vi.fn().mockResolvedValue({ ok: true }),
         updateMemberPassword: vi.fn().mockResolvedValue(true),
         updateCurrentMemberProfile: vi.fn().mockResolvedValue(true),
         clearHistory: vi.fn().mockResolvedValue(undefined),
@@ -641,5 +647,60 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
         const logoBtn = screen.getByRole('button', { name: 'Kullanıcı Girişi' });
         fireEvent.click(logoBtn);
         expect(screen.getByTestId('login-route').textContent).toBe('Sistem Girişi');
+    });
+
+    it('Üye silme işlemi (deleteMembers) delete_members_sync RPC ile DB + Auth + Local State katmanlarını paralel temizler ve silinen üyenin zombi girişini engeller', async () => {
+        const box: { ctx: ExchangeContextType | null } = { ctx: null };
+        const Probe = () => {
+            const c = useExchange();
+            React.useEffect(() => {
+                box.ctx = c;
+            }, [c]);
+            return <div data-testid="members-count">{c.members.length}</div>;
+        };
+
+        localStorage.setItem('currentUser', JSON.stringify({
+            id: 'admin-1',
+            name: 'Admin',
+            username: 'admin',
+            password: '',
+            role: 'Admin',
+            status: 'Aktif',
+        }));
+        sessionStorage.setItem('kurmatik_tab_alive', '1');
+
+        render(
+            <ExchangeProvider>
+                <Probe />
+            </ExchangeProvider>
+        );
+
+        await waitFor(() => expect(box.ctx?.currentUser?.username).toBe('admin'));
+
+        mockRpc.mockResolvedValueOnce({ data: 1, error: null });
+        let delRes: { ok: boolean; error?: string } = { ok: false };
+        await act(async () => {
+            delRes = await box.ctx!.deleteMembers(['deleted-member-77']);
+        });
+        expect(delRes.ok).toBe(true);
+        expect(mockRpc).toHaveBeenCalledWith('delete_members_sync', {
+            p_member_ids: ['deleted-member-77'],
+        });
+
+        // Silinmiş bir üyenin yetim auth.users oturumu bulunsa dahi public.members kaydı yoksa ASLA geri diriltilmemeli!
+        mockRpc.mockResolvedValueOnce({ data: [], error: null });
+        mockSignInWithPassword.mockResolvedValueOnce({
+            data: {
+                user: { id: 'deleted-member-77', email: 'silinen@kurmatik.local' },
+                session: { access_token: 'orphan-jwt' },
+            },
+            error: null,
+        });
+
+        let zombieLogin: { success: boolean; error?: string } = { success: true };
+        await act(async () => {
+            zombieLogin = await box.ctx!.authenticateUser('silinen', 'EskiSifre123!', false);
+        });
+        expect(zombieLogin.success).toBe(false);
     });
 });

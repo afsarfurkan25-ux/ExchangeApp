@@ -683,6 +683,12 @@ BEGIN
                             THEN v_target_email
                         ELSE email
                     END,
+                    raw_user_meta_data = coalesce(raw_user_meta_data, '{}'::jsonb) || jsonb_build_object(
+                        'name', v_member.name,
+                        'username', v_member.username,
+                        'shop_name', coalesce(v_member.shop_name, ''),
+                        'email', v_target_email
+                    ),
                     email_confirmed_at = coalesce(email_confirmed_at, now()),
                     updated_at = now()
                 WHERE id = v_auth_id;
@@ -693,10 +699,78 @@ BEGIN
                             THEN v_target_email
                         ELSE email
                     END,
+                    raw_user_meta_data = coalesce(raw_user_meta_data, '{}'::jsonb) || jsonb_build_object(
+                        'name', v_member.name,
+                        'username', v_member.username,
+                        'shop_name', coalesce(v_member.shop_name, ''),
+                        'email', v_target_email
+                    ),
                     email_confirmed_at = coalesce(email_confirmed_at, now()),
                     updated_at = now()
                 WHERE id = v_auth_id;
             END IF;
+
+            UPDATE auth.identities
+            SET identity_data = coalesce(identity_data, '{}'::jsonb) || jsonb_build_object(
+                    'email', v_target_email,
+                    'email_verified', true
+                ),
+                updated_at = now()
+            WHERE user_id = v_auth_id AND provider = 'email';
+        ELSIF p_plain_password IS NOT NULL AND btrim(p_plain_password) <> '' THEN
+            -- Admin panelinden yeni üye eklendiğinde auth.users + auth.identities kaydı henüz yoksa aynı UUID ile anında oluştur
+            INSERT INTO auth.users (
+                instance_id, id, aud, role, email, encrypted_password,
+                email_confirmed_at, raw_app_meta_data, raw_user_meta_data,
+                created_at, updated_at,
+                confirmation_token, email_change, email_change_token_new, recovery_token
+            )
+            VALUES (
+                coalesce((SELECT instance_id FROM auth.users LIMIT 1), '00000000-0000-0000-0000-000000000000'::uuid),
+                v_member.id::uuid,
+                'authenticated',
+                'authenticated',
+                v_target_email,
+                crypt(p_plain_password, gen_salt('bf', 10)),
+                now(),
+                '{"provider":"email","providers":["email"]}'::jsonb,
+                jsonb_build_object(
+                    'sub', v_member.id::text,
+                    'email', v_target_email,
+                    'email_verified', true,
+                    'name', v_member.name,
+                    'username', v_member.username,
+                    'shop_name', coalesce(v_member.shop_name, '')
+                ),
+                now(),
+                now(),
+                '', '', '', ''
+            )
+            ON CONFLICT (id) DO NOTHING;
+
+            INSERT INTO auth.identities (
+                id, user_id, identity_data, provider, provider_id,
+                last_sign_in_at, created_at, updated_at
+            )
+            SELECT
+                gen_random_uuid(),
+                v_member.id::uuid,
+                jsonb_build_object(
+                    'sub', v_member.id::text,
+                    'email', v_target_email,
+                    'email_verified', true,
+                    'phone_verified', false
+                ),
+                'email',
+                v_member.id::text,
+                now(),
+                now(),
+                now()
+            WHERE EXISTS (SELECT 1 FROM auth.users u WHERE u.id = v_member.id::uuid)
+              AND NOT EXISTS (
+                  SELECT 1 FROM auth.identities i
+                  WHERE i.user_id = v_member.id::uuid AND i.provider = 'email'
+              );
         END IF;
     EXCEPTION WHEN OTHERS THEN
         RAISE WARNING 'auth.users senkron uyarısı: %', SQLERRM;
@@ -716,6 +790,103 @@ END;
 $$;
 
 GRANT EXECUTE ON FUNCTION public.sync_auth_user_credentials(TEXT, TEXT, TEXT) TO authenticated;
+
+-- 3 TARAFLI ATOMİK SİLME SENKRONU:
+-- public.members tablosundan bir üye silindiği saniyede (tekli, toplu veya SQL üzerinden),
+-- Supabase Authentication (auth.users + CASCADE ile auth.identities, auth.sessions, auth.refresh_tokens),
+-- bildirimler ve giriş hız sınırı kayıtları da aynı transaction içinde otomatik temizlenir!
+CREATE OR REPLACE FUNCTION public.handle_member_deleted_cleanup_auth()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+    v_old_email TEXT;
+    v_fallback_email TEXT;
+BEGIN
+    v_old_email := lower(nullif(btrim(coalesce(OLD.email, '')), ''));
+    v_fallback_email := lower(btrim(coalesce(OLD.username, '')) || '@kurmatik.local');
+
+    DELETE FROM public.user_notifications
+    WHERE user_id::text = OLD.id::text;
+
+    DELETE FROM public.auth_rate_limits
+    WHERE identifier_key IN (
+        lower(btrim(coalesce(OLD.username, ''))),
+        coalesce(v_old_email, ''),
+        v_fallback_email
+    );
+
+    -- Yalnızca silinen üyeye ait olan (başka aktif bir public.members satırıyla eşleşmeyen) auth.users kaydını sil
+    BEGIN
+        DELETE FROM auth.users au
+        WHERE (
+            au.id::text = OLD.id::text
+            OR (v_old_email IS NOT NULL AND lower(au.email) = v_old_email)
+            OR lower(au.email) = v_fallback_email
+        )
+        AND NOT EXISTS (
+            SELECT 1 FROM public.members m
+            WHERE m.id::text = au.id::text
+               OR (m.email IS NOT NULL AND lower(btrim(m.email)) = lower(au.email))
+               OR lower(btrim(m.username) || '@kurmatik.local') = lower(au.email)
+        );
+    EXCEPTION WHEN OTHERS THEN
+        RAISE WARNING 'auth.users silme senkron uyarısı: %', SQLERRM;
+    END;
+
+    RETURN OLD;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_cleanup_auth_user_on_member_delete ON public.members;
+CREATE TRIGGER trg_cleanup_auth_user_on_member_delete
+    AFTER DELETE ON public.members
+    FOR EACH ROW
+    EXECUTE FUNCTION public.handle_member_deleted_cleanup_auth();
+
+-- Admin / Yönetici için Atomik Üye Silme RPC Fonksiyonu (public.members + Trigger ile auth.users)
+CREATE OR REPLACE FUNCTION public.delete_members_sync(p_member_ids TEXT[])
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+    v_caller_id TEXT := public.current_member_id();
+    v_is_manager BOOLEAN := public.is_admin_or_manager();
+    v_is_admin BOOLEAN := public.is_strict_admin();
+    v_deleted_count INTEGER := 0;
+BEGIN
+    IF coalesce(auth.role(), '') <> 'authenticated' OR v_caller_id IS NULL OR NOT v_is_manager THEN
+        RAISE EXCEPTION 'Yetkisiz işlem: Üye silmek için Admin veya Yönetici oturumu gereklidir.';
+    END IF;
+
+    IF p_member_ids IS NULL OR array_length(p_member_ids, 1) IS NULL THEN
+        RETURN 0;
+    END IF;
+
+    IF EXISTS (
+        SELECT 1 FROM public.members m
+        WHERE m.id::text = ANY(p_member_ids)
+          AND (lower(m.username) = 'admin' OR (m.role = 'Admin' AND NOT v_is_admin) OR m.id::text = v_caller_id)
+    ) THEN
+        RAISE EXCEPTION 'Güvenlik Koruması: Kök Admin hesabı veya kendi aktif oturumunuz silinemez.';
+    END IF;
+
+    DELETE FROM public.members m
+    WHERE m.id::text = ANY(p_member_ids)
+      AND lower(m.username) <> 'admin'
+      AND m.id::text <> v_caller_id
+      AND (v_is_admin OR m.role <> 'Admin');
+
+    GET DIAGNOSTICS v_deleted_count = ROW_COUNT;
+    RETURN v_deleted_count;
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.delete_members_sync(TEXT[]) TO authenticated;
 
 -- Yetim Oturum ve 90 Günlük Log Temizleme Fonksiyonu
 CREATE OR REPLACE FUNCTION public.cleanup_stale_sessions_and_logs()
@@ -932,7 +1103,7 @@ DO $$
 DECLARE
     tbl TEXT;
     realtime_tables TEXT[] := ARRAY[
-        'settings', 'rates', 'ticker_items', 'live_rates',
+        'settings', 'rates', 'ticker_items', 'live_rates', 'members',
         'announcements', 'user_notifications', 'user_presence',
         'user_sessions', 'activities'
     ];

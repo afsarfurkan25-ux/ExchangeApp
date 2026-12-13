@@ -18,13 +18,12 @@ import DOMPurify from 'dompurify';
 import HistoryPanel from './HistoryPanel';
 import MemberManagement from './MemberManagement';
 import RateManagement from './RateManagement';
-import { supabase } from '../../supabaseClient';
 import { validateRateList, parseTurkishPrice, detectSuspiciousPriceDrops } from '../../utils/priceGuard';
 
 const Dashboard: React.FC = () => {
     const navigate = useNavigate();
     const context = useExchange();
-    const { settings, updateSettings, rates, updateRates, tickerItems, updateTickerItems, members, updateMembers, updateMemberPassword, historyLogs, clearHistory, logoutUser, currentUser, refreshTables, liveMarketRates, refreshAllData } = context;
+    const { settings, updateSettings, rates, updateRates, tickerItems, updateTickerItems, members, updateMembers, deleteMembers, updateMemberPassword, historyLogs, clearHistory, logoutUser, currentUser, refreshTables, liveMarketRates, refreshAllData } = context;
     const [isRefreshing, setIsRefreshing] = useState(false);
     const [refreshSuccess, setRefreshSuccess] = useState(false);
     const refreshTimersRef = React.useRef<ReturnType<typeof setTimeout>[]>([]);
@@ -618,31 +617,26 @@ const Dashboard: React.FC = () => {
 
     const handleDeleteMember = async (index: number) => {
         const memberToDelete = localMembers[index];
+        if (!memberToDelete) return;
         if (memberToDelete.role === 'Admin' || memberToDelete.username === 'admin') {
             alert('Admin kullanıcısı silinemez!');
             return;
         }
 
-        if (window.confirm(`${memberToDelete.name} (@${memberToDelete.username}) adlı üyeyi silmek istediğinize emin misiniz?`)) {
-            try {
-                const { error: deleteError } = await supabase
-                    .from('members')
-                    .delete()
-                    .eq('id', memberToDelete.id);
-
-                if (deleteError) {
-                    console.error('Error deleting member:', deleteError);
-                    alert('Üye silinirken hata oluştu: ' + deleteError.message);
-                    return;
-                }
-
-                // Update local members array only after successful DB deletion
-                const newMembers = localMembers.filter((_, i) => i !== index);
-                setLocalMembers(newMembers);
-            } catch (err) {
-                console.error('Unexpected error during deletion:', err);
-                alert('Beklenmedik bir hata oluştu.');
+        if (window.confirm(`${memberToDelete.name} (@${memberToDelete.username}) adlı üyeyi kalıcı olarak silmek istediğinize emin misiniz?`)) {
+            const res = await deleteMembers([memberToDelete.id]);
+            if (!res.ok) {
+                alert('Üye silinirken hata oluştu: ' + (res.error || 'Bilinmeyen hata'));
+                return;
             }
+
+            setLocalMembers(prev => prev.filter((m) => m.id !== memberToDelete.id));
+            setSelectedMemberIds(prev => {
+                if (!prev.has(memberToDelete.id)) return prev;
+                const next = new Set(prev);
+                next.delete(memberToDelete.id);
+                return next;
+            });
         }
     };
 
@@ -682,28 +676,16 @@ const Dashboard: React.FC = () => {
         }
 
         if (window.confirm(`${count} seçili üyeyi kalıcı olarak silmek istediğinize emin misiniz?`)) {
-            try {
-                const selectedArray = Array.from(selectedMemberIds);
-
-                const { error: deleteError } = await supabase
-                    .from('members')
-                    .delete()
-                    .in('id', selectedArray);
-
-                if (deleteError) {
-                    console.error('Error in bulk deletion:', deleteError);
-                    alert('Toplu silme sırasında hata oluştu: ' + deleteError.message);
-                    return;
-                }
-
-                // Update local state
-                setLocalMembers(prev => prev.filter(m => !selectedMemberIds.has(m.id)));
-                setSelectedMemberIds(new Set());
-                alert('Seçili üyeler başarıyla silindi.');
-            } catch (err) {
-                console.error('Unexpected error in bulk delete:', err);
-                alert('Beklenmedik bir hata oluştu.');
+            const selectedArray = Array.from(selectedMemberIds);
+            const res = await deleteMembers(selectedArray);
+            if (!res.ok) {
+                alert('Toplu silme sırasında hata oluştu: ' + (res.error || 'Bilinmeyen hata'));
+                return;
             }
+
+            setLocalMembers(prev => prev.filter(m => !selectedMemberIds.has(m.id)));
+            setSelectedMemberIds(new Set());
+            alert('Seçili üyeler veritabanı ve kimlik doğrulama sisteminden başarıyla silindi.');
         }
     };
 
