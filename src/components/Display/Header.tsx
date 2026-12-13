@@ -1,12 +1,27 @@
 import React from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useExchange } from '../../hooks/useExchange';
 
 interface HeaderProps {
     shopName: string;
+    onLogoClick?: () => void;
 }
 
-const Header: React.FC<HeaderProps> = ({ shopName }) => {
-    const { isOffline, isStaleOrOffline, lastUpdated } = useExchange();
+const Header: React.FC<HeaderProps> = ({ shopName, onLogoClick }) => {
+    const { isOffline, isStaleOrOffline, lastUpdated, currentUser } = useExchange();
+    const navigate = useNavigate();
+
+    const handleLogoActivate = () => {
+        if (onLogoClick) {
+            onLogoClick();
+            return;
+        }
+        if (currentUser) {
+            navigate(currentUser.role === 'Admin' || currentUser.role === 'Yönetici' ? '/admin' : '/panel');
+        } else {
+            navigate('/login');
+        }
+    };
 
     return (
         <div style={{
@@ -46,17 +61,44 @@ const Header: React.FC<HeaderProps> = ({ shopName }) => {
                 </div>
             )}
 
-            {/* Decorative elements */}
-            <img src="./Kurmatiklogo_256.png" alt="Kurmatik Logo" className="header-logo" style={{
-                position: 'absolute',
-                left: '24px',
-                top: '50%',
-                transform: 'translateY(-50%)',
-                height: '75px',
-                width: 'auto',
-                objectFit: 'contain',
-                filter: 'drop-shadow(0 2px 4px rgba(0,0,0,0.5))'
-            }} />
+            {/* Sol üst Kurmatik logosu: Mobil ve dokunmatik cihazlardan kullanıcı girişi / panele geçiş */}
+            <button
+                type="button"
+                onClick={handleLogoActivate}
+                aria-label="Kullanıcı Girişi"
+                className="header-logo-btn"
+                style={{
+                    position: 'absolute',
+                    left: '24px',
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    background: 'transparent',
+                    border: 'none',
+                    padding: 0,
+                    margin: 0,
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    minWidth: '44px',
+                    minHeight: '44px',
+                    zIndex: 5,
+                    WebkitTapHighlightColor: 'transparent',
+                }}
+            >
+                <img
+                    src="./Kurmatiklogo_256.png"
+                    alt="Kurmatik Logo"
+                    className="header-logo"
+                    style={{
+                        height: '75px',
+                        width: 'auto',
+                        objectFit: 'contain',
+                        display: 'block',
+                        filter: 'drop-shadow(0 2px 4px rgba(0,0,0,0.5))'
+                    }}
+                />
+            </button>
 
             <h1 className="header-title" style={{
                 fontFamily: "'Playfair Display', serif",

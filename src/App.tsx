@@ -64,22 +64,26 @@ const DisplayScreen: React.FC = () => {
   const navigate = useNavigate();
   const { displaySettings, displayRates, currentUser } = context;
 
+  const goToLoginOrPanel = useCallback(() => {
+    if (currentUser) {
+      navigate(currentUser.role === 'Admin' || currentUser.role === 'Yönetici' ? '/admin' : '/panel');
+    } else {
+      navigate('/login');
+    }
+  }, [navigate, currentUser]);
+
   // Shortcut for Login / Panel: Ctrl + Space
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.code === 'Space' || e.key === ' ' || e.key === 'Spacebar')) {
         e.preventDefault();
         e.stopPropagation();
-        if (currentUser) {
-          navigate(currentUser.role === 'Admin' || currentUser.role === 'Yönetici' ? '/admin' : '/panel');
-        } else {
-          navigate('/login');
-        }
+        goToLoginOrPanel();
       }
     };
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [navigate, currentUser]);
+  }, [goToLoginOrPanel]);
 
   const visibleRates = useMemo(
     () => displayRates.filter((r) => r.isVisible !== false),
@@ -245,7 +249,7 @@ const DisplayScreen: React.FC = () => {
         zIndex: 10
       }} />
 
-      <Header shopName={userSettings.shopName} />
+      <Header shopName={userSettings.shopName} onLogoClick={goToLoginOrPanel} />
 
       <div className="main-content" style={{
         flex: 1,

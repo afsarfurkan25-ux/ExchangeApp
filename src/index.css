@@ -217,9 +217,12 @@ body {
   }
 
   /* Header scaling */
+  .header-logo-btn {
+    left: 12px !important;
+  }
+
   .header-logo {
     height: 40px !important;
-    left: 12px !important;
   }
 
   .header-title {

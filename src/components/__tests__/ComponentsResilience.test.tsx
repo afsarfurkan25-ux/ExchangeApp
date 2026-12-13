@@ -1,7 +1,7 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { ExchangeContext, ExchangeProvider, type ExchangeContextType, type Rate, type Settings, type TickerItem, type Member } from '../../context/ExchangeContext';
 import { useExchange } from '../../hooks/useExchange';
 import { NotificationProvider } from '../../context/NotificationContext';
@@ -621,5 +621,25 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
         });
         expect(prefRes.ok).toBe(false);
         expect(prefRes.error).toMatch(/Oturum yetkiniz/i);
+    });
+
+    it('Sol üst Kurmatik logosuna tıklandığında mobil/dokunmatik kullanıcıları giriş ekranına (/login) yönlendirir', () => {
+        const ctx = createMockContext({ currentUser: null });
+        render(
+            <ExchangeContext.Provider value={ctx}>
+                <NotificationProvider>
+                    <MemoryRouter initialEntries={['/']}>
+                        <Routes>
+                            <Route path="/" element={<Header shopName="MERKEZ SARRAFİYE" />} />
+                            <Route path="/login" element={<div data-testid="login-route">Sistem Girişi</div>} />
+                        </Routes>
+                    </MemoryRouter>
+                </NotificationProvider>
+            </ExchangeContext.Provider>
+        );
+
+        const logoBtn = screen.getByRole('button', { name: 'Kullanıcı Girişi' });
+        fireEvent.click(logoBtn);
+        expect(screen.getByTestId('login-route').textContent).toBe('Sistem Girişi');
     });
 });
