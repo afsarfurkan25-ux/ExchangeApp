@@ -1,4 +1,4 @@
-import { supabase, supabaseUrl, supabaseKey } from '../supabaseClient';
+import { supabase } from '../supabaseClient';
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import React, { useState, useEffect, type ReactNode, createContext, useMemo, useCallback, useRef } from 'react';
 import { onMemberLogin, onMemberLogout, escapeHtml } from '../lib/authHelpers';
@@ -393,14 +393,23 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
 
                     // "Beni Hatırla" seçilmemişse ve tarayıcı/uygulama tamamen kapatılıp yeniden açılmışsa oturumu sonlandır
                     if (!isPersistent && !tabAlive) {
-                        onMemberLogout(savedUser, sessionId).catch(() => {});
-                        await supabase.auth?.signOut?.().catch(() => {});
+                        await onMemberLogout(savedUser, sessionId).catch(() => {});
+                        await supabase.auth?.signOut?.({ scope: 'local' }).catch(() => {});
+                        accessTokenRef.current = null;
                         localStorage.removeItem('currentUser');
                         localStorage.removeItem('currentSessionId');
                         localStorage.removeItem('kurmatik_session_persistent');
                         setCurrentUser(null);
                         setIsAuthChecking(false);
                         return;
+                    }
+
+                    // F5 / sayfa yenilemesinde RLS sorgularından önce Supabase Auth JWT oturumunun yüklenmesini bekle
+                    if (typeof supabase.auth?.getSession === 'function') {
+                        const { data: authSession } = await supabase.auth.getSession().catch(() => ({ data: null }));
+                        if (authSession?.session?.access_token) {
+                            accessTokenRef.current = authSession.session.access_token;
+                        }
                     }
 
                     // Çevrimiçiyken üyenin güncel durumunu ve rolünü doğrula (Pasif yapılmışsa anında düşür)
@@ -413,8 +422,9 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
 
                         if (!memberErr && liveMember) {
                             if (liveMember.status === 'Pasif') {
-                                onMemberLogout(savedUser, sessionId).catch(() => {});
-                                await supabase.auth?.signOut?.().catch(() => {});
+                                await onMemberLogout(savedUser, sessionId).catch(() => {});
+                                await supabase.auth?.signOut?.({ scope: 'local' }).catch(() => {});
+                                accessTokenRef.current = null;
                                 localStorage.removeItem('currentUser');
                                 localStorage.removeItem('currentSessionId');
                                 localStorage.removeItem('kurmatik_session_persistent');
@@ -453,6 +463,8 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                                 setCurrentUser(savedUser);
                                 await loadPreferencesForMember(savedUser);
                             } else {
+                                await supabase.auth?.signOut?.({ scope: 'local' }).catch(() => {});
+                                accessTokenRef.current = null;
                                 localStorage.removeItem('currentUser');
                                 localStorage.removeItem('currentSessionId');
                                 localStorage.removeItem('kurmatik_session_persistent');
@@ -464,7 +476,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                             sessionStorage.setItem('kurmatik_tab_alive', '1');
                             setCurrentUser(savedUser);
                             await loadPreferencesForMember(savedUser);
-                        } else if (isPersistent) {
+                        } else if (isPersistent || tabAlive) {
                             sessionStorage.setItem('kurmatik_tab_alive', '1');
                             setCurrentUser(savedUser);
                             await loadPreferencesForMember(savedUser);
@@ -477,7 +489,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                             sessionStorage.removeItem('kurmatik_tab_alive');
                             setCurrentUser(null);
                         }
-                    } else if (isPersistent) {
+                    } else if (isPersistent || tabAlive) {
                         sessionStorage.setItem('kurmatik_tab_alive', '1');
                         setCurrentUser(savedUser);
                         await loadPreferencesForMember(savedUser);
@@ -827,35 +839,6 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             window.removeEventListener('online', handleNetworkOnline);
         };
     }, [refreshCore]);
-
-    // Sekme / Pencere kapatılırken yalnızca kendi oturumunu yetkili JWT ile kapat
-    useEffect(() => {
-        const handleBeforeUnload = () => {
-            const sessionId = localStorage.getItem('currentSessionId');
-            const isPersistent = localStorage.getItem('kurmatik_session_persistent') === 'true';
-            if (!sessionId || isPersistent) return;
-
-            const bearerToken = accessTokenRef.current || supabaseKey;
-
-            try {
-                fetch(`${supabaseUrl}/rest/v1/user_sessions?id=eq.${encodeURIComponent(sessionId)}`, {
-                    method: 'PATCH',
-                    keepalive: true,
-                    headers: {
-                        'Content-Type': 'application/json',
-                        apikey: supabaseKey,
-                        Authorization: `Bearer ${bearerToken}`,
-                    },
-                    body: JSON.stringify({ is_active: false, logout_time: new Date().toISOString() }),
-                }).catch(() => {});
-            } catch {
-                // ignore unload errors
-            }
-        };
-
-        window.addEventListener('beforeunload', handleBeforeUnload);
-        return () => window.removeEventListener('beforeunload', handleBeforeUnload);
-    }, []);
 
     // ─── Merkez Ayarlar (YALNIZCA Admin / Yönetici) ──────────────────────────
     const updateSettings = useCallback(async (newSettings: Settings): Promise<boolean> => {
@@ -1666,7 +1649,8 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             }
         }
 
-        await supabase.auth.signOut().catch(() => {});
+        await supabase.auth?.signOut?.({ scope: 'local' }).catch(() => {});
+        accessTokenRef.current = null;
         setCurrentUser(null);
         setMemberPreferences(null);
         localStorage.removeItem('currentUser');

@@ -15,6 +15,7 @@ import Dashboard from '../Admin/Dashboard';
 
 // Supabase ağ isteklerini izole et (gerçek veritabanına dokunmadan çökmezlik ve güvenlik testi)
 const mockRpc = vi.fn();
+const mockSignOut = vi.fn().mockResolvedValue({ error: null });
 const mockMemberLookupRow = { current: null as Record<string, unknown> | null };
 
 vi.mock('../../supabaseClient', () => {
@@ -55,10 +56,11 @@ vi.mock('../../supabaseClient', () => {
             }),
             removeChannel: () => Promise.resolve('ok'),
             auth: {
+                getSession: () => Promise.resolve({ data: { session: null }, error: null }),
                 onAuthStateChange: () => ({ data: { subscription: { unsubscribe: () => {} } } }),
                 signInWithPassword: () => Promise.resolve({ data: { user: null, session: null }, error: null }),
                 signUp: () => Promise.resolve({ data: { user: null }, error: null }),
-                signOut: () => Promise.resolve({ error: null }),
+                signOut: (...args: unknown[]) => mockSignOut(...args),
                 resetPasswordForEmail: () => Promise.resolve({ data: {}, error: null }),
                 updateUser: () => Promise.resolve({ data: {}, error: null }),
             },
@@ -139,6 +141,7 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
         localStorage.clear();
         sessionStorage.clear();
         mockRpc.mockReset();
+        mockSignOut.mockClear();
         mockMemberLookupRow.current = null;
         vi.spyOn(window, 'alert').mockImplementation(() => {});
     });
@@ -476,5 +479,68 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
         });
         expect(lockedRes.success).toBe(false);
         expect(lockedRes.error).toMatch(/Çok fazla başarısız giriş denemesi/i);
+    });
+
+    it('STRESS-01: "Beni Hatırla" seçilmeden yapılan girişte F5 (sayfa yenileme) oturumu DÜŞÜRMEZ; tarayıcı tamamen kapatılıp açıldığında ise sonlandırır ve çıkış yerel (scope: local) çalışır', async () => {
+        const savedAdmin: Member = {
+            id: '11111111-1111-1111-1111-111111111111',
+            name: 'Merkez Admin',
+            username: 'admin',
+            password: '',
+            role: 'Admin',
+            status: 'Aktif',
+        };
+
+        // "Beni Hatırla" kapalı (kurmatik_session_persistent yok), ancak aktif sekme açık (kurmatik_tab_alive = '1')
+        localStorage.setItem('currentUser', JSON.stringify(savedAdmin));
+        localStorage.setItem('currentSessionId', '22222222-2222-2222-2222-222222222222');
+        sessionStorage.setItem('kurmatik_tab_alive', '1');
+
+        // F5 basıldığında tarayıcının tetiklediği beforeunload olayı oturumu bozmamalı
+        window.dispatchEvent(new Event('beforeunload'));
+
+        const box = { ctx: null as ExchangeContextType | null };
+        const SessionProbe: React.FC = () => {
+            const ctx = useExchange();
+            React.useEffect(() => {
+                box.ctx = ctx;
+            }, [ctx]);
+            if (ctx.isAuthChecking) return <div data-testid="auth-state">checking</div>;
+            return <div data-testid="auth-state">{ctx.currentUser ? ctx.currentUser.username : 'guest'}</div>;
+        };
+
+        const view = render(
+            <ExchangeProvider>
+                <SessionProbe />
+            </ExchangeProvider>
+        );
+
+        await waitFor(() => {
+            expect(screen.getByTestId('auth-state').textContent).toBe('admin');
+        });
+
+        // Çıkış yapıldığında global iptal yerine scope: 'local' ile temiz kapanmalı
+        await act(async () => {
+            await box.ctx!.logoutUser();
+        });
+        expect(mockSignOut).toHaveBeenCalledWith({ scope: 'local' });
+        expect(screen.getByTestId('auth-state').textContent).toBe('guest');
+        view.unmount();
+
+        // Şimdi "Beni Hatırla" kapalıyken tarayıcı tamamen kapatılıp yeniden açılmış olsun (sessionStorage boş)
+        localStorage.setItem('currentUser', JSON.stringify(savedAdmin));
+        localStorage.setItem('currentSessionId', '22222222-2222-2222-2222-222222222222');
+        sessionStorage.clear();
+
+        render(
+            <ExchangeProvider>
+                <SessionProbe />
+            </ExchangeProvider>
+        );
+
+        await waitFor(() => {
+            expect(screen.getByTestId('auth-state').textContent).toBe('guest');
+        });
+        expect(localStorage.getItem('currentUser')).toBeNull();
     });
 });
