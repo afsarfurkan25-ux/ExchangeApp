@@ -64,10 +64,12 @@ const DisplayScreen: React.FC = () => {
   const navigate = useNavigate();
   const { displaySettings, displayRates, currentUser } = context;
 
-  // Shortcut for Login / Panel: Alt + L
+  // Shortcut for Login / Panel: Alt + Space
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.altKey && e.key.toLowerCase() === 'l') {
+      if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'Space' || e.key === ' ' || e.key === 'Spacebar')) {
+        e.preventDefault();
+        e.stopPropagation();
         if (currentUser) {
           navigate(currentUser.role === 'Admin' || currentUser.role === 'Yönetici' ? '/admin' : '/panel');
         } else {
@@ -75,8 +77,8 @@ const DisplayScreen: React.FC = () => {
         }
       }
     };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
   }, [navigate, currentUser]);
 
   const visibleRates = useMemo(
@@ -367,31 +369,18 @@ const DisplayScreen: React.FC = () => {
         </button>
 
         <span
-          tabIndex={0}
-          role="button"
-          data-tv-focusable="true"
           style={{
             fontSize: '11px',
             fontWeight: 700,
-            color: currentUser ? '#F5D56E' : 'rgba(212, 167, 49, 0.5)',
+            color: 'rgba(212, 167, 49, 0.5)',
             letterSpacing: '3px',
             textTransform: 'uppercase',
-            cursor: 'pointer',
-            position: 'relative',
-            zIndex: 9999,
+            userSelect: 'none',
             padding: '10px',
-            borderRadius: '6px',
           }}
           className="footer-info-text"
-          onClick={() => {
-            if (currentUser) {
-              navigate(currentUser.role === 'Admin' || currentUser.role === 'Yönetici' ? '/admin' : '/panel');
-            } else {
-              navigate('/login');
-            }
-          }}
         >
-          {currentUser ? `⚙ YÖNETİM PANELİNE GİT (${currentUser.name})` : 'FİYATLAR BİLGİ AMAÇLIDIR'}
+          FİYATLAR BİLGİ AMAÇLIDIR
         </span>
 
         <button

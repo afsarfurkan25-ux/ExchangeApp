@@ -269,6 +269,11 @@ function createWindow() {
         }
     });
 
+    // Windows üzerinde Alt+Space basıldığında işletim sistemi pencere menüsünün açılmasını engelle (React panel kısayolu çalışsın)
+    mainWindow.on('system-context-menu', (event) => {
+        event.preventDefault();
+    });
+
     // ─── YEREL KLAVYE KISAYOLLARI ────────────────────────────────────────────
     mainWindow.webContents.on('before-input-event', (event, input) => {
         if (!mainWindow) return;
