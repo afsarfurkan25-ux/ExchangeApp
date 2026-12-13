@@ -134,12 +134,19 @@ const statusTimer = setInterval(() => {
     log.info('Durum:', JSON.stringify(registry.summary()));
 }, config.statusLogMs);
 
+// STRESS-14: Her 15 dakikada bir yetim oturumları ve 90 günü aşan logları service_role üzerinden temizle
+writer.runMaintenanceCleanup();
+const cleanupTimer = setInterval(() => {
+    writer.runMaintenanceCleanup();
+}, 15 * 60 * 1000);
+
 const shutdown = async (signal) => {
     if (shuttingDown) return;
     shuttingDown = true;
     log.info(`${signal} alındı, bekleyen kurlar yazılıp kapatılıyor...`);
     clearInterval(heartbeatTimer);
     clearInterval(statusTimer);
+    clearInterval(cleanupTimer);
     if (healthServer) {
         healthServer.close();
         healthServer = null;

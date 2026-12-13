@@ -1,7 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
 
-const envUrl = import.meta.env.VITE_SUPABASE_URL;
-const envKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
+const envUrl = typeof import.meta.env.VITE_SUPABASE_URL === 'string' ? import.meta.env.VITE_SUPABASE_URL.trim() : import.meta.env.VITE_SUPABASE_URL;
+const envKey = typeof import.meta.env.VITE_SUPABASE_ANON_KEY === 'string' ? import.meta.env.VITE_SUPABASE_ANON_KEY.trim() : import.meta.env.VITE_SUPABASE_ANON_KEY;
 
 if ((envUrl && !envKey) || (!envUrl && envKey)) {
     throw new Error(

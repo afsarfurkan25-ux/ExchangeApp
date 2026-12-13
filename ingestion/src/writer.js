@@ -38,8 +38,20 @@ export function createWriter(registry) {
         return inFlightPromise;
     };
 
+    const runMaintenanceCleanup = async () => {
+        try {
+            const { error } = await supabase.rpc('cleanup_stale_sessions_and_logs');
+            if (error && error.code !== 'PGRST202' && error.code !== '42883') {
+                log.warn('Periyodik oturum/log temizlik uyarısı:', error.message);
+            }
+        } catch (err) {
+            log.warn('Periyodik temizlik çağrısı hatası:', err.message);
+        }
+    };
+
     return {
         start: () => { timer = setInterval(flush, config.writeIntervalMs); },
+        runMaintenanceCleanup,
         stop: async () => {
             if (timer) clearInterval(timer);
             timer = null;

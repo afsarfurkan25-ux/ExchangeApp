@@ -5,6 +5,7 @@ import {
     validateRateList,
     calculateMarginedPrice,
     applyMemberIsolationToRates,
+    detectSuspiciousPriceDrops,
     type MemberShopPreferences,
 } from './priceGuard';
 import type { Rate } from '../context/ExchangeContext';
@@ -99,5 +100,24 @@ describe('Price Guard — Sıfır Hata Matematiksel Fiyat Koruması', () => {
         // Merkez kurlar kesinlikle değişmeden kalır!
         expect(centralRates[0].buy).toBe('3000.00');
         expect(centralRates[0].sell).toBe('3100.00');
+    });
+
+    it('STRESS-08: Tekil Türkçe binlik noktasını (51.500 -> 51.50 TL tuzağı) ve >%50 ani fiyat düşüşünü yakalar', () => {
+        const prev: Rate[] = [
+            { id: 1, name: 'Tam Altın', buy: '50500.00', sell: '51500.00', type: 'gold' },
+        ];
+        const dotTrap: Rate[] = [
+            { id: 1, name: 'Tam Altın', buy: '50.500', sell: '51.500', type: 'gold' },
+        ];
+        const warnings1 = detectSuspiciousPriceDrops(dotTrap, prev);
+        expect(warnings1.length).toBe(1);
+        expect(warnings1[0]).toContain('51.500');
+
+        const missingZero: Rate[] = [
+            { id: 1, name: 'Tam Altın', buy: '5050', sell: '5150', type: 'gold' },
+        ];
+        const warnings2 = detectSuspiciousPriceDrops(missingZero, prev);
+        expect(warnings2.length).toBe(1);
+        expect(warnings2[0]).toContain('%50');
     });
 });

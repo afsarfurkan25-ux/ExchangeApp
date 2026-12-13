@@ -30,6 +30,8 @@ describe('Ingestion Veri Doğrulama, Anomali Engelleme ve Bayatlık (Stale) Koru
         const batch = [
             { symbol: 'USDTRY', bid: 45, ask: 44, timestamp_utc: nowTs },       // bid > ask
             { symbol: 'EURTRY', bid: 0, ask: 50, timestamp_utc: nowTs },        // sıfır
+            { symbol: 'EURTRY', bid: 0.00001, ask: 0.00002, timestamp_utc: nowTs }, // alt-eşik toz değer (STRESS-08)
+            { symbol: 'toString', bid: 34, ask: 35, timestamp_utc: nowTs },     // Object.prototype zinciri (STRESS-08)
             { symbol: 'GBPTRY', bid: 30, ask: 55, timestamp_utc: nowTs },       // %45 makas > %5
             { symbol: 'CEYREK_YENI', bid: 5000, ask: 5050, timestamp_utc: '0001-01-01T00:00:00Z' }, // sahte tarih
             { symbol: 'DS_ALTIN', bid: 7000, ask: 7020, timestamp_utc: nowTs }, // DS_ kopyası
@@ -37,8 +39,8 @@ describe('Ingestion Veri Doğrulama, Anomali Engelleme ve Bayatlık (Stale) Koru
 
         const { accepted, rejected } = normalizeBatch(batch, 'altinapi-rest');
         expect(accepted.length).toBe(0);
-        // DS_ kopyası sessizce elenir, diğer 4 anomali raporlanır
-        expect(rejected.length).toBe(4);
+        // DS_ kopyası ve haritada olmayan 'toString' sessizce elenir, diğer 5 anomali raporlanır
+        expect(rejected.length).toBe(5);
     });
 
     it('Registry aşırı fiyat sıçramasını (>%15 flash-crash) reddeder ve bayatlayan veriyi otomatik işaretler', () => {
