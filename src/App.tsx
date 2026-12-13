@@ -64,10 +64,10 @@ const DisplayScreen: React.FC = () => {
   const navigate = useNavigate();
   const { displaySettings, displayRates, currentUser } = context;
 
-  // Shortcut for Login / Panel: Alt + Space
+  // Shortcut for Login / Panel: Ctrl + Space
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'Space' || e.key === ' ' || e.key === 'Spacebar')) {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.code === 'Space' || e.key === ' ' || e.key === 'Spacebar')) {
         e.preventDefault();
         e.stopPropagation();
         if (currentUser) {
