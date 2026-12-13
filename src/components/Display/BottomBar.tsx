@@ -106,13 +106,21 @@ const BottomBar: React.FC<BottomBarProps> = ({
                 </div>
             </div>
 
-            {/* Ticker - Takes remaining space */}
-            <div style={{ flex: 1, overflow: 'hidden' }}>
+            {/* Ticker - Takes remaining space (STRESS-09: minWidth:0 + contain:content + yumuşak kenar maskesi ile sağ logoya taşmayı kesin önler) */}
+            <div style={{
+                flex: 1,
+                minWidth: 0,
+                overflow: 'hidden',
+                position: 'relative',
+                contain: 'content',
+                WebkitMaskImage: 'linear-gradient(to right, transparent 0px, #000 20px, #000 calc(100% - 24px), transparent 100%)',
+                maskImage: 'linear-gradient(to right, transparent 0px, #000 20px, #000 calc(100% - 24px), transparent 100%)',
+            }}>
                 <Ticker />
             </div>
 
             {/* Brand */}
-            <div className="bottom-bar-brand" style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0 }}>
+            <div className="bottom-bar-brand" style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0, position: 'relative', zIndex: 2, paddingLeft: '6px' }}>
                 <img src="./Kurmatiklogo_256.png" alt="kurmatik.net" style={{
                     height: '28px',
                     width: 'auto',
