@@ -72,10 +72,17 @@
   "build": {
     "appId": "com.kurmatik.exchangeapp",
     "productName": "Kurmatik Exchange",
+    "electronLanguages": [
+      "tr",
+      "en-US"
+    ],
     "files": [
       "dist/**/*",
+      "!dist/**/*.map",
       "electron/**/*",
       "public/**/*",
+      "!**/*.d.ts",
+      "!**/*.md",
       "!node_modules/@capacitor/**/*",
       "package.json"
     ],
@@ -104,7 +111,8 @@
       "uninstallerIcon": "public/Kurmatiklogo.ico",
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Kurmatik Exchange"
+      "shortcutName": "Kurmatik Exchange",
+      "include": "build/installer.nsh"
     },
     "publish": {
       "provider": "generic",

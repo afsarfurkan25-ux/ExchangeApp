@@ -35,12 +35,16 @@ let Store = null;
 let storeInitPromise = null;
 let mainWindow = null;
 let tray = null;
+let currentStartUrl = '';
 let blockerId;
 let powerWatchdogTimer = null;
 let unresponsiveTimer = null;
+let unresponsiveHardTimer = null;
 let rendererCrashCount = 0;
 let lastRendererCrashMs = 0;
 const CRASH_BACKOFF_MS = [1000, 3000, 8000, 15000, 30000];
+const ALLOWED_STORE_KEY_RE = /^(rates|tickerItems|settings|liveMarketRates|lastSyncedAt|autoStartEnabled|member_prefs_[A-Za-z0-9_-]{1,80})$/;
+const MAX_STORE_VALUE_BYTES = 512 * 1024;
 
 async function initStore() {
     if (Store) return Store;
@@ -84,7 +88,39 @@ function isAllowedAppNavigation(targetUrl, appStartUrl) {
     }
 }
 
+function isTrustedIpcSender(event) {
+    try {
+        const senderUrl = event?.senderFrame?.url || event?.sender?.getURL?.() || '';
+        if (!senderUrl || !currentStartUrl) return false;
+        return isAllowedAppNavigation(senderUrl, currentStartUrl);
+    } catch {
+        return false;
+    }
+}
+
+function isPortableOrUnpackedExe() {
+    const exePath = (app.getPath('exe') || '').toLowerCase();
+    return exePath.includes('win-unpacked') || exePath.includes('build-release');
+}
+
+function applyAutoStartSetting(enabled) {
+    if (!app.isPackaged || isPortableOrUnpackedExe()) return;
+    try {
+        app.setLoginItemSettings({
+            openAtLogin: Boolean(enabled),
+            path: app.getPath('exe'),
+        });
+    } catch (err) {
+        log.warn('Failed to update login item settings:', err.message);
+    }
+}
+
 function openSafeExternal(targetUrl) {
+    // Kiosk vitrin modunda dış tarayıcı (Edge/Chrome) penceresinin vitrinin üstüne açılmasını engelle
+    if (!isDev && mainWindow && !mainWindow.isDestroyed() && mainWindow.isKiosk()) {
+        log.info('Suppressed external browser popup in Kiosk mode:', targetUrl);
+        return;
+    }
     try {
         const parsed = new URL(targetUrl);
         if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
@@ -115,15 +151,22 @@ function createWindow() {
         webPreferences: {
             nodeIntegration: false,
             contextIsolation: true,
+            sandbox: true,
             webSecurity: true,
+            devTools: isDev,
             preload: path.join(__dirname, 'preload.js'),
         },
     });
+
+    if (!isDev) {
+        Menu.setApplicationMenu(null);
+    }
 
     // Boşluk, Türkçe karakter ve '#' içeren Windows kurulum yolları için RFC uyumlu file:// URL
     const startUrl = isDev
         ? 'http://localhost:5173'
         : pathToFileURL(path.join(__dirname, '../dist/index.html')).href;
+    currentStartUrl = startUrl;
 
     mainWindow.loadURL(startUrl);
 
@@ -192,12 +235,26 @@ function createWindow() {
     mainWindow.on('unresponsive', () => {
         log.warn('Main window became unresponsive; scheduling recovery reload...');
         if (unresponsiveTimer) clearTimeout(unresponsiveTimer);
+        if (unresponsiveHardTimer) clearTimeout(unresponsiveHardTimer);
         unresponsiveTimer = setTimeout(() => {
             unresponsiveTimer = null;
             if (!app.isQuitting && mainWindow && !mainWindow.isDestroyed()) {
                 mainWindow.reload();
             }
         }, 5000);
+        // 2. Kademe: Sonsuz döngü nedeniyle reload() 15 sn içinde yanıt vermezse renderer sürecini zorla yenile
+        unresponsiveHardTimer = setTimeout(() => {
+            unresponsiveHardTimer = null;
+            if (!app.isQuitting && mainWindow && !mainWindow.isDestroyed()) {
+                log.error('Renderer still unresponsive after 15s; forcing renderer process restart...');
+                try {
+                    mainWindow.webContents.forcefullyCrashRenderer();
+                } catch {
+                    mainWindow.destroy();
+                    createWindow();
+                }
+            }
+        }, 15000);
     });
 
     mainWindow.on('responsive', () => {
@@ -206,18 +263,24 @@ function createWindow() {
             unresponsiveTimer = null;
             log.info('Main window became responsive again; cancelled reload.');
         }
+        if (unresponsiveHardTimer) {
+            clearTimeout(unresponsiveHardTimer);
+            unresponsiveHardTimer = null;
+        }
     });
 
     // ─── YEREL KLAVYE KISAYOLLARI ────────────────────────────────────────────
     mainWindow.webContents.on('before-input-event', (event, input) => {
         if (!mainWindow) return;
 
-        // F11 → Tam Ekran / Kiosk Aç-Kapat (Escape tuşu React modalları ve TV navigasyonuna bırakıldı)
+        // Kiosk modunda F11 ile yetkisiz masaüstüne çıkışı engelle (yalnızca geliştirme modunda veya Sistem Tepsisinden değiştirilir)
         if (input.type === 'keyDown' && input.key === 'F11') {
-            const nextState = !mainWindow.isFullScreen();
-            mainWindow.setKiosk(nextState);
-            mainWindow.setAlwaysOnTop(nextState);
-            mainWindow.setFullScreen(nextState);
+            if (isDev || !mainWindow.isKiosk()) {
+                const nextState = !mainWindow.isFullScreen();
+                mainWindow.setKiosk(nextState);
+                mainWindow.setAlwaysOnTop(nextState);
+                mainWindow.setFullScreen(nextState);
+            }
             event.preventDefault();
         }
 
@@ -256,6 +319,10 @@ function createWindow() {
             clearTimeout(unresponsiveTimer);
             unresponsiveTimer = null;
         }
+        if (unresponsiveHardTimer) {
+            clearTimeout(unresponsiveHardTimer);
+            unresponsiveHardTimer = null;
+        }
         mainWindow = null;
         if (blockerId !== undefined && powerSaveBlocker.isStarted(blockerId)) {
             powerSaveBlocker.stop(blockerId);
@@ -272,6 +339,7 @@ function createTray() {
         const iconPath = path.join(__dirname, iconFile);
         tray = new Tray(iconPath);
 
+        const autoStartEnabled = Store ? Store.get('autoStartEnabled', true) !== false : true;
         const contextMenu = Menu.buildFromTemplate([
             {
                 label: 'Göster',
@@ -283,7 +351,7 @@ function createTray() {
                 },
             },
             {
-                label: 'Tam Ekran (F11)',
+                label: 'Tam Ekran / Kiosk Modu',
                 click: () => {
                     if (mainWindow && !mainWindow.isDestroyed()) {
                         const nextState = !mainWindow.isFullScreen();
@@ -291,6 +359,18 @@ function createTray() {
                         mainWindow.setAlwaysOnTop(nextState);
                         mainWindow.setFullScreen(nextState);
                     }
+                },
+            },
+            {
+                label: 'Windows Başlangıcında Çalıştır',
+                type: 'checkbox',
+                checked: autoStartEnabled,
+                click: (menuItem) => {
+                    const nextVal = Boolean(menuItem.checked);
+                    if (Store) {
+                        try { Store.set('autoStartEnabled', nextVal); } catch { /* ignore */ }
+                    }
+                    applyAutoStartSetting(nextVal);
                 },
             },
             { type: 'separator' },
@@ -327,8 +407,21 @@ app.on('second-instance', () => {
     }
 });
 
+app.on('child-process-gone', (_event, details) => {
+    if (app.isQuitting || details.reason === 'clean-exit') return;
+    log.error(`Child process gone (${details.type}):`, details.reason, details.exitCode);
+    if (details.type === 'GPU') {
+        setTimeout(() => {
+            if (!app.isQuitting && mainWindow && !mainWindow.isDestroyed()) {
+                log.info('Recovering window display after GPU process crash...');
+                mainWindow.reload();
+            }
+        }, 1500);
+    }
+});
+
 app.whenReady().then(async () => {
-    await initStore();
+    const store = await initStore();
 
     createWindow();
     createTray();
@@ -341,14 +434,8 @@ app.whenReady().then(async () => {
     }, 300_000);
 
     if (app.isPackaged) {
-        try {
-            app.setLoginItemSettings({
-                openAtLogin: true,
-                path: app.getPath('exe'),
-            });
-        } catch (err) {
-            log.warn('Failed to set login item settings:', err.message);
-        }
+        const autoStartEnabled = store ? store.get('autoStartEnabled', true) !== false : true;
+        applyAutoStartSetting(autoStartEnabled);
         setupAutoUpdater();
     }
 
@@ -393,11 +480,15 @@ app.on('will-quit', () => {
     }
 });
 
-// IPC communication (doğrulanmış ve hata korumalı)
-ipcMain.handle('get-app-version', () => app.getVersion());
+// IPC communication (beyaz liste, gönderici çerçeve ve 512 KB boyut korumalı — STRESS-06)
+ipcMain.handle('get-app-version', (event) => {
+    if (!isTrustedIpcSender(event)) return '';
+    return app.getVersion();
+});
 
-ipcMain.handle('store-get', async (_event, key) => {
-    if (typeof key !== 'string' || key.length === 0) return null;
+ipcMain.handle('store-get', async (event, key) => {
+    if (!isTrustedIpcSender(event)) return null;
+    if (typeof key !== 'string' || !ALLOWED_STORE_KEY_RE.test(key)) return null;
     try {
         const store = await initStore();
         return store ? store.get(key, null) : null;
@@ -407,9 +498,15 @@ ipcMain.handle('store-get', async (_event, key) => {
     }
 });
 
-ipcMain.handle('store-set', async (_event, key, value) => {
-    if (typeof key !== 'string' || key.length === 0 || value === undefined) return false;
+ipcMain.handle('store-set', async (event, key, value) => {
+    if (!isTrustedIpcSender(event)) return false;
+    if (typeof key !== 'string' || !ALLOWED_STORE_KEY_RE.test(key) || value === undefined) return false;
     try {
+        const serialized = JSON.stringify(value);
+        if (typeof serialized !== 'string' || Buffer.byteLength(serialized, 'utf8') > MAX_STORE_VALUE_BYTES) {
+            log.warn('Blocked oversized store-set payload for key:', key);
+            return false;
+        }
         const store = await initStore();
         if (store) {
             store.set(key, value);
