@@ -15,6 +15,7 @@ function startMainProcess() {
 // ─── ERKEN LOGLAMA (Program Files salt-okunur hatasını önler) ────────────────
 log.transports.file.resolvePathFn = () => path.join(app.getPath('userData'), 'logs/main.log');
 log.transports.file.level = 'info';
+log.transports.file.maxSize = 5 * 1024 * 1024; // 5 MB otomatik log rotasyonu (7/24 kiosk disk şişmesini önler)
 log.info('--- Application Startup ---');
 log.info('App Path:', app.getAppPath());
 log.info('User Data Path:', app.getPath('userData'));

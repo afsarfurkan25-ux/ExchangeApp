@@ -91,7 +91,8 @@
           ]
         }
       ],
-      "icon": "public/Kurmatiklogo.ico"
+      "icon": "public/Kurmatiklogo.ico",
+      "verifyUpdateCodeSignature": false
     },
     "nsis": {
       "oneClick": false,
@@ -106,9 +107,8 @@
       "shortcutName": "Kurmatik Exchange"
     },
     "publish": {
-      "provider": "github",
-      "owner": "afsarfurkan25-ux",
-      "repo": "ExchangeApp"
+      "provider": "generic",
+      "url": "https://kurmatik.net/indir"
     }
   },
   "overrides": {

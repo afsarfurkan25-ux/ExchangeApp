@@ -1,6 +1,8 @@
 const { autoUpdater } = require('electron-updater');
 const log = require('electron-log');
 
+const SELF_HOSTED_UPDATE_URL = 'https://kurmatik.net/indir';
+
 let updateCheckTimer = null;
 let maintenanceWindowTimer = null;
 let pendingUpdateReady = false;
@@ -18,14 +20,22 @@ function tryInstallInMaintenanceWindow() {
 }
 
 function setupAutoUpdater() {
-    log.info('Setting up background auto-updater...');
+    log.info('Setting up background auto-updater (feed:', SELF_HOSTED_UPDATE_URL + ')');
 
-    autoUpdater.logger = log;
-    if (autoUpdater.logger?.transports?.file) {
-        autoUpdater.logger.transports.file.level = 'info';
-    }
+    // electron-updater dahili yığın izi (stack-trace) spam'ini kapat; yalnızca aşağıdaki tek satırlık özet logları yaz
+    autoUpdater.logger = null;
     autoUpdater.autoDownload = true;
     autoUpdater.autoInstallOnAppQuit = true;
+    autoUpdater.disableWebInstaller = true;
+
+    try {
+        autoUpdater.setFeedURL({
+            provider: 'generic',
+            url: SELF_HOSTED_UPDATE_URL,
+        });
+    } catch (err) {
+        log.warn('Auto-updater feed configuration warning:', err?.message || err);
+    }
 
     if (!listenersAttached) {
         listenersAttached = true;
@@ -43,7 +53,8 @@ function setupAutoUpdater() {
         });
 
         autoUpdater.on('error', (err) => {
-            log.warn('Auto-updater warning (non-fatal): ' + (err?.message || err));
+            const firstLine = String(err?.message || err || 'Unknown updater error').split('\n')[0];
+            log.warn('Auto-updater warning (non-fatal): ' + firstLine);
         });
 
         autoUpdater.on('download-progress', (progressObj) => {
@@ -67,10 +78,12 @@ function setupAutoUpdater() {
         if (pendingUpdateReady) return;
         try {
             autoUpdater.checkForUpdates().catch((err) => {
-                log.warn('Background update check skipped:', err?.message || err);
+                const firstLine = String(err?.message || err || 'skipped').split('\n')[0];
+                log.warn('Background update check skipped:', firstLine);
             });
         } catch (err) {
-            log.warn('Auto-updater invocation error:', err?.message || err);
+            const firstLine = String(err?.message || err || 'error').split('\n')[0];
+            log.warn('Auto-updater invocation error:', firstLine);
         }
     };
 
