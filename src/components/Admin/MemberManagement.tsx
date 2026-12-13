@@ -47,7 +47,7 @@ interface MemberManagementProps {
     handleSelectAll: (filtered: Member[]) => void;
     getRoleColor: (role: string) => { bg: string; text: string; border: string };
     getInitials: (name: string) => string;
-    updateMemberPassword: (memberId: string, newPassword: string) => Promise<boolean>;
+    updateMemberPassword: (memberId: string, newPassword: string, oldEmail?: string) => Promise<boolean>;
 }
 
 const AVATAR_COLORS = ['#D4AF37', '#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#ef4444'];
@@ -369,6 +369,10 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
                                         if (editPwNew !== editPwConfirm) { setEditPwError('Şifreler eşleşmiyor.'); return; }
                                     }
                                     setEditPwSaving(true);
+                                    const prevMember = localMembers.find(m => m.id === editMemberId);
+                                    const oldEmail = (prevMember?.email && prevMember.email.trim())
+                                        ? prevMember.email.trim()
+                                        : `${prevMember?.username || editUsername.trim()}@kurmatik.local`;
                                     const { data: updRows, error: updErr } = await supabase
                                         .from('members')
                                         .update({
@@ -395,8 +399,16 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
                                         setLocalMembers(newMembers);
                                     }
                                     if (editPwNew) {
-                                        const ok = await updateMemberPassword(editMemberId!, editPwNew);
+                                        const ok = await updateMemberPassword(editMemberId!, editPwNew, oldEmail);
                                         if (!ok) { setEditPwError('Şifre güncellenirken hata oluştu.'); setEditPwSaving(false); return; }
+                                    } else if (prevMember && prevMember.username !== editUsername.trim() && typeof supabase.rpc === 'function') {
+                                        await Promise.resolve(
+                                            supabase.rpc('sync_auth_user_credentials', {
+                                                p_member_id: editMemberId!,
+                                                p_plain_password: null,
+                                                p_old_email: oldEmail,
+                                            })
+                                        ).catch(() => {});
                                     }
                                     setEditPwSaving(false);
                                     setEditMemberId(null);
@@ -456,7 +468,16 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
                                     const newMember = { id: newId, name: addName.trim(), username: addUsername.trim(), shopName: shopNameVal, password: hashedPw, role: addRole as UserRole, status: 'Aktif' as const };
                                     const { error: dbError } = await supabase.from('members').insert([{ id: newId, name: addName.trim(), username: addUsername.trim(), shop_name: shopNameVal, password: hashedPw, role: addRole, status: 'Aktif' }]);
                                     if (dbError) { setAddError('Kayıt hatası: ' + dbError.message); setAddSaving(false); return; }
-                                    setLocalMembers([...localMembers, newMember]);
+                                    if (typeof supabase.rpc === 'function') {
+                                        await Promise.resolve(
+                                            supabase.rpc('sync_auth_user_credentials', {
+                                                p_member_id: newId,
+                                                p_plain_password: addPassword,
+                                                p_old_email: null,
+                                            })
+                                        ).catch(() => {});
+                                    }
+                                    setLocalMembers([...localMembers, { ...newMember, password: '' }]);
                                     setAddSaving(false);
                                     setShowAddModal(false);
                                 }}

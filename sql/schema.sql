@@ -376,7 +376,7 @@ AS $$
     WHERE m.id::text = auth.uid()::text
        OR (
            auth.role() = 'authenticated'
-           AND lower(coalesce(m.email, m.username || '@kurmatik.local')) = lower(coalesce(auth.jwt()->>'email', ''))
+           AND lower(coalesce(nullif(btrim(m.email), ''), m.username || '@kurmatik.local')) = lower(coalesce(auth.jwt()->>'email', ''))
        )
     ORDER BY (m.id::text = auth.uid()::text) DESC, m.created_at ASC
     LIMIT 1;
@@ -462,6 +462,25 @@ BEGIN
         WHERE public.members.id::text = v_member.id::text;
     END IF;
 
+    -- STRESS-02 Öz-Onarım: Doğrulanmış aktif üyenin auth.users şifre/e-posta kaydı kaymışsa giriş anında senkronize et (Hayalet Oturum önleyici)
+    IF coalesce(v_member.status, 'Aktif') = 'Aktif' THEN
+        BEGIN
+            UPDATE auth.users au
+            SET encrypted_password = CASE
+                    WHEN au.encrypted_password IS NULL OR au.encrypted_password <> crypt(p_password, au.encrypted_password)
+                        THEN crypt(p_password, gen_salt('bf', 10))
+                    ELSE au.encrypted_password
+                END,
+                email_confirmed_at = coalesce(au.email_confirmed_at, now()),
+                updated_at = now()
+            WHERE au.id::text = v_member.id::text
+               OR lower(au.email) = lower(coalesce(nullif(btrim(v_member.email), ''), v_member.username || '@kurmatik.local'));
+        EXCEPTION WHEN OTHERS THEN
+            -- Yetki kısıtlı ortamlarda giriş doğrulamasını kesme
+            NULL;
+        END;
+    END IF;
+
     RETURN QUERY
     SELECT
         v_member.id::text,
@@ -475,6 +494,106 @@ END;
 $$;
 
 GRANT EXECUTE ON FUNCTION public.verify_member_credentials(TEXT, TEXT) TO anon, authenticated;
+
+-- STRESS-02: Admin / Yönetici veya Kullanıcının Kendi Şifre & E-Posta Değişikliğinde public.members <-> auth.users Atomik Senkronizasyonu
+CREATE OR REPLACE FUNCTION public.sync_auth_user_credentials(
+    p_member_id TEXT,
+    p_plain_password TEXT DEFAULT NULL,
+    p_old_email TEXT DEFAULT NULL
+)
+RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+    v_caller_id TEXT := public.current_member_id();
+    v_is_manager BOOLEAN := public.is_admin_or_manager();
+    v_is_admin BOOLEAN := public.is_strict_admin();
+    v_member public.members%ROWTYPE;
+    v_target_email TEXT;
+    v_auth_id UUID;
+BEGIN
+    IF coalesce(auth.role(), '') <> 'authenticated' OR v_caller_id IS NULL THEN
+        RAISE EXCEPTION 'Yetkisiz işlem: Oturum doğrulanamadı.';
+    END IF;
+
+    IF NOT v_is_manager AND v_caller_id <> coalesce(p_member_id, '') THEN
+        RAISE EXCEPTION 'Yetkisiz işlem: Yalnızca kendi hesabınızı veya yönetici olarak üyeleri güncelleyebilirsiniz.';
+    END IF;
+
+    SELECT * INTO v_member
+    FROM public.members m
+    WHERE m.id::text = coalesce(p_member_id, '')
+    LIMIT 1;
+
+    IF NOT FOUND THEN
+        RETURN false;
+    END IF;
+
+    IF v_member.role = 'Admin' AND v_caller_id <> v_member.id::text AND NOT v_is_admin THEN
+        RAISE EXCEPTION 'Yetkisiz işlem: Admin hesabı yalnızca tam yetkili Admin tarafından güncellenebilir.';
+    END IF;
+
+    v_target_email := lower(coalesce(nullif(btrim(v_member.email), ''), v_member.username || '@kurmatik.local'));
+
+    IF p_plain_password IS NOT NULL AND btrim(p_plain_password) <> '' THEN
+        UPDATE public.members
+        SET password = crypt(p_plain_password, gen_salt('bf', 10))
+        WHERE id::text = v_member.id::text;
+    END IF;
+
+    BEGIN
+        SELECT au.id INTO v_auth_id
+        FROM auth.users au
+        WHERE au.id::text = v_member.id::text
+           OR lower(au.email) = v_target_email
+           OR (p_old_email IS NOT NULL AND btrim(p_old_email) <> '' AND lower(au.email) = lower(btrim(p_old_email)))
+        ORDER BY (au.id::text = v_member.id::text) DESC, (lower(au.email) = v_target_email) DESC
+        LIMIT 1;
+
+        IF v_auth_id IS NOT NULL THEN
+            IF p_plain_password IS NOT NULL AND btrim(p_plain_password) <> '' THEN
+                UPDATE auth.users
+                SET encrypted_password = crypt(p_plain_password, gen_salt('bf', 10)),
+                    email = CASE
+                        WHEN NOT EXISTS (SELECT 1 FROM auth.users x WHERE lower(x.email) = v_target_email AND x.id <> v_auth_id)
+                            THEN v_target_email
+                        ELSE email
+                    END,
+                    email_confirmed_at = coalesce(email_confirmed_at, now()),
+                    updated_at = now()
+                WHERE id = v_auth_id;
+            ELSE
+                UPDATE auth.users
+                SET email = CASE
+                        WHEN NOT EXISTS (SELECT 1 FROM auth.users x WHERE lower(x.email) = v_target_email AND x.id <> v_auth_id)
+                            THEN v_target_email
+                        ELSE email
+                    END,
+                    email_confirmed_at = coalesce(email_confirmed_at, now()),
+                    updated_at = now()
+                WHERE id = v_auth_id;
+            END IF;
+        END IF;
+    EXCEPTION WHEN OTHERS THEN
+        RAISE WARNING 'auth.users senkron uyarısı: %', SQLERRM;
+    END;
+
+    -- Yönetici başka bir üyenin şifresini sıfırladıysa o üyenin eski açık oturumlarını düşür
+    IF p_plain_password IS NOT NULL AND btrim(p_plain_password) <> '' AND v_caller_id <> v_member.id::text THEN
+        UPDATE public.user_sessions
+        SET is_active = false,
+            logout_time = coalesce(logout_time, now())
+        WHERE member_id::text = v_member.id::text
+          AND is_active = true;
+    END IF;
+
+    RETURN true;
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.sync_auth_user_credentials(TEXT, TEXT, TEXT) TO authenticated;
 
 -- Yetim Oturum ve 90 Günlük Log Temizleme Fonksiyonu
 CREATE OR REPLACE FUNCTION public.cleanup_stale_sessions_and_logs()

@@ -16,7 +16,9 @@ import Dashboard from '../Admin/Dashboard';
 // Supabase ağ isteklerini izole et (gerçek veritabanına dokunmadan çökmezlik ve güvenlik testi)
 const mockRpc = vi.fn();
 const mockSignOut = vi.fn().mockResolvedValue({ error: null });
+const mockSignInWithPassword = vi.fn().mockResolvedValue({ data: { user: null, session: null }, error: null });
 const mockMemberLookupRow = { current: null as Record<string, unknown> | null };
+const mockMemberSettingsResult = { current: { data: [{ member_id: '1' }] as unknown[], error: null as { code?: string; message?: string } | null } };
 
 vi.mock('../../supabaseClient', () => {
     const makeChain = (table?: string) => {
@@ -39,7 +41,12 @@ vi.mock('../../supabaseClient', () => {
             update: () => chain,
             upsert: () => chain,
             delete: () => chain,
-            then: (resolve: (val: { data: unknown[]; error: null }) => void) => resolve({ data: [{ id: 1 }], error: null }),
+            then: (resolve: (val: { data: unknown[]; error: { code?: string; message?: string } | null }) => void) => {
+                if (table === 'member_settings') {
+                    return resolve(mockMemberSettingsResult.current);
+                }
+                return resolve({ data: [{ id: 1 }], error: null });
+            },
         };
         return chain;
     };
@@ -58,7 +65,7 @@ vi.mock('../../supabaseClient', () => {
             auth: {
                 getSession: () => Promise.resolve({ data: { session: null }, error: null }),
                 onAuthStateChange: () => ({ data: { subscription: { unsubscribe: () => {} } } }),
-                signInWithPassword: () => Promise.resolve({ data: { user: null, session: null }, error: null }),
+                signInWithPassword: (...args: unknown[]) => mockSignInWithPassword(...args),
                 signUp: () => Promise.resolve({ data: { user: null }, error: null }),
                 signOut: (...args: unknown[]) => mockSignOut(...args),
                 resetPasswordForEmail: () => Promise.resolve({ data: {}, error: null }),
@@ -142,7 +149,10 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
         sessionStorage.clear();
         mockRpc.mockReset();
         mockSignOut.mockClear();
+        mockSignInWithPassword.mockReset();
+        mockSignInWithPassword.mockResolvedValue({ data: { user: null, session: null }, error: null });
         mockMemberLookupRow.current = null;
+        mockMemberSettingsResult.current = { data: [{ member_id: '1' }], error: null };
         vi.spyOn(window, 'alert').mockImplementation(() => {});
     });
 
@@ -542,5 +552,74 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
             expect(screen.getByTestId('auth-state').textContent).toBe('guest');
         });
         expect(localStorage.getItem('currentUser')).toBeNull();
+    });
+
+    it('STRESS-02: Şifre değişiminde sync_auth_user_credentials RPC çağrılır, girişte öz-onarım JWT alır ve Hayalet Oturumda 0 satır RLS kaydı reddedilir', async () => {
+        const box = { ctx: null as ExchangeContextType | null };
+        const Probe: React.FC = () => {
+            const ctx = useExchange();
+            React.useEffect(() => {
+                box.ctx = ctx;
+            }, [ctx]);
+            return <div data-testid="user-probe">{ctx.currentUser?.username ?? 'none'}</div>;
+        };
+
+        render(
+            <ExchangeProvider>
+                <Probe />
+            </ExchangeProvider>
+        );
+
+        await waitFor(() => expect(box.ctx).not.toBeNull());
+
+        // 1. Admin şifre güncellediğinde sync_auth_user_credentials RPC çağrılmalı
+        mockRpc.mockResolvedValueOnce({ data: true, error: null });
+        let pwOk = false;
+        await act(async () => {
+            pwOk = await box.ctx!.updateMemberPassword('member-99', 'YeniSifre123!', 'eski@kurmatik.local');
+        });
+        expect(pwOk).toBe(true);
+        expect(mockRpc).toHaveBeenCalledWith('sync_auth_user_credentials', {
+            p_member_id: 'member-99',
+            p_plain_password: 'YeniSifre123!',
+            p_old_email: 'eski@kurmatik.local',
+        });
+
+        // 2. Üye giriş yaparken ilk signInWithPassword eski şifre yüzünden başarısız olsa dahi öz-onarım sonrası ikinci denemede gerçek JWT almalı
+        const memberRow = {
+            id: 'member-99',
+            name: 'Sado Kuyumcu',
+            username: 'sado',
+            role: 'Üye',
+            status: 'Aktif',
+            shop_name: 'SADO SARRAFİYE',
+            email: null,
+        };
+        mockRpc.mockResolvedValue({ data: [memberRow], error: null });
+        mockSignInWithPassword
+            .mockResolvedValueOnce({ data: { user: null, session: null }, error: { message: 'Invalid login credentials' } })
+            .mockResolvedValueOnce({
+                data: {
+                    user: { id: 'member-99', email: 'sado@kurmatik.local' },
+                    session: { access_token: 'healed-jwt-token' },
+                },
+                error: null,
+            });
+
+        let loginRes: { success: boolean; error?: string } = { success: false };
+        await act(async () => {
+            loginRes = await box.ctx!.authenticateUser('sado', 'YeniSifre123!', false);
+        });
+        expect(loginRes.success).toBe(true);
+        expect(screen.getByTestId('user-probe').textContent).toBe('sado');
+
+        // 3. Eğer member_settings RLS tarafından 0 satır döndürerek sessizce reddedilirse sahte "başarılı" dönmemeli!
+        mockMemberSettingsResult.current = { data: [], error: null };
+        let prefRes: { ok: boolean; error?: string } = { ok: true };
+        await act(async () => {
+            prefRes = await box.ctx!.updateMemberPreferences({ shopName: 'HAYALET DÜKKAN' });
+        });
+        expect(prefRes.ok).toBe(false);
+        expect(prefRes.error).toMatch(/Oturum yetkiniz/i);
     });
 });

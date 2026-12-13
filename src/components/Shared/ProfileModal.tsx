@@ -190,7 +190,6 @@ const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) => {
             const ok = await updateMemberPassword(currentUser.id, pwNew);
 
             if (ok) {
-                await supabase.auth.updateUser({ password: pwNew });
                 setPwSuccess('Şifreniz başarıyla değiştirildi.');
                 if (logoutTimerRef.current) clearTimeout(logoutTimerRef.current);
                 logoutTimerRef.current = setTimeout(() => {

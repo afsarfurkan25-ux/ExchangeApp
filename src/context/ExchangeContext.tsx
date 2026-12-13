@@ -147,7 +147,7 @@ export interface ExchangeContextType {
     updateRates: (newRates: Rate[]) => Promise<boolean>;
     updateTickerItems: (newItems: TickerItem[]) => Promise<boolean>;
     updateMembers: (newMembers: Member[]) => Promise<boolean>;
-    updateMemberPassword: (memberId: string, newPassword: string) => Promise<boolean>;
+    updateMemberPassword: (memberId: string, newPassword: string, oldEmail?: string) => Promise<boolean>;
     updateCurrentMemberProfile: (updates: { name: string; email?: string; shopName?: string }) => Promise<boolean>;
     clearHistory: () => Promise<void>;
     refreshTables: (tables: LazyTable[]) => Promise<void>;
@@ -1188,6 +1188,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             }
         }
 
+        const prevPreferences = memberPreferences;
         setMemberPreferences(next);
         await offlineCache.saveMemberPrefs(currentUser.id, next);
 
@@ -1203,27 +1204,52 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         // Kullanıcının kendi members.shop_name alanını ve member_settings tablosunu güncelle
         try {
             if (next.shopName && next.shopName !== currentUser.shopName) {
-                await supabase.from('members').update({ shop_name: next.shopName }).eq('id', currentUser.id);
-                const updatedUser = stripSensitiveMemberFields({ ...currentUser, shopName: next.shopName });
-                setCurrentUser(updatedUser);
-                localStorage.setItem('currentUser', JSON.stringify(updatedUser));
+                const { data: memberUpdRows, error: memberUpdErr } = await supabase
+                    .from('members')
+                    .update({ shop_name: next.shopName })
+                    .eq('id', currentUser.id)
+                    .select('id');
+                if (!memberUpdErr && memberUpdRows && memberUpdRows.length > 0) {
+                    const updatedUser = stripSensitiveMemberFields({ ...currentUser, shopName: next.shopName });
+                    setCurrentUser(updatedUser);
+                    localStorage.setItem('currentUser', JSON.stringify(updatedUser));
+                }
             }
 
-            const { error } = await supabase.from('member_settings').upsert({
-                member_id: currentUser.id,
-                shop_name: next.shopName,
-                scrolling_text: next.scrollingText,
-                qr_url: next.qrUrl,
-                display_font_size: next.displayFontSize,
-                margin_type: next.marginType,
-                margin_buy: next.marginBuy,
-                margin_sell: next.marginSell,
-                rate_overrides: next.rateOverrides,
-                updated_at: new Date().toISOString(),
-            }, { onConflict: 'member_id' });
+            const { data: upsertedRows, error } = await supabase
+                .from('member_settings')
+                .upsert({
+                    member_id: currentUser.id,
+                    shop_name: next.shopName,
+                    scrolling_text: next.scrollingText,
+                    qr_url: next.qrUrl,
+                    display_font_size: next.displayFontSize,
+                    margin_type: next.marginType,
+                    margin_buy: next.marginBuy,
+                    margin_sell: next.marginSell,
+                    rate_overrides: next.rateOverrides,
+                    updated_at: new Date().toISOString(),
+                }, { onConflict: 'member_id' })
+                .select('member_id');
 
             if (error && error.code !== '42P01') {
-                console.warn('member_settings senkron uyarısı (yerel önbellek aktif):', error.message);
+                const isNetworkErr = !navigator.onLine || /Failed to fetch|NetworkError|Load failed/i.test(error.message || '');
+                if (!isNetworkErr) {
+                    console.error('member_settings RLS/yetki reddi:', error);
+                    setMemberPreferences(prevPreferences);
+                    return {
+                        ok: false,
+                        error: 'Oturum yetkiniz doğrulanamadı (ayarlar sunucuya kaydedilemedi). Lütfen çıkış yapıp tekrar giriş yapın.',
+                    };
+                }
+                console.warn('member_settings ağ uyarısı (yerel önbellek aktif):', error.message);
+            } else if (!error && navigator.onLine && Array.isArray(upsertedRows) && upsertedRows.length === 0) {
+                console.error('member_settings 0 satır etkilendi (Hayalet/Zombi Oturum RLS engeli)');
+                setMemberPreferences(prevPreferences);
+                return {
+                    ok: false,
+                    error: 'Oturum yetkiniz sona ermiş veya doğrulanamadı. Lütfen çıkış yapıp tekrar giriş yapın.',
+                };
             }
         } catch (e) {
             console.warn('Çevrimdışı dükkan ayarı kaydedildi:', e);
@@ -1256,6 +1282,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 }
             }
 
+            const plainPwSyncQueue: Array<{ id: string; plainPassword: string }> = [];
             const dbMembers = await Promise.all(
                 newMembers.map(async (m) => {
                     const memberId = m.id || crypto.randomUUID();
@@ -1263,6 +1290,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     if (!pw) {
                         pw = existingPwMap.get(memberId) || '';
                     } else if (!pw.startsWith('$2')) {
+                        plainPwSyncQueue.push({ id: memberId, plainPassword: pw });
                         pw = await bcrypt.hash(pw, 10);
                     }
                     return {
@@ -1273,7 +1301,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                         role: m.role,
                         status: m.status,
                         shop_name: m.shopName ?? null,
-                        email: m.email ?? null,
+                        email: m.email?.trim() ? m.email.trim() : null,
                     };
                 })
             );
@@ -1285,6 +1313,20 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     alert('Üyeler kaydedilirken hata oluştu: ' + error.message);
                     return false;
                 }
+            }
+
+            if (typeof supabase.rpc === 'function' && plainPwSyncQueue.length > 0) {
+                await Promise.all(
+                    plainPwSyncQueue.map((item) =>
+                        Promise.resolve(
+                            supabase.rpc('sync_auth_user_credentials', {
+                                p_member_id: item.id,
+                                p_plain_password: item.plainPassword,
+                                p_old_email: null,
+                            })
+                        ).catch(() => {})
+                    )
+                );
             }
 
             if (idsToDelete.length > 0) {
@@ -1316,8 +1358,27 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         }
     }, [currentUser]);
 
-    const updateMemberPassword = useCallback(async (memberId: string, newPassword: string): Promise<boolean> => {
+    const updateMemberPassword = useCallback(async (memberId: string, newPassword: string, oldEmail?: string): Promise<boolean> => {
         try {
+            // 1. Birincil Yol: public.members ve auth.users şifrelerini tek atomik RPC ile senkronize et (STRESS-02)
+            if (typeof supabase.rpc === 'function') {
+                const { data: syncOk, error: syncErr } = await supabase.rpc('sync_auth_user_credentials', {
+                    p_member_id: memberId,
+                    p_plain_password: newPassword,
+                    p_old_email: oldEmail ?? null,
+                });
+                if (!syncErr && syncOk === true) {
+                    if (currentUserIdRef.current === memberId) {
+                        await supabase.auth?.updateUser?.({ password: newPassword }).catch(() => {});
+                    }
+                    return true;
+                }
+                if (syncErr && syncErr.code !== 'PGRST202' && syncErr.code !== '42883') {
+                    console.warn('sync_auth_user_credentials RPC uyarısı, tablo yedeği deneniyor:', syncErr.message);
+                }
+            }
+
+            // 2. Geriye Dönük Yedek Yol
             const hashedPassword = await bcrypt.hash(newPassword, 10);
             const { data, error } = await supabase
                 .from('members')
@@ -1327,6 +1388,9 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             if (error || !data || data.length === 0) {
                 console.error('Error updating password:', error ?? '0 rows affected (RLS)');
                 return false;
+            }
+            if (currentUserIdRef.current === memberId) {
+                await supabase.auth?.updateUser?.({ password: newPassword }).catch(() => {});
             }
             return true;
         } catch (error) {
@@ -1338,10 +1402,18 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
     const updateCurrentMemberProfile = useCallback(async (updates: { name: string; email?: string; shopName?: string }): Promise<boolean> => {
         if (!currentUser) return false;
         try {
+            const cleanName = updates.name.trim();
+            const cleanEmail = updates.email?.trim() ? updates.email.trim() : undefined;
+            const cleanShopName = updates.shopName?.trim() ? updates.shopName.trim() : undefined;
+            const oldAuthEmail = (currentUser.email && currentUser.email.trim())
+                ? currentUser.email.trim()
+                : `${currentUser.username}@kurmatik.local`;
+            const nextAuthEmail = cleanEmail || `${currentUser.username}@kurmatik.local`;
+
             const { data, error } = await supabase.from('members').update({
-                name: updates.name,
-                email: updates.email,
-                shop_name: updates.shopName,
+                name: cleanName,
+                email: cleanEmail ?? null,
+                shop_name: cleanShopName ?? null,
             }).eq('id', currentUser.id).select('id');
 
             if (error || !data || data.length === 0) {
@@ -1349,15 +1421,25 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 return false;
             }
 
+            if (oldAuthEmail.toLowerCase() !== nextAuthEmail.toLowerCase() && typeof supabase.rpc === 'function') {
+                await Promise.resolve(
+                    supabase.rpc('sync_auth_user_credentials', {
+                        p_member_id: currentUser.id,
+                        p_plain_password: null,
+                        p_old_email: oldAuthEmail,
+                    })
+                ).catch(() => {});
+            }
+
             const updatedMember = stripSensitiveMemberFields({
                 ...currentUser,
-                name: updates.name,
-                email: updates.email,
-                shopName: updates.shopName,
+                name: cleanName,
+                email: cleanEmail,
+                shopName: cleanShopName,
             });
             setCurrentUser(updatedMember);
             localStorage.setItem('currentUser', JSON.stringify(updatedMember));
-            setMembers(prev => prev.map(m => m.id === currentUser.id ? { ...m, name: updates.name, email: updates.email, shopName: updates.shopName } : m));
+            setMembers(prev => prev.map(m => m.id === currentUser.id ? { ...m, name: cleanName, email: cleanEmail, shopName: cleanShopName } : m));
             return true;
         } catch (error) {
             console.error('Unexpected error updating profile:', error);
@@ -1552,7 +1634,9 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         // Başarılı doğrulama — brute-force sayacını sıfırla
         failedAuthRef.current = { count: 0, lockedUntil: 0 };
 
-        const memberEmail = safeMember.email || `${safeMember.username}@kurmatik.local`;
+        const memberEmail = (safeMember.email && safeMember.email.trim())
+            ? safeMember.email.trim()
+            : `${safeMember.username}@kurmatik.local`;
 
         // 3. Supabase Auth JWT oturumu açmayı dene
         const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
@@ -1591,10 +1675,6 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             return { success: true, user: safeMember };
         }
 
-        if (authError && authError.message.includes('Email not confirmed')) {
-            return { success: false, error: 'Lütfen mailinizi doğrulayın.' };
-        }
-
         if (legacyPlaintextUpgradeId) {
             try {
                 const upgradedHash = await bcrypt.hash(password, 10);
@@ -1604,17 +1684,52 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             }
         }
 
-        // 4. Henüz Supabase Auth'ta kaydı yoksa otomatik taşı
+        // 4. Henüz Supabase Auth'ta kaydı yoksa otomatik taşı ve gerekirse öz-onarımla JWT al (STRESS-02: Hayalet Oturum önleyici)
+        let migratedAccessToken: string | null = null;
+        let finalAuthError = authError ?? null;
         try {
-            const { data: signUpData } = await supabase.auth.signUp({
+            const { data: signUpData, error: signUpError } = await supabase.auth.signUp({
                 email: memberEmail,
                 password,
             });
             if (signUpData?.session?.access_token) {
-                accessTokenRef.current = signUpData.session.access_token;
+                migratedAccessToken = signUpData.session.access_token;
+                accessTokenRef.current = migratedAccessToken;
+                finalAuthError = null;
+            } else {
+                if (typeof supabase.rpc === 'function') {
+                    await Promise.resolve(
+                        supabase.rpc('verify_member_credentials', {
+                            p_identifier: cleanIdentifier,
+                            p_password: password,
+                        })
+                    ).catch(() => {});
+                }
+                const { data: retryAuth, error: retryErr } = await supabase.auth.signInWithPassword({
+                    email: memberEmail,
+                    password,
+                });
+                if (retryAuth?.session?.access_token) {
+                    migratedAccessToken = retryAuth.session.access_token;
+                    accessTokenRef.current = migratedAccessToken;
+                    finalAuthError = null;
+                } else {
+                    finalAuthError = retryErr ?? signUpError ?? authError ?? null;
+                }
             }
         } catch (e) {
             console.error('Arka planda göç/migration uyarısı:', e);
+        }
+
+        // Sunucu açıkça Auth hatası döndürdüyse (ve JWT alınamadıysa) kullanıcıyı RLS'in her kaydı reddedeceği Hayalet Oturuma SOKMA!
+        if (!migratedAccessToken && finalAuthError) {
+            if (finalAuthError.message?.includes('Email not confirmed')) {
+                return { success: false, error: 'Lütfen mailinizi doğrulayın.' };
+            }
+            return {
+                success: false,
+                error: 'Oturum anahtarı senkronize edilemedi (Auth/DB şifre uyuşmazlığı). Lütfen yöneticiyle iletişime geçin.',
+            };
         }
 
         sessionStorage.setItem('kurmatik_tab_alive', '1');
