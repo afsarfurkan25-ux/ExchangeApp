@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useExchange } from '../../hooks/useExchange';
 import type { Rate, TickerItem } from '../../context/ExchangeContext';
-import { parseTurkishPrice } from '../../utils/priceGuard';
+import { parseTurkishPrice, detectSuspiciousPriceDrops } from '../../utils/priceGuard';
 import KarHesaplama from '../Admin/KarHesaplama';
 import NotificationBell from '../Shared/NotificationBell';
 import Announcements from '../Admin/Announcements';
@@ -312,6 +312,15 @@ const UserPanel: React.FC = () => {
 
     const handleSaveRates = async () => {
         if (!canEdit) return;
+        const dropWarnings = detectSuspiciousPriceDrops(localRates, rates);
+        if (dropWarnings.length > 0) {
+            const confirmed = window.confirm(
+                '⚠️ ŞÜPHELİ FİYAT / BİNLİK NOKTA UYARISI:\n\n• ' +
+                dropWarnings.join('\n• ') +
+                '\n\nBu fiyatları gerçekten vitrine yayınlamak istediğinize emin misiniz?'
+            );
+            if (!confirmed) return;
+        }
         const ok = await updateRates(localRates);
         if (ok) {
             const tickerOk = await updateTickerItems(localTickerItems);

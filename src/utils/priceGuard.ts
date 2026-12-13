@@ -86,6 +86,52 @@ export function formatSafePrice(num: number, decimals = 2): string {
     return rounded.toFixed(decimals);
 }
 
+/**
+ * STRESS-08: Kuyumcunun Türkçe binlik nokta alışkanlığıyla "51.500" yazıp 51,50 TL yayınlamasını
+ * veya eksik sıfır ("51500" yerine "5150") nedeniyle >%50 ani fiyat çöküşünü yakalar.
+ */
+export function detectSuspiciousPriceDrops(
+    nextRates: Array<Pick<Rate, 'id' | 'name' | 'buy' | 'sell'>>,
+    prevRates: Array<Pick<Rate, 'id' | 'name' | 'buy' | 'sell'>> = []
+): string[] {
+    const warnings: string[] = [];
+    const singleThousandDotRe = /^\d{1,3}\.\d{3}$/;
+
+    for (const row of nextRates) {
+        const label = row.name?.trim() || 'İsimsiz Ürün';
+        const rawBuy = String(row.buy ?? '').trim();
+        const rawSell = String(row.sell ?? '').trim();
+        const prev = prevRates.find((p) => (row.id !== undefined && p.id === row.id) || p.name === row.name);
+
+        if (singleThousandDotRe.test(rawBuy) || singleThousandDotRe.test(rawSell)) {
+            const sample = singleThousandDotRe.test(rawSell) ? rawSell : rawBuy;
+            const parsed = parseTurkishPrice(sample);
+            warnings.push(
+                `"${label}" satırında "${sample}" girdiniz — tek nokta ondalık ayracı sayıldığı için ${parsed?.toFixed(2) ?? sample} TL olarak okunur (binlik fiyat için "${sample.replace('.', '')}" yazın).`
+            );
+            continue;
+        }
+
+        if (prev) {
+            const oldSell = parseTurkishPrice(prev.sell);
+            const newSell = parseTurkishPrice(rawSell);
+            const oldBuy = parseTurkishPrice(prev.buy);
+            const newBuy = parseTurkishPrice(rawBuy);
+            if (oldSell !== null && newSell !== null && oldSell >= 10 && newSell < oldSell * 0.5) {
+                warnings.push(
+                    `"${label}" satış fiyatı ${oldSell.toFixed(2)} TL değerinden ${newSell.toFixed(2)} TL değerine (%50'den fazla) düşüyor!`
+                );
+            } else if (oldBuy !== null && newBuy !== null && oldBuy >= 10 && newBuy < oldBuy * 0.5) {
+                warnings.push(
+                    `"${label}" alış fiyatı ${oldBuy.toFixed(2)} TL değerinden ${newBuy.toFixed(2)} TL değerine (%50'den fazla) düşüyor!`
+                );
+            }
+        }
+    }
+
+    return warnings;
+}
+
 export interface RateValidationResult {
     valid: boolean;
     buyNum?: number;

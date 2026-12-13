@@ -19,7 +19,7 @@ import HistoryPanel from './HistoryPanel';
 import MemberManagement from './MemberManagement';
 import RateManagement from './RateManagement';
 import { supabase } from '../../supabaseClient';
-import { validateRateList, parseTurkishPrice } from '../../utils/priceGuard';
+import { validateRateList, parseTurkishPrice, detectSuspiciousPriceDrops } from '../../utils/priceGuard';
 
 const Dashboard: React.FC = () => {
     const navigate = useNavigate();
@@ -308,6 +308,16 @@ const Dashboard: React.FC = () => {
         if (!check.valid) {
             alert('Fiyat Güvenlik Koruması — İşlem Durduruldu:\n\n• ' + check.errors.join('\n• '));
             return false;
+        }
+
+        const dropWarnings = detectSuspiciousPriceDrops(calculatedRates, rates);
+        if (dropWarnings.length > 0) {
+            const confirmed = window.confirm(
+                '⚠️ ŞÜPHELİ FİYAT / BİNLİK NOKTA UYARISI:\n\n• ' +
+                dropWarnings.join('\n• ') +
+                '\n\nBu fiyatları gerçekten vitrine yayınlamak istediğinize emin misiniz?'
+            );
+            if (!confirmed) return false;
         }
 
         setLocalRates(check.sanitized);

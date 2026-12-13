@@ -23,13 +23,15 @@ export function normalizeRow(raw, sourceName) {
     // DS_ önekli satırlar aynı verinin ikinci kopyası (171 adet)
     if (upstream.startsWith('DS_')) return { ok: false, reason: 'kopya (DS_)', symbol: upstream };
 
+    if (!Object.hasOwn(UPSTREAM_TO_CANONICAL, upstream)) {
+        return { ok: false, reason: 'haritada yok', symbol: upstream };
+    }
     const canonical = UPSTREAM_TO_CANONICAL[upstream];
-    if (!canonical) return { ok: false, reason: 'haritada yok', symbol: upstream };
 
     const bid = toNumber(raw.bid);
     const ask = toNumber(raw.ask);
     if (bid === null || ask === null) return { ok: false, reason: 'sayısal olmayan bid/ask', symbol: upstream };
-    if (bid <= 0 || ask <= 0) return { ok: false, reason: 'sıfır/negatif', symbol: upstream };
+    if (bid < 0.0001 || ask < 0.0001) return { ok: false, reason: 'sıfır/negatif', symbol: upstream };
     if (bid > ask) return { ok: false, reason: `bid>ask (${bid}>${ask})`, symbol: upstream };
 
     // Sembol bazlı eşik varsa onu kullan (gümüş gibi doğal geniş makaslar için)
