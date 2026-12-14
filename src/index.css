@@ -94,6 +94,11 @@ body {
   }
 }
 
+/* Vitrin Excel Tarzı Keskin Hücre Kenarlıkları */
+.rt-table tbody tr.rt-row:last-child td {
+  border-bottom: none !important;
+}
+
 /* Custom scrollbar */
 ::-webkit-scrollbar {
   width: 10px;
@@ -201,7 +206,7 @@ body {
 
   .rate-table-scroll {
     overflow-x: hidden !important;
-    padding: 0 2px !important;
+    padding: 0 !important;
   }
 
   .rt-header-bar {
