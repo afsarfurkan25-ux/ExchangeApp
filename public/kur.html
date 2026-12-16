@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" type="image/png" href="/Kurmatiklogo_256.png" />
+  <title>Kurmatik Exchange — TV &amp; PC Kurulum Merkezi</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      background: radial-gradient(circle at top, #162040 0%, #0a0e1a 65%);
+      color: #E2E8F0;
+      font-family: 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .card {
+      width: 100%;
+      max-width: 780px;
+      background: linear-gradient(145deg, rgba(18, 26, 48, 0.96), rgba(11, 16, 32, 0.98));
+      border: 1px solid rgba(212, 167, 49, 0.45);
+      border-radius: 24px;
+      padding: 36px 32px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.75);
+      text-align: center;
+    }
+    .logo {
+      height: 76px;
+      width: auto;
+      margin-bottom: 14px;
+      filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.6));
+    }
+    h1 {
+      font-family: Georgia, 'Times New Roman', serif;
+      font-size: 30px;
+      color: #F5D56E;
+      margin-bottom: 8px;
+      letter-spacing: 0.5px;
+    }
+    .sub {
+      color: #94A3B8;
+      font-size: 15px;
+      margin-bottom: 28px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 18px;
+      margin-bottom: 26px;
+    }
+    .dl-btn {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 24px 20px;
+      border-radius: 18px;
+      text-decoration: none;
+      transition: transform 0.18s ease, box-shadow 0.18s ease;
+    }
+    .dl-tv {
+      background: linear-gradient(135deg, #D4A731, #F5D56E);
+      color: #0a0e1a;
+      border: 2px solid #F5D56E;
+      box-shadow: 0 10px 28px rgba(212, 167, 49, 0.3);
+    }
+    .dl-pc {
+      background: rgba(255, 255, 255, 0.05);
+      color: #F8FAFC;
+      border: 2px solid rgba(212, 167, 49, 0.35);
+    }
+    .dl-btn:hover,
+    .dl-btn:focus,
+    .dl-btn:focus-visible {
+      transform: translateY(-2px) scale(1.02);
+      outline: 3px solid #FFFFFF;
+      outline-offset: 3px;
+      box-shadow: 0 0 0 6px rgba(245, 213, 110, 0.35), 0 14px 32px rgba(0, 0, 0, 0.6);
+    }
+    .icon { font-size: 34px; line-height: 1; }
+    .title { font-size: 19px; font-weight: 800; }
+    .meta { font-size: 13px; opacity: 0.85; font-weight: 600; }
+    .short-url {
+      margin-top: 4px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-family: Consolas, monospace;
+      font-size: 12px;
+      font-weight: 700;
+      background: rgba(10, 14, 26, 0.18);
+    }
+    .dl-pc .short-url {
+      background: rgba(212, 167, 49, 0.16);
+      color: #F5D56E;
+    }
+    .tips {
+      text-align: left;
+      background: rgba(10, 14, 26, 0.65);
+      border: 1px solid rgba(212, 167, 49, 0.2);
+      border-radius: 14px;
+      padding: 16px 20px;
+      font-size: 13.5px;
+      color: #CBD5E1;
+      line-height: 1.65;
+    }
+    .tips strong { color: #F5D56E; }
+    .back-link {
+      display: inline-block;
+      margin-top: 20px;
+      color: #D4A731;
+      text-decoration: none;
+      font-size: 14px;
+      font-weight: 700;
+      padding: 8px 16px;
+      border-radius: 10px;
+    }
+    .back-link:focus,
+    .back-link:hover {
+      outline: 2px solid #F5D56E;
+      background: rgba(212, 167, 49, 0.12);
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <img src="/Kurmatiklogo_256.png" alt="Kurmatik Exchange" class="logo" />
+    <h1>Kurmatik Exchange Kurulum Merkezi</h1>
+    <p class="sub">Android TV / TV Box ve Windows Bilgisayar için resmi vitrin kurulum paketleri</p>
+
+    <div class="grid">
+      <a class="dl-btn dl-tv" href="/indir/Kurmatik-Exchange-TV.apk" download>
+        <span class="icon">📺</span>
+        <span class="title">Android TV &amp; TV Box İndir (.APK)</span>
+        <span class="meta">Kumanda (D-Pad) &amp; Otomatik Açılış Uyumlu</span>
+        <span class="short-url">Kısa Adres: kurmatik.net/tv</span>
+      </a>
+
+      <a class="dl-btn dl-pc" href="/indir/Kurmatik-Exchange-PC-Setup.exe" download>
+        <span class="icon">💻</span>
+        <span class="title">Windows Bilgisayar İndir (.EXE)</span>
+        <span class="meta">Windows 10 / 11 Tam Ekran Kiosk Kurulumu</span>
+        <span class="short-url">Kısa Adres: kurmatik.net/pc</span>
+      </a>
+    </div>
+
+    <div class="tips">
+      <strong>Android TV Hızlı Kurulum İpucu:</strong><br />
+      1. Google Play'den <strong>Downloader</strong> uygulamasını veya TV tarayıcısını açıp adres çubuğuna doğrudan <strong>kurmatik.net/tv</strong> yazın ve kumandadan <strong>OK</strong> tuşuna basın.<br />
+      2. Kurulum sonrası sol üstteki <strong>Kurmatik logosuna</strong> tıklayarak mağaza hesabınıza giriş yapın.<br />
+      3. Android 10+ TV kullanıyorsanız paneldeki <strong>⚡ Oto-Açılış İzni</strong> butonunu bir kez aktif edin; elektrik kesintisi sonrası vitrin kumandaya dokunmadan otomatik açılacaktır.
+    </div>
+
+    <a class="back-link" href="/">← Canlı Vitrin Ekranına Dön</a>
+  </div>
+</body>
+</html>

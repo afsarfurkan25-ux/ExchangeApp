@@ -2,9 +2,8 @@ module.exports = {
     apps: [
         {
             name: 'kurmatik-ingestion',
-            script: './src/supervisor.js',
+            script: './src/watchdog.js',
             cwd: __dirname,
-            node_args: '--env-file=.env',
             instances: 1,
             exec_mode: 'fork',
             autorestart: true,
