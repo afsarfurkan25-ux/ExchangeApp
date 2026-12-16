@@ -1,5 +1,6 @@
 package com.kurmatik.exchangeapp;
 
+import android.annotation.SuppressLint;
 import android.annotation.TargetApi;
 import android.content.ComponentCallbacks2;
 import android.content.Context;
@@ -17,6 +18,8 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Toast;
+import androidx.activity.OnBackPressedCallback;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
@@ -30,6 +33,7 @@ import com.getcapacitor.BridgeWebViewClient;
 public class MainActivity extends BridgeActivity {
     private static final String TAG = "KurmatikTV";
     private static final long WATCHDOG_INTERVAL_MS = 300_000L; // 5 dakika
+    private static final long BACK_EXIT_CONFIRM_WINDOW_MS = 2_500L;
     private static final long[] CRASH_BACKOFF_MS = {500L, 2_000L, 5_000L, 15_000L, 30_000L};
 
     // Çökme fırtınasını (sonsuz recreate döngüsünü) önleyen statik geri çekilme sayacı
@@ -43,6 +47,7 @@ public class MainActivity extends BridgeActivity {
     private boolean isActivityResumed = false;
     private boolean needsRecreateOnResume = false;
     private int mainFrameRetryCount = 0;
+    private long lastRootBackPressElapsedMs = 0L;
 
     private final Runnable screenWatchdog = new Runnable() {
         @Override
@@ -91,6 +96,22 @@ public class MainActivity extends BridgeActivity {
     };
 
     @Override
+    @SuppressLint("SetJavaScriptEnabled")
+    protected void load() {
+        // WebView.loadUrl() çağrılmadan ÖNCE JS arayüzünü bağla (soğuk açılışta race condition'ı sıfırlar)
+        WebView preLoadWebView = findViewById(com.getcapacitor.android.R.id.webview);
+        if (preLoadWebView != null) {
+            preLoadWebView.getSettings().setJavaScriptEnabled(true);
+            if (tvApkUpdater == null) {
+                tvApkUpdater = new TvApkUpdater(this);
+            }
+            tvApkUpdater.attachToWebView(preLoadWebView);
+        }
+        super.load();
+        attachWebViewSurvivalShield();
+    }
+
+    @Override
     @SuppressWarnings("deprecation")
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -109,9 +130,50 @@ public class MainActivity extends BridgeActivity {
         applyImmersiveFullscreen();
         if (tvApkUpdater == null) {
             tvApkUpdater = new TvApkUpdater(this);
-            tvApkUpdater.scheduleSilentStartupPrefetch();
         }
+        tvApkUpdater.scheduleSilentStartupPrefetch();
         attachWebViewSurvivalShield();
+        registerTvRemoteBackGuard();
+    }
+
+    private void registerTvRemoteBackGuard() {
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                if (isFinishing() || isDestroyed()) return;
+                Bridge currentBridge = getBridge();
+                WebView webView = currentBridge != null ? currentBridge.getWebView() : null;
+                if (webView == null) {
+                    confirmOrExitShowcase();
+                    return;
+                }
+
+                String script = "(typeof window.__kurmatikHandleBack === 'function') ? window.__kurmatikHandleBack() : 'at_root'";
+                webView.evaluateJavascript(script, result -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (result != null && result.contains("handled")) {
+                        lastRootBackPressElapsedMs = 0L;
+                        return;
+                    }
+                    confirmOrExitShowcase();
+                });
+            }
+        });
+    }
+
+    private void confirmOrExitShowcase() {
+        long now = SystemClock.elapsedRealtime();
+        if (now - lastRootBackPressElapsedMs <= BACK_EXIT_CONFIRM_WINDOW_MS) {
+            lastRootBackPressElapsedMs = 0L;
+            finish();
+        } else {
+            lastRootBackPressElapsedMs = now;
+            Toast.makeText(
+                this,
+                "Uygulamadan çıkmak için GERİ tuşuna tekrar basın",
+                Toast.LENGTH_SHORT
+            ).show();
+        }
     }
 
     @Override

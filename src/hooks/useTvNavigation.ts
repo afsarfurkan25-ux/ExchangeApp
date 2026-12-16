@@ -7,7 +7,7 @@ function isElementVisible(el: HTMLElement): boolean {
         if (
             style.display === 'none' ||
             style.visibility === 'hidden' ||
-            Number(style.opacity) === 0 ||
+            (style.opacity !== '' && parseFloat(style.opacity) === 0) ||
             style.pointerEvents === 'none'
         ) {
             return false;
@@ -103,12 +103,91 @@ function findNextSpatialTarget(
     return best;
 }
 
+function isEditableElement(el: HTMLElement | null): boolean {
+    if (!el) return false;
+    const tag = el.tagName.toLowerCase();
+    const inputType = tag === 'input' ? (el as HTMLInputElement).type : '';
+    return (
+        Boolean(el.isContentEditable) ||
+        tag === 'textarea' ||
+        tag === 'select' ||
+        (tag === 'input' && !['checkbox', 'radio', 'button', 'submit', 'reset', 'range'].includes(inputType))
+    );
+}
+
 /**
  * Enables Android TV & Kiosk D-Pad Remote Navigation (Arrow keys, OK/Enter, Back/Escape).
  */
 export function useTvNavigation(): void {
     useEffect(() => {
         let lastBlurred: HTMLElement | null = null;
+
+        const handleAndroidBack = (): 'handled' | 'at_root' => {
+            const active = document.activeElement as HTMLElement | null;
+
+            // 1. Odak bir metin kutusundaysa önce odaktan çık ve D-Pad gezintisine dön
+            if (active && isEditableElement(active)) {
+                lastBlurred = active;
+                active.blur();
+                return 'handled';
+            }
+
+            // 2. Açık bir modal/diyalog varsa kapat
+            const modals = Array.from(
+                document.querySelectorAll<HTMLElement>('[aria-modal="true"], [role="dialog"]')
+            ).filter(isElementVisible);
+            if (modals.length > 0) {
+                const topModal = modals[modals.length - 1];
+                const escEvent = new KeyboardEvent('keydown', {
+                    key: 'Escape',
+                    code: 'Escape',
+                    bubbles: true,
+                    cancelable: true,
+                });
+                const notCancelled = window.dispatchEvent(escEvent);
+                // Escape dinleyicisi olmayan diyaloglarda arka plan (backdrop) tıklamasını tetikle
+                if (notCancelled && document.body.contains(topModal) && isElementVisible(topModal)) {
+                    topModal.click();
+                }
+                return 'handled';
+            }
+
+            // 3. Açık bildirim açılır menüsü veya mobil/tablet yan çekmeceleri varsa kapat
+            const notifDropdown = document.querySelector<HTMLElement>('.notif-dropdown');
+            if (notifDropdown && isElementVisible(notifDropdown)) {
+                document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+                return 'handled';
+            }
+
+            const infoOverlay = document.querySelector<HTMLElement>('.info-panel-overlay.open');
+            if (infoOverlay && isElementVisible(infoOverlay)) {
+                infoOverlay.click();
+                return 'handled';
+            }
+
+            const adminBackdrop = document.querySelector<HTMLElement>('.adm-sidebar-backdrop');
+            if (adminBackdrop && isElementVisible(adminBackdrop)) {
+                adminBackdrop.click();
+                return 'handled';
+            }
+
+            // 4. Alt rotalardaysa (/login, /register, /panel, /admin) vitrin ana ekranına dön
+            const rawHash = window.location.hash || '';
+            const cleanPath = rawHash.replace(/^#/, '').split('?')[0] || '/';
+            if (cleanPath === '/register') {
+                window.location.hash = '#/login';
+                return 'handled';
+            }
+            if (cleanPath !== '/') {
+                window.location.hash = '#/';
+                return 'handled';
+            }
+
+            // 5. Zaten vitrin ana ekranında
+            return 'at_root';
+        };
+
+        window.__kurmatikHandleBack = handleAndroidBack;
 
         const handleKeyDown = (e: KeyboardEvent) => {
             if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
@@ -122,11 +201,7 @@ export function useTvNavigation(): void {
                 return;
             }
 
-            const isTextInput =
-                Boolean(active?.isContentEditable) ||
-                tag === 'textarea' ||
-                tag === 'select' ||
-                (tag === 'input' && !['checkbox', 'radio', 'button', 'submit', 'reset', 'range'].includes(inputType));
+            const isTextInput = isEditableElement(active);
 
             if (e.key === 'Escape' && isTextInput && active) {
                 e.preventDefault();
@@ -142,7 +217,13 @@ export function useTvNavigation(): void {
                 const focusables = getFocusableElements();
                 if (focusables.length === 0) return;
 
-                const rateScroll = document.querySelector<HTMLElement>('.rate-table-scroll');
+                const openModals = Array.from(
+                    document.querySelectorAll<HTMLElement>('[aria-modal="true"], [role="dialog"]')
+                ).filter(isElementVisible);
+
+                const rateScroll = openModals.length === 0
+                    ? document.querySelector<HTMLElement>('.rate-table-scroll')
+                    : null;
                 if (rateScroll && rateScroll.scrollHeight > rateScroll.clientHeight + 8 && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
                     const delta = e.key === 'ArrowDown' ? 80 : -80;
                     const canScrollDown = e.key === 'ArrowDown' && rateScroll.scrollTop + rateScroll.clientHeight < rateScroll.scrollHeight - 4;
@@ -189,6 +270,11 @@ export function useTvNavigation(): void {
         };
 
         window.addEventListener('keydown', handleKeyDown);
-        return () => window.removeEventListener('keydown', handleKeyDown);
+        return () => {
+            window.removeEventListener('keydown', handleKeyDown);
+            if (window.__kurmatikHandleBack === handleAndroidBack) {
+                delete window.__kurmatikHandleBack;
+            }
+        };
     }, []);
 }

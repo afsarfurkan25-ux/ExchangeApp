@@ -22,6 +22,9 @@ declare global {
             getUpdaterStatusJson: () => string;
             checkForUpdates: (silent: boolean) => void;
             installDownloadedUpdate: () => boolean;
+            canAutoStartOnBoot?: () => boolean;
+            requestAutoStartPermission?: () => boolean;
         };
+        __kurmatikHandleBack?: () => 'handled' | 'at_root';
     }
 }

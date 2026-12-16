@@ -3,6 +3,8 @@ package com.kurmatik.exchangeapp;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.os.Build;
+import android.provider.Settings;
 import android.util.Log;
 
 /**
@@ -24,6 +26,9 @@ public class BootReceiver extends BroadcastReceiver {
                 || "android.intent.action.QUICKBOOT_POWERON".equals(action)
                 || "com.htc.intent.action.QUICKBOOT_POWERON".equals(action)) {
             try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !Settings.canDrawOverlays(context)) {
+                    Log.w(TAG, "Android 10+ cihazda SYSTEM_ALERT_WINDOW izni kapali; sistem arka plan acilisini kisitlayabilir.");
+                }
                 Intent launchIntent = new Intent(context, MainActivity.class);
                 launchIntent.addFlags(
                         Intent.FLAG_ACTIVITY_NEW_TASK

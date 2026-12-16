@@ -12,6 +12,7 @@ import android.provider.Settings;
 import android.util.Log;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
+import android.widget.Toast;
 import androidx.core.content.FileProvider;
 import java.io.BufferedReader;
 import java.io.File;
@@ -78,6 +79,7 @@ public class TvApkUpdater {
     }
 
     public void onActivityResumed() {
+        emitAutoStartPermissionState();
         if (waitingForInstallPermission && canInstallPackages()) {
             waitingForInstallPermission = false;
             File apk = getVerifiedCachedUpdateApk();
@@ -100,10 +102,90 @@ public class TvApkUpdater {
             obj.put("versionName", getLocalVersionName());
             obj.put("versionCode", getLocalVersionCode());
             obj.put("canInstall", canInstallPackages());
+            obj.put("canAutoStartOnBoot", canAutoStartOnBoot());
             return obj.toString();
         } catch (Exception e) {
-            return "{\"versionName\":\"\",\"versionCode\":0,\"canInstall\":false}";
+            return "{\"versionName\":\"\",\"versionCode\":0,\"canInstall\":false,\"canAutoStartOnBoot\":true}";
         }
+    }
+
+    @JavascriptInterface
+    public boolean canAutoStartOnBoot() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                return Settings.canDrawOverlays(activity);
+            } catch (Exception e) {
+                return true;
+            }
+        }
+        return true;
+    }
+
+    @JavascriptInterface
+    public boolean requestAutoStartPermission() {
+        if (canAutoStartOnBoot()) {
+            emitAutoStartPermissionState();
+            return true;
+        }
+        mainHandler.post(() -> {
+            if (activity.isFinishing() || activity.isDestroyed()) return;
+            Toast.makeText(
+                activity,
+                "Elektrik kesintisi sonrası otomatik açılış için 'Diğer uygulamaların üzerinde göster' iznini aktif edip GERİ tuşuna basın.",
+                Toast.LENGTH_LONG
+            ).show();
+            openOverlayPermissionSettings();
+        });
+        return false;
+    }
+
+    private void openOverlayPermissionSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                Intent pkgOverlay = new Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + activity.getPackageName())
+                );
+                pkgOverlay.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                activity.startActivity(pkgOverlay);
+                return;
+            } catch (Exception e) {
+                Log.w(TAG, "Paket bazli overlay ekrani bulunamadi, genel overlay ayarlari deneniyor.");
+            }
+            try {
+                Intent generalOverlay = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION);
+                generalOverlay.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                activity.startActivity(generalOverlay);
+                return;
+            } catch (Exception e) {
+                Log.w(TAG, "Genel overlay ekrani bulunamadi, uygulama detaylari aciliyor.");
+            }
+        }
+        try {
+            Intent appDetails = new Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + activity.getPackageName())
+            );
+            appDetails.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            activity.startActivity(appDetails);
+        } catch (Exception e) {
+            try {
+                Intent settingsIntent = new Intent(Settings.ACTION_SETTINGS);
+                settingsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                activity.startActivity(settingsIntent);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private void emitAutoStartPermissionState() {
+        final boolean granted = canAutoStartOnBoot();
+        mainHandler.post(() -> {
+            WebView wv = attachedWebView;
+            if (wv == null || activity.isFinishing() || activity.isDestroyed()) return;
+            String js = "window.dispatchEvent(new CustomEvent('kurmatik-autostart-permission',{detail:{granted:" + granted + "}}));";
+            wv.evaluateJavascript(js, null);
+        });
     }
 
     @JavascriptInterface

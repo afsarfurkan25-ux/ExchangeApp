@@ -42,6 +42,8 @@ const UserPanel: React.FC = () => {
         buttonTone: updateBtnTone,
         updaterStatus,
         showInstallModal,
+        needsAutoStartPermission,
+        requestAutoStartPermission,
         closeInstallModal,
         triggerGetUpdates,
         confirmInstallUpdate,
@@ -503,6 +505,28 @@ const UserPanel: React.FC = () => {
                 </div>
 
                 <div className="up-header-actions" style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                    {updaterPlatform === 'android' && needsAutoStartPermission && (
+                        <button
+                            type="button"
+                            onClick={requestAutoStartPermission}
+                            style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '6px',
+                                padding: '8px 12px',
+                                background: 'rgba(245, 158, 11, 0.16)',
+                                border: '1px solid rgba(245, 158, 11, 0.45)',
+                                borderRadius: '10px',
+                                color: '#FBBF24',
+                                fontSize: '12px',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                            }}
+                            title="Android 10+ TV'de elektrik kesintisi sonrası vitrinin otomatik açılması için izin ver"
+                        >
+                            ⚡ Oto-Açılış İzni
+                        </button>
+                    )}
                     {/* Güncellemeleri Al Butonu (Veri + PC EXE / Android TV APK Yazılım Güncelleyici) */}
                     <button
                         type="button"

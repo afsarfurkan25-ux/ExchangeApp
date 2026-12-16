@@ -17,9 +17,31 @@ export interface UseAppUpdaterResult {
     buttonTone: 'default' | 'success' | 'ready' | 'warning';
     updaterStatus: NativeUpdaterStatus;
     showInstallModal: boolean;
+    needsAutoStartPermission: boolean;
+    requestAutoStartPermission: () => void;
     closeInstallModal: () => void;
     triggerGetUpdates: (refreshAllData: () => Promise<void>, onAfterDataSync?: () => void) => Promise<void>;
     confirmInstallUpdate: () => Promise<void>;
+}
+
+function readInitialAutoStartNeeded(): boolean {
+    if (typeof window !== 'undefined' && window.KurmatikAndroidUpdater) {
+        try {
+            if (typeof window.KurmatikAndroidUpdater.canAutoStartOnBoot === 'function') {
+                return !window.KurmatikAndroidUpdater.canAutoStartOnBoot();
+            }
+            const raw = window.KurmatikAndroidUpdater.getAppInfoJson();
+            if (raw) {
+                const parsed = JSON.parse(raw) as { canAutoStartOnBoot?: boolean };
+                if (typeof parsed.canAutoStartOnBoot === 'boolean') {
+                    return !parsed.canAutoStartOnBoot;
+                }
+            }
+        } catch {
+            // ignore
+        }
+    }
+    return false;
 }
 
 function readInitialUpdaterStatus(): NativeUpdaterStatus {
@@ -45,6 +67,7 @@ export function useAppUpdater(): UseAppUpdaterResult {
     const [webRefreshed, setWebRefreshed] = useState(false);
     const [showInstallModal, setShowInstallModal] = useState(false);
     const [updaterStatus, setUpdaterStatus] = useState<NativeUpdaterStatus>(readInitialUpdaterStatus);
+    const [needsAutoStartPermission, setNeedsAutoStartPermission] = useState<boolean>(readInitialAutoStartNeeded);
     const timersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
     const manualTriggerActiveRef = useRef(false);
 
@@ -120,8 +143,16 @@ export function useAppUpdater(): UseAppUpdaterResult {
             }
         };
 
+        const handleAutoStartEvent = (ev: Event) => {
+            const detail = (ev as CustomEvent<{ granted?: boolean }>).detail;
+            if (detail && typeof detail.granted === 'boolean') {
+                setNeedsAutoStartPermission(!detail.granted);
+            }
+        };
+
         if (typeof window !== 'undefined' && window.KurmatikAndroidUpdater) {
             window.addEventListener('kurmatik-apk-updater', handleAndroidEvent);
+            window.addEventListener('kurmatik-autostart-permission', handleAutoStartEvent);
         }
 
         return () => {
@@ -129,6 +160,7 @@ export function useAppUpdater(): UseAppUpdaterResult {
             unsubElectron?.();
             if (typeof window !== 'undefined') {
                 window.removeEventListener('kurmatik-apk-updater', handleAndroidEvent);
+                window.removeEventListener('kurmatik-autostart-permission', handleAutoStartEvent);
             }
         };
     }, [scheduleResetToIdle]);
@@ -231,6 +263,15 @@ export function useAppUpdater(): UseAppUpdaterResult {
         setShowInstallModal(false);
     }, []);
 
+    const requestAutoStartPermission = useCallback(() => {
+        if (typeof window !== 'undefined' && window.KurmatikAndroidUpdater?.requestAutoStartPermission) {
+            const alreadyGranted = window.KurmatikAndroidUpdater.requestAutoStartPermission();
+            if (alreadyGranted) {
+                setNeedsAutoStartPermission(false);
+            }
+        }
+    }, []);
+
     let buttonLabel = 'Güncellemeleri Al';
     let buttonTone: 'default' | 'success' | 'ready' | 'warning' = 'default';
 
@@ -267,6 +308,8 @@ export function useAppUpdater(): UseAppUpdaterResult {
         buttonTone,
         updaterStatus,
         showInstallModal,
+        needsAutoStartPermission,
+        requestAutoStartPermission,
         closeInstallModal,
         triggerGetUpdates,
         confirmInstallUpdate,

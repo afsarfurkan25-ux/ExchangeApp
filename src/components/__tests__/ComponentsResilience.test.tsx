@@ -12,6 +12,7 @@ import Clock from '../Display/Clock';
 import Login from '../Admin/Login';
 import UserPanel from '../User/UserPanel';
 import Dashboard from '../Admin/Dashboard';
+import { useTvNavigation } from '../../hooks/useTvNavigation';
 
 // Supabase ağ isteklerini izole et (gerçek veritabanına dokunmadan çökmezlik ve güvenlik testi)
 const mockRpc = vi.fn();
@@ -809,6 +810,119 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
                 fireEvent.click(tvInstallBtn);
             });
             expect(installApkMock).toHaveBeenCalledTimes(1);
+        } finally {
+            delete window.KurmatikAndroidUpdater;
+        }
+    });
+
+    it('Android TV kumanda GERİ tuşu (__kurmatikHandleBack) sırasıyla girdi odağını, açık modalı ve alt rotaları kapatır; vitrinde ise at_root döner', async () => {
+        const TvHarness: React.FC = () => {
+            useTvNavigation();
+            const [modalOpen, setModalOpen] = React.useState(true);
+            return (
+                <div>
+                    <input data-testid="tv-input" type="text" defaultValue="test" />
+                    {modalOpen && (
+                        <div
+                            role="dialog"
+                            aria-modal="true"
+                            data-testid="tv-modal"
+                            onClick={() => setModalOpen(false)}
+                        >
+                            Modal İçeriği
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
+        const origHash = window.location.hash;
+        const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+            x: 10,
+            y: 10,
+            top: 10,
+            left: 10,
+            right: 210,
+            bottom: 110,
+            width: 200,
+            height: 100,
+            toJSON: () => ({}),
+        });
+
+        try {
+            window.location.hash = '#/panel';
+            render(<TvHarness />);
+
+            expect(typeof window.__kurmatikHandleBack).toBe('function');
+
+            // 1. Odak input üzerindeyken GERİ tuşu odağı kaldırır, uygulamadan çıkmaz
+            const input = screen.getByTestId('tv-input');
+            input.focus();
+            expect(document.activeElement).toBe(input);
+            expect(window.__kurmatikHandleBack!()).toBe('handled');
+            expect(document.activeElement).not.toBe(input);
+
+            // 2. Açık modal varken GERİ tuşu modalı kapatır
+            expect(screen.queryByTestId('tv-modal')).toBeTruthy();
+            act(() => {
+                expect(window.__kurmatikHandleBack!()).toBe('handled');
+            });
+            expect(screen.queryByTestId('tv-modal')).toBeNull();
+
+            // 3. Alt rotadayken (#/panel) GERİ tuşu vitrine (#/) döndürür
+            expect(window.__kurmatikHandleBack!()).toBe('handled');
+            expect(window.location.hash).toBe('#/');
+
+            // 4. Vitrin ana ekranındayken (#/) at_root dönerek çift basış çıkış korumasını devreye sokar
+            expect(window.__kurmatikHandleBack!()).toBe('at_root');
+        } finally {
+            rectSpy.mockRestore();
+            window.location.hash = origHash;
+        }
+    });
+
+    it('Android 10+ TV cihazda SYSTEM_ALERT_WINDOW izni kapalıysa panelde Oto-Açılış İzni butonu görünür ve izin verilince kaybolur', async () => {
+        const requestAutoStartMock = vi.fn().mockReturnValue(false);
+        window.KurmatikAndroidUpdater = {
+            getAppInfoJson: () => JSON.stringify({
+                versionName: '1.3.10',
+                versionCode: 14,
+                canInstall: true,
+                canAutoStartOnBoot: false,
+            }),
+            getUpdaterStatusJson: () => JSON.stringify({ state: 'idle', currentVersion: '1.3.10' }),
+            checkForUpdates: vi.fn(),
+            installDownloadedUpdate: vi.fn().mockReturnValue(true),
+            canAutoStartOnBoot: () => false,
+            requestAutoStartPermission: requestAutoStartMock,
+        };
+
+        try {
+            const ctx = createMockContext({
+                currentUser: {
+                    id: 'member-1',
+                    name: 'Furkan Afşar',
+                    username: 'afsar45',
+                    password: '',
+                    role: 'Üye',
+                    status: 'Aktif',
+                    shopName: 'AFŞAR SARRAFİYE',
+                },
+            });
+
+            renderWithProviders(<UserPanel />, ctx);
+
+            const autoStartBtn = screen.getByRole('button', { name: /Oto-Açılış İzni/i });
+            fireEvent.click(autoStartBtn);
+            expect(requestAutoStartMock).toHaveBeenCalledTimes(1);
+
+            await act(async () => {
+                window.dispatchEvent(new CustomEvent('kurmatik-autostart-permission', {
+                    detail: { granted: true },
+                }));
+            });
+
+            expect(screen.queryByRole('button', { name: /Oto-Açılış İzni/i })).toBeNull();
         } finally {
             delete window.KurmatikAndroidUpdater;
         }
