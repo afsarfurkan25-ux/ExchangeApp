@@ -927,4 +927,57 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
             delete window.KurmatikAndroidUpdater;
         }
     });
+
+    it('Self-servis TV / PC Kur butonu yalnızca Web tarayıcısında görünür, QR kodlu kurulum modalını açar ve Android/Electron içinde gizlenir', async () => {
+        const ctx = createMockContext({
+            currentUser: {
+                id: 'member-1',
+                name: 'Furkan Afşar',
+                username: 'afsar45',
+                password: '',
+                role: 'Üye',
+                status: 'Aktif',
+                shopName: 'AFŞAR SARRAFİYE',
+            },
+        });
+
+        // 1. Web tarayıcısında görünmeli ve modal açılmalı
+        const webView = renderWithProviders(<UserPanel />, ctx);
+        const installBtn = screen.getByRole('button', { name: /TV \/ PC Kur/i });
+        fireEvent.click(installBtn);
+        expect(screen.getByText(/Android TV & Bilgisayar Kurulumu/i)).toBeTruthy();
+        expect(screen.getAllByText('kurmatik.net/tv').length).toBeGreaterThanOrEqual(1);
+        expect(screen.getAllByText('kurmatik.net/pc').length).toBeGreaterThanOrEqual(1);
+        webView.unmount();
+
+        // 2. Android TV APK içinde gizlenmeli
+        window.KurmatikAndroidUpdater = {
+            getAppInfoJson: () => JSON.stringify({ versionName: '1.3.11', versionCode: 15, canInstall: true, canAutoStartOnBoot: true }),
+            getUpdaterStatusJson: () => JSON.stringify({ state: 'idle', currentVersion: '1.3.11' }),
+            checkForUpdates: vi.fn(),
+            installDownloadedUpdate: vi.fn().mockReturnValue(true),
+        };
+        try {
+            const androidView = renderWithProviders(<UserPanel />, ctx);
+            expect(screen.queryByRole('button', { name: /TV \/ PC Kur/i })).toBeNull();
+            androidView.unmount();
+        } finally {
+            delete window.KurmatikAndroidUpdater;
+        }
+
+        // 3. Electron PC Kiosk içinde gizlenmeli
+        window.electronAPI = {
+            getAppVersion: async () => '1.3.11',
+            storeGet: async () => null,
+            storeSet: async () => true,
+            checkForUpdates: async () => ({ state: 'up-to-date' }),
+        };
+        try {
+            const electronView = renderWithProviders(<UserPanel />, ctx);
+            expect(screen.queryByRole('button', { name: /TV \/ PC Kur/i })).toBeNull();
+            electronView.unmount();
+        } finally {
+            delete window.electronAPI;
+        }
+    });
 });

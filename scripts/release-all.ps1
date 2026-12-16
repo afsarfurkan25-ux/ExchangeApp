@@ -1,0 +1,149 @@
+﻿param(
+    [string]$Version = "",
+    [string]$WebRoot = "C:\KurmatikWeb",
+    [string]$PublicBaseUrl = "https://kurmatik.net",
+    [switch]$SkipDeploy
+)
+
+$ErrorActionPreference = "Stop"
+$RootDir = Split-Path -Parent $PSScriptRoot
+Set-Location $RootDir
+
+Write-Host "==========================================================" -ForegroundColor Cyan
+Write-Host "  Kurmatik Exchange — Birlesik Capraz Platform Yayin Motoru" -ForegroundColor Cyan
+Write-Host "==========================================================" -ForegroundColor Cyan
+
+$pkgPath = Join-Path $RootDir "package.json"
+$gradlePath = Join-Path $RootDir "android\app\build.gradle"
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+$pkgText = [System.IO.File]::ReadAllText($pkgPath)
+$gradleText = [System.IO.File]::ReadAllText($gradlePath)
+
+$curVerMatch = [regex]::Match($pkgText, '"version"\s*:\s*"([^"]+)"')
+$curCodeMatch = [regex]::Match($gradleText, 'versionCode\s+(\d+)')
+if (-not $curVerMatch.Success -or -not $curCodeMatch.Success) {
+    throw "package.json veya build.gradle icinde surum bilgisi okunamadi."
+}
+
+$currentVersion = $curVerMatch.Groups[1].Value
+$currentCode = [int]$curCodeMatch.Groups[1].Value
+
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    $targetVersion = $currentVersion
+    $targetCode = $currentCode
+    Write-Host "[1/6] Mevcut surum korunuyor: v$targetVersion (versionCode=$targetCode)" -ForegroundColor Yellow
+} else {
+    if ($Version -notmatch '^\d+\.\d+\.\d+$') {
+        throw "Gecersiz semver formati: '$Version' (Ornek: 1.3.11)"
+    }
+    $targetVersion = $Version
+    $targetCode = if ($Version -ne $currentVersion) { $currentCode + 1 } else { $currentCode }
+    Write-Host "[1/6] Surum guncelleniyor: v$currentVersion (code=$currentCode) -> v$targetVersion (code=$targetCode)" -ForegroundColor Green
+
+    $pkgUpdated = [regex]::Replace($pkgText, '"version"\s*:\s*"[^"]+"', "`"version`": `"$targetVersion`"")
+    [System.IO.File]::WriteAllText($pkgPath, $pkgUpdated, $utf8NoBom)
+
+    $gradleUpdated = [regex]::Replace($gradleText, 'versionCode\s+\d+', "versionCode $targetCode")
+    $gradleUpdated = [regex]::Replace($gradleUpdated, 'versionName\s+"[^"]+"', "versionName `"$targetVersion`"")
+    [System.IO.File]::WriteAllText($gradlePath, $gradleUpdated, $utf8NoBom)
+}
+
+Write-Host "[2/6] Kalite ve guvenlik kapilari kosuluyor (typecheck + eslint + vitest)..." -ForegroundColor Cyan
+cmd /c "npm run typecheck"
+if ($LASTEXITCODE -ne 0) { throw "TypeScript typecheck basarisiz oldu!" }
+
+cmd /c "npm run lint"
+if ($LASTEXITCODE -ne 0) { throw "ESLint kontrolu basarisiz oldu!" }
+
+cmd /c "npx vitest run"
+if ($LASTEXITCODE -ne 0) { throw "Vitest birim/dayaniklilik testleri basarisiz oldu!" }
+
+Write-Host "[3/6] Web paketi ve imzali Android TV APK (v$targetVersion) derleniyor..." -ForegroundColor Cyan
+cmd /c "npm run cap:sync"
+if ($LASTEXITCODE -ne 0) { throw "Capacitor sync basarisiz oldu!" }
+
+if (-not $env:JAVA_HOME) {
+    $jdkCandidate = "C:\Users\Administrator\AppData\Local\Android\jdk21\jdk-21.0.13.1+2"
+    if (Test-Path $jdkCandidate) {
+        $env:JAVA_HOME = $jdkCandidate
+    }
+}
+if (-not $env:ANDROID_HOME -and (Test-Path "$env:LOCALAPPDATA\Android\Sdk")) {
+    $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
+}
+if ($env:JAVA_HOME) {
+    $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
+}
+
+Push-Location (Join-Path $RootDir "android")
+try {
+    .\gradlew.bat assembleRelease
+    if ($LASTEXITCODE -ne 0) { throw "Gradle assembleRelease basarisiz oldu!" }
+} finally {
+    Pop-Location
+}
+
+$builtApk = Join-Path $RootDir "android\app\build\outputs\apk\release\app-release.apk"
+$targetApk = Join-Path $RootDir "Kurmatik-Exchange-TV.apk"
+if (-not (Test-Path $builtApk)) {
+    throw "Imzali APK bulunamadi ($builtApk). Keystore ayarlari eksik olabilir!"
+}
+Copy-Item -Force $builtApk $targetApk
+
+Write-Host "[4/6] Windows PC Kiosk kurulum paketi (v$targetVersion) derleniyor..." -ForegroundColor Cyan
+cmd /c "npm run electron:build"
+if ($LASTEXITCODE -ne 0) { throw "Electron PC derlemesi basarisiz oldu!" }
+
+$builtExe = Join-Path $RootDir "build-release\Kurmatik-Exchange-PC-Setup.exe"
+$builtBlockmap = Join-Path $RootDir "build-release\Kurmatik-Exchange-PC-Setup.exe.blockmap"
+$builtYml = Join-Path $RootDir "build-release\latest.yml"
+Copy-Item -Force $builtExe (Join-Path $RootDir "Kurmatik-Exchange-PC-Setup.exe")
+
+$localApkHash = (Get-FileHash $targetApk -Algorithm SHA256).Hash.ToLower()
+$localApkSize = (Get-Item $targetApk).Length
+$localExeSize = (Get-Item $builtExe).Length
+
+if ($SkipDeploy) {
+    Write-Host "[TAMAMLANDI] Derleme hazir (-SkipDeploy secildi). APK=$localApkSize B, EXE=$localExeSize B" -ForegroundColor Green
+    exit 0
+}
+
+Write-Host "[5/6] Canli sunucu dizinine ($WebRoot) atomik dagitim yapiliyor..." -ForegroundColor Cyan
+robocopy (Join-Path $RootDir "dist") $WebRoot /MIR /XD indir | Out-Host
+if ($LASTEXITCODE -ge 8) { throw "Robocopy hatasi: $LASTEXITCODE" }
+
+$indirDir = Join-Path $WebRoot "indir"
+if (-not (Test-Path $indirDir)) {
+    New-Item -ItemType Directory -Path $indirDir | Out-Null
+}
+
+# Atomik Android TV OTA yayini: once APK, sonra android-latest.json
+Copy-Item -Force $targetApk (Join-Path $indirDir "Kurmatik-Exchange-TV.apk")
+node (Join-Path $RootDir "scripts\generate-android-manifest.mjs") (Join-Path $indirDir "Kurmatik-Exchange-TV.apk") (Join-Path $indirDir "android-latest.json")
+if ($LASTEXITCODE -ne 0) { throw "android-latest.json uretilemedi!" }
+
+# Atomik Windows PC OTA yayini: once EXE + blockmap, EN SON latest.yml
+Copy-Item -Force $builtExe (Join-Path $indirDir "Kurmatik-Exchange-PC-Setup.exe")
+Copy-Item -Force $builtBlockmap (Join-Path $indirDir "Kurmatik-Exchange-PC-Setup.exe.blockmap")
+Copy-Item -Force $builtYml (Join-Path $indirDir "latest.yml")
+
+Write-Host "[6/6] Canli HTTPS OTA uc noktalari dogrulaniyor ($PublicBaseUrl)..." -ForegroundColor Cyan
+$ts = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+$andResp = Invoke-WebRequest -Uri "$PublicBaseUrl/indir/android-latest.json?t=$ts" -UseBasicParsing -TimeoutSec 15
+$andJson = $andResp.Content | ConvertFrom-Json
+if ($andJson.versionName -ne $targetVersion -or $andJson.sha256 -ne $localApkHash -or [long]$andJson.size -ne $localApkSize) {
+    throw "Canli android-latest.json dogrulama hatasi! Beklenen: v$targetVersion ($localApkHash), Gelen: v$($andJson.versionName) ($($andJson.sha256))"
+}
+
+$ymlResp = Invoke-WebRequest -Uri "$PublicBaseUrl/indir/latest.yml?t=$ts" -UseBasicParsing -TimeoutSec 15
+$ymlText = if ($ymlResp.Content -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($ymlResp.Content) } else { [string]$ymlResp.Content }
+if ($ymlText -notmatch "version:\s*$([regex]::Escape($targetVersion))") {
+    throw "Canli latest.yml surum dogrulama hatasi! Icerik:`n$ymlText"
+}
+
+Write-Host "==========================================================" -ForegroundColor Green
+Write-Host "  BASARILI: Kurmatik Exchange v$targetVersion Canli Yayinda!" -ForegroundColor Green
+Write-Host "  Android TV APK : $localApkSize bayt | SHA256: $localApkHash" -ForegroundColor Green
+Write-Host "  Windows PC EXE : $localExeSize bayt" -ForegroundColor Green
+Write-Host "==========================================================" -ForegroundColor Green

@@ -8,6 +8,7 @@ import Announcements from '../Admin/Announcements';
 import PriceAlerts from '../Admin/PriceAlerts';
 import ProfileModal from '../Shared/ProfileModal';
 import AppUpdateModal from '../Shared/AppUpdateModal';
+import DeviceInstallModal from '../Shared/DeviceInstallModal';
 import { useAppUpdater } from '../../hooks/useAppUpdater';
 
 
@@ -88,6 +89,7 @@ const UserPanel: React.FC = () => {
 
     const [activeRightTab, setActiveRightTab] = useState<'currency' | 'ticker'>('currency');
     const [showProfileModal, setShowProfileModal] = useState(false);
+    const [showDeviceInstallModal, setShowDeviceInstallModal] = useState(false);
 
     const [prevEffectiveRates, setPrevEffectiveRates] = useState(effectiveSourceRates);
     if (prevEffectiveRates !== effectiveSourceRates) {
@@ -525,6 +527,28 @@ const UserPanel: React.FC = () => {
                             title="Android 10+ TV'de elektrik kesintisi sonrası vitrinin otomatik açılması için izin ver"
                         >
                             ⚡ Oto-Açılış İzni
+                        </button>
+                    )}
+                    {updaterPlatform === 'web' && (
+                        <button
+                            type="button"
+                            onClick={() => setShowDeviceInstallModal(true)}
+                            style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '6px',
+                                padding: '8px 12px',
+                                background: 'rgba(212, 167, 49, 0.12)',
+                                border: '1px solid rgba(212, 167, 49, 0.35)',
+                                borderRadius: '10px',
+                                color: '#F5D56E',
+                                fontSize: '12.5px',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                            }}
+                            title="Android TV (.APK) ve Windows PC (.EXE) vitrin uygulamalarını indir"
+                        >
+                            📺 TV / PC Kur
                         </button>
                     )}
                     {/* Güncellemeleri Al Butonu (Veri + PC EXE / Android TV APK Yazılım Güncelleyici) */}
@@ -1733,6 +1757,11 @@ const UserPanel: React.FC = () => {
                 status={updaterStatus}
                 onConfirmInstall={confirmInstallUpdate}
                 onClose={closeInstallModal}
+            />
+
+            <DeviceInstallModal
+                isOpen={showDeviceInstallModal}
+                onClose={() => setShowDeviceInstallModal(false)}
             />
 
             {/* Announcements Popup */}

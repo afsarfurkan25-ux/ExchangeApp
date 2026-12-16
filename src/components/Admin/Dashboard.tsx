@@ -10,6 +10,7 @@ import LiveMarketMargins from './LiveMarketMargins';
 import NotificationBell from '../Shared/NotificationBell';
 import ProfileModal from '../Shared/ProfileModal';
 import AppUpdateModal from '../Shared/AppUpdateModal';
+import DeviceInstallModal from '../Shared/DeviceInstallModal';
 import { useAppUpdater } from '../../hooks/useAppUpdater';
 
 import { Zap } from 'lucide-react';
@@ -74,6 +75,7 @@ const Dashboard: React.FC = () => {
 
     const [dropdownOpen, setDropdownOpen] = useState(false);
     const [showProfileModal, setShowProfileModal] = useState(false);
+    const [showDeviceInstallModal, setShowDeviceInstallModal] = useState(false);
 
     const [bulkPercentage, setBulkPercentage] = useState<string>('0');
     const [percentAnim, setPercentAnim] = useState(false);
@@ -995,6 +997,28 @@ const Dashboard: React.FC = () => {
                                 ⚡ Oto-Açılış İzni
                             </button>
                         )}
+                        {updaterPlatform === 'web' && (
+                            <button
+                                type="button"
+                                onClick={() => setShowDeviceInstallModal(true)}
+                                style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '6px',
+                                    padding: '8px 12px',
+                                    background: 'rgba(212, 167, 49, 0.12)',
+                                    border: '1px solid rgba(212, 167, 49, 0.35)',
+                                    borderRadius: '10px',
+                                    color: '#F5D56E',
+                                    fontSize: '12.5px',
+                                    fontWeight: 700,
+                                    cursor: 'pointer',
+                                }}
+                                title="Android TV (.APK) ve Windows PC (.EXE) vitrin uygulamalarını indir"
+                            >
+                                📺 TV / PC Kur
+                            </button>
+                        )}
                         {/* Güncellemeleri Al Butonu (Veri + PC EXE / Android TV APK Yazılım Güncelleyici) */}
                         <button
                             type="button"
@@ -1392,6 +1416,11 @@ const Dashboard: React.FC = () => {
                 status={updaterStatus}
                 onConfirmInstall={confirmInstallUpdate}
                 onClose={closeInstallModal}
+            />
+
+            <DeviceInstallModal
+                isOpen={showDeviceInstallModal}
+                onClose={() => setShowDeviceInstallModal(false)}
             />
         </div>
     );

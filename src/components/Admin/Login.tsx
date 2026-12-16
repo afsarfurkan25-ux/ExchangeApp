@@ -3,6 +3,7 @@ import { useNavigate, Link } from 'react-router-dom';
 import { useExchange } from '../../hooks/useExchange';
 import { supabase } from '../../supabaseClient';
 import { validateEmail, validatePasswordStrength, hashPasswordBcrypt } from '../../utils/validation';
+import DeviceInstallModal from '../Shared/DeviceInstallModal';
 
 const Login: React.FC = () => {
     const savedRememberMe = localStorage.getItem('kurmatik_remember_me') === 'true';
@@ -13,6 +14,8 @@ const Login: React.FC = () => {
     const [error, setError] = useState('');
     const [rememberMe, setRememberMe] = useState(savedRememberMe);
     const [isSubmitting, setIsSubmitting] = useState(false);
+    const [showDeviceInstallModal, setShowDeviceInstallModal] = useState(false);
+    const isWebBrowser = typeof window !== 'undefined' && !window.KurmatikAndroidUpdater && !window.electronAPI;
 
     // Forgot Password State
     const [showForgotPw, setShowForgotPw] = useState(false);
@@ -420,6 +423,28 @@ const Login: React.FC = () => {
                         Hesabınız yok mu?{' '}
                         <Link to="/register" style={{ color: '#D4A731', fontWeight: 700, textDecoration: 'none' }}>Kayıt Ol</Link>
                     </div>
+
+                    {isWebBrowser && (
+                        <div style={{ marginTop: '14px', paddingTop: '14px', borderTop: '1px solid rgba(212, 167, 49, 0.15)' }}>
+                            <button
+                                type="button"
+                                onClick={() => setShowDeviceInstallModal(true)}
+                                style={{
+                                    background: 'rgba(212, 167, 49, 0.08)',
+                                    border: '1px solid rgba(212, 167, 49, 0.28)',
+                                    borderRadius: '10px',
+                                    color: '#F5D56E',
+                                    padding: '8px 14px',
+                                    fontSize: '12.5px',
+                                    fontWeight: 700,
+                                    cursor: 'pointer',
+                                    width: '100%',
+                                }}
+                            >
+                                📺 Android TV &amp; 💻 PC Vitrin Uygulamasını İndir
+                            </button>
+                        </div>
+                    )}
                 </form>
             </div>
 
@@ -706,6 +731,10 @@ const Login: React.FC = () => {
                     </div>
                 </div>
             )}
+            <DeviceInstallModal
+                isOpen={showDeviceInstallModal}
+                onClose={() => setShowDeviceInstallModal(false)}
+            />
         </div>
     );
 };
