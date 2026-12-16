@@ -9,6 +9,12 @@ $DateStamp = (Get-Date).ToString("yyyy-MM-dd")
 $TargetDir = Join-Path $BackupRoot $DateStamp
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
+if (-not (Test-Path $BackupRoot)) {
+    New-Item -ItemType Directory -Path $BackupRoot -Force | Out-Null
+}
+# SEC-13: Yedek klasorune dusuk yetkili BUILTIN\Users erisimini kapat (yalnizca SYSTEM ve Administrators)
+& icacls $BackupRoot /inheritance:r /grant:r "NT AUTHORITY\SYSTEM:(OI)(CI)F" "BUILTIN\Administrators:(OI)(CI)F" | Out-Null
+
 if (-not (Test-Path $TargetDir)) {
     New-Item -ItemType Directory -Path $TargetDir -Force | Out-Null
 }

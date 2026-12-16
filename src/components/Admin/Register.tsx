@@ -79,8 +79,14 @@ const Register: React.FC = () => {
             const cleanEmail = email.trim().toLowerCase();
             const fullName = `${cleanFirst} ${cleanLast}`;
 
-            if (/\s/.test(cleanUsername) || cleanUsername.length < 3) {
-                setError('Kullanıcı adı en az 3 karakter olmalı ve boşluk içermemelidir.');
+            if (!/^[a-zA-Z0-9._-]{3,32}$/.test(cleanUsername)) {
+                setError('Kullanıcı adı 3-32 karakter olmalı ve yalnızca harf, rakam, nokta, alt çizgi veya tire içermelidir (@ veya boşluk kullanılamaz).');
+                setIsLoading(false);
+                return;
+            }
+
+            if (fullName.length > 80 || cleanShopName.length > 80) {
+                setError('Ad Soyad ve Mağaza Adı en fazla 80 karakter olabilir.');
                 setIsLoading(false);
                 return;
             }

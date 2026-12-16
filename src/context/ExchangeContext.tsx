@@ -418,14 +418,30 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     }
 
                     // F5 / sayfa yenilemesinde RLS sorgularından önce Supabase Auth JWT oturumunun yüklenmesini bekle
+                    let hasVerifiedJwt = Boolean(accessTokenRef.current);
                     if (typeof supabase.auth?.getSession === 'function') {
                         const { data: authSession } = await supabase.auth.getSession().catch(() => ({ data: null }));
                         if (authSession?.session?.access_token) {
                             accessTokenRef.current = authSession.session.access_token;
+                            hasVerifiedJwt = true;
                         }
                     }
 
-                    // Çevrimiçiyken üyenin güncel durumunu ve rolünü doğrula (Pasif yapılmışsa anında düşür)
+                    // SEC-07: Çevrimiçiyken DevTools üzerinden localStorage'a sahte currentUser (ör. role: 'Admin')
+                    // yazılmasına karşı gerçek Supabase JWT oturumu yoksa yerel sahte kaydı anında reddet!
+                    if (!hasVerifiedJwt && navigator.onLine) {
+                        await supabase.auth?.signOut?.({ scope: 'local' }).catch(() => {});
+                        accessTokenRef.current = null;
+                        localStorage.removeItem('currentUser');
+                        localStorage.removeItem('currentSessionId');
+                        localStorage.removeItem('kurmatik_session_persistent');
+                        sessionStorage.removeItem('kurmatik_tab_alive');
+                        setCurrentUser(null);
+                        setIsAuthChecking(false);
+                        return;
+                    }
+
+                    // Çevrimiçiyken üyenin güncel durumunu ve rolünü doğrula (Pasif yapılmışsa veya silinmişse anında düşür)
                     try {
                         const { data: liveMember, error: memberErr } = await supabase
                             .from('members')
@@ -469,7 +485,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                             return;
                         }
                     } catch {
-                        // Ağ veya RLS kısıtında mevcut yerel oturumla devam et
+                        // Ağ veya RLS kısıtında doğrulanmış JWT oturumuyla devam et
                     }
 
                     const isUuid = sessionId ? /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sessionId) : false;

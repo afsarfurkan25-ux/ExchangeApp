@@ -36,6 +36,7 @@ import org.json.JSONObject;
  */
 public class TvApkUpdater {
     private static final String TAG = "KurmatikTVUpdater";
+    private static final String TRUSTED_UPDATE_HOST = "kurmatik.net";
     private static final String MANIFEST_URL = "https://kurmatik.net/indir/android-latest.json";
     private static final String DEFAULT_APK_URL = "https://kurmatik.net/indir/Kurmatik-Exchange-TV.apk";
 
@@ -123,6 +124,10 @@ public class TvApkUpdater {
 
     @JavascriptInterface
     public boolean requestAutoStartPermission() {
+        if (!isTrustedLocalWebViewOrigin()) {
+            Log.w(TAG, "Yetkisiz WebView kaynagindan requestAutoStartPermission cagri denemesi engellendi.");
+            return false;
+        }
         if (canAutoStartOnBoot()) {
             emitAutoStartPermissionState();
             return true;
@@ -219,6 +224,7 @@ public class TvApkUpdater {
 
                 URL manifestUrl = new URL(MANIFEST_URL + "?t=" + System.currentTimeMillis());
                 manifestConn = (HttpURLConnection) manifestUrl.openConnection();
+                manifestConn.setInstanceFollowRedirects(false);
                 manifestConn.setRequestMethod("GET");
                 manifestConn.setConnectTimeout(10_000);
                 manifestConn.setReadTimeout(15_000);
@@ -251,6 +257,16 @@ public class TvApkUpdater {
                     apkUrlStr = DEFAULT_APK_URL;
                 }
 
+                // SEC-11: Yalnızca resmi HTTPS kurmatik.net alan adına ve zorunlu 64 haneli SHA-256 özetine izin ver
+                URL validatedBaseUrl = new URL(apkUrlStr);
+                if (!"https".equalsIgnoreCase(validatedBaseUrl.getProtocol())
+                        || !TRUSTED_UPDATE_HOST.equalsIgnoreCase(validatedBaseUrl.getHost())) {
+                    throw new Exception("Güvenilmeyen güncelleme sunucusu reddedildi: " + validatedBaseUrl.getHost());
+                }
+                if (!expectedSha256.matches("^[0-9a-fA-F]{64}$")) {
+                    throw new Exception("Güncelleme manifestinde geçerli SHA-256 bütünlük özeti bulunamadı.");
+                }
+
                 boolean hasNewerVersion = (remoteCode > localCode)
                         || (remoteCode == localCode && compareSemver(remoteName, localName) > 0);
 
@@ -276,6 +292,7 @@ public class TvApkUpdater {
 
                 URL apkUrl = new URL(apkUrlStr + (apkUrlStr.contains("?") ? "&" : "?") + "t=" + System.currentTimeMillis());
                 apkConn = (HttpURLConnection) apkUrl.openConnection();
+                apkConn.setInstanceFollowRedirects(false);
                 apkConn.setRequestMethod("GET");
                 apkConn.setConnectTimeout(15_000);
                 apkConn.setReadTimeout(30_000);
@@ -327,7 +344,7 @@ public class TvApkUpdater {
                 }
 
                 String actualSha256 = bytesToHex(sha256.digest());
-                if (!expectedSha256.isEmpty() && !expectedSha256.equalsIgnoreCase(actualSha256)) {
+                if (!expectedSha256.equalsIgnoreCase(actualSha256)) {
                     //noinspection ResultOfMethodCallIgnored
                     partFile.delete();
                     throw new Exception("APK bütünlük doğrulaması (SHA-256) başarısız oldu.");
@@ -369,6 +386,10 @@ public class TvApkUpdater {
 
     @JavascriptInterface
     public boolean installDownloadedUpdate() {
+        if (!isTrustedLocalWebViewOrigin()) {
+            Log.w(TAG, "Yetkisiz WebView kaynagindan installDownloadedUpdate cagri denemesi engellendi.");
+            return false;
+        }
         final File apk = getVerifiedCachedUpdateApk();
         if (apk == null || !apk.exists()) {
             emitStatus("error", getLocalVersionName(), 0, "Kurulacak hazır APK bulunamadı, lütfen tekrar denetleyin.", false);
@@ -559,6 +580,31 @@ public class TvApkUpdater {
             String js = "window.dispatchEvent(new CustomEvent('kurmatik-apk-updater',{detail:" + payloadJson + "}));";
             wv.evaluateJavascript(js, null);
         });
+    }
+
+    private boolean isTrustedLocalWebViewOrigin() {
+        final WebView wv = attachedWebView;
+        if (wv == null) return false;
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            String url = wv.getUrl();
+            return url == null || url.startsWith("https://localhost") || url.startsWith("capacitor://localhost");
+        }
+        final AtomicBoolean trusted = new AtomicBoolean(false);
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        mainHandler.post(() -> {
+            try {
+                String url = wv.getUrl();
+                trusted.set(url == null || url.startsWith("https://localhost") || url.startsWith("capacitor://localhost"));
+            } finally {
+                latch.countDown();
+            }
+        });
+        try {
+            latch.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+        return trusted.get();
     }
 
     private static String bytesToHex(byte[] bytes) {

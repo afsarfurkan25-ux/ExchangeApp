@@ -16,6 +16,7 @@ import { useTvNavigation } from '../../hooks/useTvNavigation';
 
 // Supabase ağ isteklerini izole et (gerçek veritabanına dokunmadan çökmezlik ve güvenlik testi)
 const mockRpc = vi.fn();
+const mockGetSession = vi.fn().mockResolvedValue({ data: { session: null }, error: null });
 const mockSignOut = vi.fn().mockResolvedValue({ error: null });
 const mockSignInWithPassword = vi.fn().mockResolvedValue({ data: { user: null, session: null }, error: null });
 const mockMemberLookupRow = { current: null as Record<string, unknown> | null };
@@ -36,7 +37,12 @@ vi.mock('../../supabaseClient', () => {
                 }
                 return chain;
             },
-            maybeSingle: () => Promise.resolve({ data: null, error: null }),
+            maybeSingle: () => {
+                if (table === 'members' && mockMemberLookupRow.current) {
+                    return Promise.resolve({ data: mockMemberLookupRow.current, error: null });
+                }
+                return Promise.resolve({ data: null, error: null });
+            },
             single: () => Promise.resolve({ data: null, error: null }),
             insert: () => ({ select: () => ({ single: () => Promise.resolve({ data: null, error: null }) }), then: (cb: (v: { error: null }) => void) => cb({ error: null }) }),
             update: () => chain,
@@ -69,7 +75,7 @@ vi.mock('../../supabaseClient', () => {
             }),
             removeChannel: () => Promise.resolve('ok'),
             auth: {
-                getSession: () => Promise.resolve({ data: { session: null }, error: null }),
+                getSession: (...args: unknown[]) => mockGetSession(...args),
                 onAuthStateChange: () => ({ data: { subscription: { unsubscribe: () => {} } } }),
                 signInWithPassword: (...args: unknown[]) => mockSignInWithPassword(...args),
                 signUp: () => Promise.resolve({ data: { user: null }, error: null }),
@@ -508,10 +514,12 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
             status: 'Aktif',
         };
 
-        // "Beni Hatırla" kapalı (kurmatik_session_persistent yok), ancak aktif sekme açık (kurmatik_tab_alive = '1')
+        // "Beni Hatırla" kapalı (kurmatik_session_persistent yok), ancak aktif sekme açık (kurmatik_tab_alive = '1') ve gerçek JWT mevcut
         localStorage.setItem('currentUser', JSON.stringify(savedAdmin));
         localStorage.setItem('currentSessionId', '22222222-2222-2222-2222-222222222222');
         sessionStorage.setItem('kurmatik_tab_alive', '1');
+        mockGetSession.mockResolvedValueOnce({ data: { session: { access_token: 'valid-admin-f5-jwt' } }, error: null });
+        mockMemberLookupRow.current = { ...savedAdmin };
 
         // F5 basıldığında tarayıcının tetiklediği beforeunload olayı oturumu bozmamalı
         window.dispatchEvent(new Event('beforeunload'));
@@ -559,6 +567,42 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
             expect(screen.getByTestId('auth-state').textContent).toBe('guest');
         });
         expect(localStorage.getItem('currentUser')).toBeNull();
+        mockMemberLookupRow.current = null;
+    });
+
+    it('SEC-07: DevTools üzerinden localStorage içine sahte Admin oturumu yazılsa dahi geçerli Supabase JWT yoksa çevrimiçi açılışta sahte oturum anında reddedilir', async () => {
+        const forgedAdmin: Member = {
+            id: '99999999-9999-9999-9999-999999999999',
+            name: 'Sahte Korsan Admin',
+            username: 'fake_admin',
+            password: '',
+            role: 'Admin',
+            status: 'Aktif',
+        };
+
+        localStorage.setItem('currentUser', JSON.stringify(forgedAdmin));
+        localStorage.setItem('kurmatik_session_persistent', 'true');
+        sessionStorage.setItem('kurmatik_tab_alive', '1');
+        mockGetSession.mockResolvedValueOnce({ data: { session: null }, error: null });
+        mockMemberLookupRow.current = null;
+
+        const ForgedProbe: React.FC = () => {
+            const ctx = useExchange();
+            if (ctx.isAuthChecking) return <div data-testid="forged-state">checking</div>;
+            return <div data-testid="forged-state">{ctx.currentUser ? ctx.currentUser.role : 'blocked'}</div>;
+        };
+
+        render(
+            <ExchangeProvider>
+                <ForgedProbe />
+            </ExchangeProvider>
+        );
+
+        await waitFor(() => {
+            expect(screen.getByTestId('forged-state').textContent).toBe('blocked');
+        });
+        expect(localStorage.getItem('currentUser')).toBeNull();
+        expect(localStorage.getItem('kurmatik_session_persistent')).toBeNull();
     });
 
     it('STRESS-02: Şifre değişiminde sync_auth_user_credentials RPC çağrılır, girişte öz-onarım JWT alır ve Hayalet Oturumda 0 satır RLS kaydı reddedilir', async () => {
@@ -669,40 +713,54 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
             status: 'Aktif',
         }));
         sessionStorage.setItem('kurmatik_tab_alive', '1');
+        mockGetSession.mockResolvedValue({ data: { session: { access_token: 'valid-admin-jwt' } }, error: null });
+        mockMemberLookupRow.current = {
+            id: 'admin-1',
+            name: 'Admin',
+            username: 'admin',
+            role: 'Admin',
+            status: 'Aktif',
+        };
 
-        render(
-            <ExchangeProvider>
-                <Probe />
-            </ExchangeProvider>
-        );
+        try {
+            render(
+                <ExchangeProvider>
+                    <Probe />
+                </ExchangeProvider>
+            );
 
-        await waitFor(() => expect(box.ctx?.currentUser?.username).toBe('admin'));
+            await waitFor(() => expect(box.ctx?.currentUser?.username).toBe('admin'));
 
-        mockRpc.mockResolvedValueOnce({ data: 1, error: null });
-        let delRes: { ok: boolean; error?: string } = { ok: false };
-        await act(async () => {
-            delRes = await box.ctx!.deleteMembers(['deleted-member-77']);
-        });
-        expect(delRes.ok).toBe(true);
-        expect(mockRpc).toHaveBeenCalledWith('delete_members_sync', {
-            p_member_ids: ['deleted-member-77'],
-        });
+            mockRpc.mockResolvedValueOnce({ data: 1, error: null });
+            let delRes: { ok: boolean; error?: string } = { ok: false };
+            await act(async () => {
+                delRes = await box.ctx!.deleteMembers(['deleted-member-77']);
+            });
+            expect(delRes.ok).toBe(true);
+            expect(mockRpc).toHaveBeenCalledWith('delete_members_sync', {
+                p_member_ids: ['deleted-member-77'],
+            });
 
-        // Silinmiş bir üyenin yetim auth.users oturumu bulunsa dahi public.members kaydı yoksa ASLA geri diriltilmemeli!
-        mockRpc.mockResolvedValueOnce({ data: [], error: null });
-        mockSignInWithPassword.mockResolvedValueOnce({
-            data: {
-                user: { id: 'deleted-member-77', email: 'silinen@kurmatik.local' },
-                session: { access_token: 'orphan-jwt' },
-            },
-            error: null,
-        });
+            // Silinmiş bir üyenin yetim auth.users oturumu bulunsa dahi public.members kaydı yoksa ASLA geri diriltilmemeli!
+            mockMemberLookupRow.current = null;
+            mockRpc.mockResolvedValueOnce({ data: [], error: null });
+            mockSignInWithPassword.mockResolvedValueOnce({
+                data: {
+                    user: { id: 'deleted-member-77', email: 'silinen@kurmatik.local' },
+                    session: { access_token: 'orphan-jwt' },
+                },
+                error: null,
+            });
 
-        let zombieLogin: { success: boolean; error?: string } = { success: true };
-        await act(async () => {
-            zombieLogin = await box.ctx!.authenticateUser('silinen', 'EskiSifre123!', false);
-        });
-        expect(zombieLogin.success).toBe(false);
+            let zombieLogin: { success: boolean; error?: string } = { success: true };
+            await act(async () => {
+                zombieLogin = await box.ctx!.authenticateUser('silinen', 'EskiSifre123!', false);
+            });
+            expect(zombieLogin.success).toBe(false);
+        } finally {
+            mockMemberLookupRow.current = null;
+            mockGetSession.mockResolvedValue({ data: { session: null }, error: null });
+        }
     });
 
     it('PC Setup (.exe) içinde "Güncellemeleri Al" butonuna basıldığında hem verileri yeniler hem de yeni sürüm varsa indirip kurulum onayını açar', async () => {
