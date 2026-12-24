@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useExchange } from '../../hooks/useExchange';
 import { parseTurkishPrice, isEmptySellValue, formatDisplayPrice } from '../../utils/priceGuard';
 
@@ -64,14 +64,13 @@ const InfoCarousel: React.FC = () => {
     const [currentSlide, setCurrentSlide] = useState(0);
     const [liveRingBuffer, setLiveRingBuffer] = useState<Record<string, HistoryPoint[]>>(loadPersistedRing);
     const [prevDisplayRates, setPrevDisplayRates] = useState(displayRates);
-    const chartBoxRef = useRef<HTMLDivElement | null>(null);
+    const [chartEl, setChartEl] = useState<HTMLDivElement | null>(null);
     const [chartSize, setChartSize] = useState<{ w: number; h: number }>({ w: 260, h: 280 });
 
     useEffect(() => {
-        const el = chartBoxRef.current;
-        if (!el || typeof ResizeObserver === 'undefined') return;
+        if (!chartEl || typeof ResizeObserver === 'undefined') return;
         const update = () => {
-            const rect = el.getBoundingClientRect();
+            const rect = chartEl.getBoundingClientRect();
             const nextW = Math.max(160, Math.round(rect.width - 10));
             const nextH = Math.max(96, Math.round(rect.height - 8));
             setChartSize((prev) =>
@@ -82,9 +81,9 @@ const InfoCarousel: React.FC = () => {
         };
         update();
         const ro = new ResizeObserver(update);
-        ro.observe(el);
+        ro.observe(chartEl);
         return () => ro.disconnect();
-    }, []);
+    }, [chartEl]);
 
     // Oturumsuz TV vitrinlerinde dahi gelen gerçek kur değişimlerini kalıcı 24 noktalık halkada biriktir
     if (prevDisplayRates !== displayRates) {
@@ -234,10 +233,6 @@ const InfoCarousel: React.FC = () => {
     const renderChart = (pts: HistoryPoint[], changeVal: number, slideIdx: number) => {
         const width = chartSize.w;
         const height = chartSize.h;
-        const pad = { top: 14, right: 12, bottom: 22, left: 48 };
-        const chartW = Math.max(60, width - pad.left - pad.right);
-        const chartH = Math.max(50, height - pad.top - pad.bottom);
-
         const values = pts.map((p) => p.price);
         const rawMin = Math.min(...values);
         const rawMax = Math.max(...values);
@@ -245,6 +240,17 @@ const InfoCarousel: React.FC = () => {
         const minVal = Math.max(0, rawMin - padRange);
         const maxVal = rawMax + padRange;
         const range = maxVal - minVal || 1;
+
+        const yTickStrings = [0, 0.5, 1].map((t) => {
+            const val = minVal + range * t;
+            return val >= 100 ? Math.round(val).toLocaleString('tr-TR') : val.toFixed(2);
+        });
+        const maxLabelLen = Math.max(...yTickStrings.map((s) => s.length));
+        const dynamicLeftPad = Math.max(46, Math.ceil(maxLabelLen * 6.8 + 10));
+
+        const pad = { top: 14, right: 12, bottom: 22, left: dynamicLeftPad };
+        const chartW = Math.max(60, width - pad.left - pad.right);
+        const chartH = Math.max(50, height - pad.top - pad.bottom);
 
         const coords = pts.map((pt, i) => ({
             x: pad.left + (i / Math.max(1, pts.length - 1)) * chartW,
@@ -266,8 +272,8 @@ const InfoCarousel: React.FC = () => {
         const lineColor = changeVal > 0 ? '#22C55E' : changeVal < 0 ? '#F87171' : '#F5D56E';
         const gradId = `tvChartGrad-${slideIdx}`;
 
-        const yTicks = [0, 0.5, 1].map((t) => ({
-            val: minVal + range * t,
+        const yTicks = [0, 0.5, 1].map((t, idx) => ({
+            label: yTickStrings[idx],
             y: pad.top + chartH - t * chartH,
         }));
 
@@ -307,7 +313,7 @@ const InfoCarousel: React.FC = () => {
                             textAnchor="end"
                             fontFamily="'JetBrains Mono', monospace"
                         >
-                            {tick.val >= 100 ? Math.round(tick.val).toLocaleString('tr-TR') : tick.val.toFixed(2)}
+                            {tick.label}
                         </text>
                     </g>
                 ))}
@@ -366,9 +372,8 @@ const InfoCarousel: React.FC = () => {
             justifyContent: 'space-between',
             position: 'relative',
         }}>
-            {/* Slayt içeriği — JS opacity:0 zamanlayıcısı yerine saf CSS yumuşak geçiş (asla kararmış takılı kalmaz!) */}
+            {/* Slayt içeriği — DOM düğümü sökülüp takılmadan (ResizeObserver bağlantısı kopmadan) sabit kapsayıcıda güncellenir */}
             <div
-                key={`${safeSlideIndex}-${slide.title}`}
                 className="carousel-slide-body"
                 style={{
                     padding: 'clamp(6px, 1.05vh, 12px)',
@@ -424,7 +429,7 @@ const InfoCarousel: React.FC = () => {
 
                 {/* Responsive Full-Panel SVG Trend Chart (Alış/Satış alt kutuları kaldırıldı — grafik tüm paneli doldurur) */}
                 <div
-                    ref={chartBoxRef}
+                    ref={setChartEl}
                     className="carousel-chart-box"
                     style={{
                         flex: 1,

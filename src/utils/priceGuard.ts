@@ -100,7 +100,7 @@ export function validateTickerItemValue(
     }
 
     const single = parseTurkishPrice(raw);
-    if (single === null || single < 0) {
+    if (single === null || single <= 0) {
         return { valid: false, error: `"${label}" alt bant değeri geçerli bir pozitif sayı olmalıdır (${raw}).` };
     }
     return { valid: true, formattedValue: raw };
@@ -233,6 +233,14 @@ export function detectSuspiciousPriceDrops(
             } else if (oldBuy !== null && newBuy !== null && oldBuy >= 10 && newBuy < oldBuy * 0.5) {
                 warnings.push(
                     `"${label}" alış fiyatı ${oldBuy.toFixed(2)} TL değerinden ${newBuy.toFixed(2)} TL değerine (%50'den fazla) düşüyor!`
+                );
+            } else if (oldSell !== null && newSell !== null && oldSell >= 1 && newSell > oldSell * 5) {
+                warnings.push(
+                    `"${label}" satış fiyatı ${oldSell.toFixed(2)} TL değerinden ${newSell.toFixed(2)} TL değerine (5 kattan fazla) sıçrıyor!`
+                );
+            } else if (oldBuy !== null && newBuy !== null && oldBuy >= 1 && newBuy > oldBuy * 5) {
+                warnings.push(
+                    `"${label}" alış fiyatı ${oldBuy.toFixed(2)} TL değerinden ${newBuy.toFixed(2)} TL değerine (5 kattan fazla) sıçrıyor!`
                 );
             }
         }

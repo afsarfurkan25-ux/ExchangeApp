@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useExchange } from '../../hooks/useExchange';
 import {
     formatTurkeyDateDots,
+    formatTurkeyTimeHMS,
     getSyncedNowMs,
     subscribeClockSync,
     syncTurkeyClockFromApi,
@@ -162,7 +163,7 @@ const Header: React.FC<HeaderProps> = ({ bannerText, onLogoClick }) => {
                     }}>
                         <span>⚠ Piyasa Kapalı / Çevrimdışı</span>
                         <span style={{ fontSize: '9px', opacity: 0.9 }}>
-                            Son kur: {lastUpdated.toLocaleTimeString('tr-TR')}
+                            Son kur: {formatTurkeyTimeHMS(lastUpdated.getTime())}
                         </span>
                     </div>
                 )}

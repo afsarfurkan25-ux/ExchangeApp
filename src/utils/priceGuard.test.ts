@@ -144,6 +144,20 @@ describe('Price Guard — Sıfır Hata Matematiksel Fiyat Koruması', () => {
         const warnings2 = detectSuspiciousPriceDrops(missingZero, prev);
         expect(warnings2.length).toBe(1);
         expect(warnings2[0]).toContain('%50');
+
+        // Dövizde virgül yerine noktalı 3 hane ("34.125" -> 34125 TL) yazım hatasında >5x sıçrama uyarısı
+        const prevFx: Rate[] = [
+            { id: 2, name: 'Amerikan Doları', buy: '34.10', sell: '34.50', type: 'currency' },
+        ];
+        const accidentalThousandFx: Rate[] = [
+            { id: 2, name: 'Amerikan Doları', buy: '34.125', sell: '34.500', type: 'currency' },
+        ];
+        const spikeWarnings = detectSuspiciousPriceDrops(accidentalThousandFx, prevFx);
+        expect(spikeWarnings.length).toBe(1);
+        expect(spikeWarnings[0]).toContain('5 kattan fazla');
+
+        // Alt bantta 0 değeri pozitif sayı kuralıyla reddedilmeli
+        expect(validateTickerItemValue({ name: 'Gram Altın', value: '0' }).valid).toBe(false);
     });
 
     it('HAS ALTIN ve ONS kurlarına üye marjı olsa bile kesinlikle %0 marj uygulanır, manuel perakende ürünler korunur', () => {

@@ -264,6 +264,7 @@ function areRateListsEqual(a: Rate[], b: Rate[]): boolean {
             x.name !== y.name ||
             x.buy !== y.buy ||
             x.sell !== y.sell ||
+            (x.change ?? '') !== (y.change ?? '') ||
             x.type !== y.type ||
             (x.isVisible !== false) !== (y.isVisible !== false) ||
             Boolean(x.isStale) !== Boolean(y.isStale) ||
@@ -308,6 +309,7 @@ function areLiveMarketListsEqual(a: LiveMarketRate[], b: LiveMarketRate[]): bool
         if (
             x.bid.toFixed(2) !== y.bid.toFixed(2) ||
             x.ask.toFixed(2) !== y.ask.toFixed(2) ||
+            (x.change_pct ?? 0).toFixed(2) !== (y.change_pct ?? 0).toFixed(2) ||
             Boolean(x.is_stale) !== Boolean(y.is_stale)
         ) {
             return false;
@@ -493,9 +495,9 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         }
 
         const cached = await offlineCache.loadMemberPrefs(member.id);
-        const fallback = cached ?? buildDefaultMemberPrefs(member, settingsRef.current);
         if (currentUserIdRef.current && currentUserIdRef.current !== member.id) return;
-        setMemberPreferences(fallback);
+        // Özel üye kaydı yoksa null bırak ki displaySettings canlı merkez duyuru/QR/punto güncellemelerini anında yansıtsın
+        setMemberPreferences(cached ?? null);
 
         try {
             const { data, error } = await supabase
@@ -504,19 +506,24 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 .eq('member_id', member.id)
                 .maybeSingle();
 
-            if (!error && data && (!currentUserIdRef.current || currentUserIdRef.current === member.id)) {
-                const remotePrefs: MemberShopPreferences = {
-                    shopName: data.shop_name || member.shopName || fallback.shopName,
-                    scrollingText: data.scrolling_text ?? fallback.scrollingText,
-                    qrUrl: data.qr_url ?? fallback.qrUrl,
-                    displayFontSize: data.display_font_size || fallback.displayFontSize || 100,
-                    marginType: data.margin_type === 'amount' ? 'amount' : 'percent',
-                    marginBuy: Number(data.margin_buy) || 0,
-                    marginSell: Number(data.margin_sell) || 0,
-                    rateOverrides: (data.rate_overrides && typeof data.rate_overrides === 'object') ? data.rate_overrides : {},
-                };
-                setMemberPreferences(remotePrefs);
-                await offlineCache.saveMemberPrefs(member.id, remotePrefs);
+            if (!error && (!currentUserIdRef.current || currentUserIdRef.current === member.id)) {
+                if (data) {
+                    const fallback = cached ?? buildDefaultMemberPrefs(member, settingsRef.current);
+                    const remotePrefs: MemberShopPreferences = {
+                        shopName: data.shop_name || member.shopName || fallback.shopName,
+                        scrollingText: data.scrolling_text ?? fallback.scrollingText,
+                        qrUrl: data.qr_url ?? fallback.qrUrl,
+                        displayFontSize: data.display_font_size || fallback.displayFontSize || 100,
+                        marginType: data.margin_type === 'amount' ? 'amount' : 'percent',
+                        marginBuy: Number(data.margin_buy) || 0,
+                        marginSell: Number(data.margin_sell) || 0,
+                        rateOverrides: (data.rate_overrides && typeof data.rate_overrides === 'object') ? data.rate_overrides : {},
+                    };
+                    setMemberPreferences(remotePrefs);
+                    await offlineCache.saveMemberPrefs(member.id, remotePrefs);
+                } else if (!cached) {
+                    setMemberPreferences(null);
+                }
             }
         } catch {
             // Çevrimdışı veya tablo henüz yoksa yerel önbellekle kesintisiz devam et
@@ -1117,7 +1124,14 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     merged.set(sym, row);
                 }
                 const nextList = Array.from(merged.values());
-                offlineCache.saveCore('liveMarketRates', nextList).catch(() => {});
+                if (areLiveMarketListsEqual(prev, nextList)) {
+                    return prev;
+                }
+                const nowMs = Date.now();
+                if (nowMs - lastLiveCacheSaveRef.current >= 30_000) {
+                    lastLiveCacheSaveRef.current = nowMs;
+                    offlineCache.saveCore('liveMarketRates', nextList).catch(() => {});
+                }
                 return nextList;
             });
         };
@@ -1150,6 +1164,9 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     if ((eventType === 'INSERT' || eventType === 'UPDATE') && rawNew) {
                         const parsed = mapLiveRateRow(rawNew);
                         if (parsed) {
+                            if (!IS_TEST_ENV && parsed.symbol !== 'HAS' && parsed.symbol !== 'ONS') {
+                                return;
+                            }
                             pendingLivePatches.set(parsed.symbol, parsed);
                             if (!livePatchTimer) {
                                 livePatchTimer = setTimeout(flushLivePatches, 350);

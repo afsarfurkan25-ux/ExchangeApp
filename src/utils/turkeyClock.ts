@@ -153,3 +153,9 @@ export function formatTurkeyDateDots(epochMs: number = getSyncedNowMs()): string
     const { dayOfMonth, month, year } = getTurkeyTimeParts(epochMs);
     return `${String(dayOfMonth).padStart(2, '0')}.${String(month + 1).padStart(2, '0')}.${year}`;
 }
+
+export function formatTurkeyTimeHMS(epochMs: number = getSyncedNowMs()): string {
+    const safeMs = Number.isFinite(epochMs) ? epochMs : getSyncedNowMs();
+    const { hours, minutes, seconds } = getTurkeyTimeParts(safeMs);
+    return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
