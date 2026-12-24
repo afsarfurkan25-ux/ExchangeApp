@@ -1,11 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { useExchange } from '../../hooks/useExchange';
+import { useOptionalShowcaseCore } from '../../context/ShowcaseContexts';
 import {
     getSyncedNowMs,
     getTurkeyTimeParts,
     subscribeClockSync,
-    syncTurkeyClockFromApi,
 } from '../../utils/turkeyClock';
 
 const DAYS_TR = ['Pazar', 'Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi'];
@@ -29,13 +29,36 @@ const SVG_CLOCK_TICKS = Array.from({ length: 60 }, (_, i) => {
     );
 });
 
-const Clock: React.FC = () => {
+// 7/24 Stabilizasyon (Madde 5): QR Kod SVG matrisini dondur — saniye ibresi hareket ettiğinde 256px QR matrisi ASLA yeniden hesaplanmaz!
+const FrozenQrCodeMatrix = React.memo(({ value }: { value: string }) => (
+    <QRCodeSVG
+        value={value}
+        size={256}
+        level="M"
+        includeMargin={false}
+        style={{ width: '100%', height: '100%', display: 'block' }}
+    />
+));
+
+const ClockLegacyBridge: React.FC = () => {
     const { displaySettings } = useExchange();
+    return <ClockView qrUrl={displaySettings?.qrUrl} />;
+};
+
+const Clock: React.FC = () => {
+    const core = useOptionalShowcaseCore();
+    if (core) {
+        return <ClockView qrUrl={core.displaySettings?.qrUrl} />;
+    }
+    return <ClockLegacyBridge />;
+};
+
+const ClockView: React.FC<{ qrUrl?: string }> = React.memo(({ qrUrl }) => {
     const [nowMs, setNowMs] = useState<number>(() => getSyncedNowMs());
     const [showingClock, setShowingClock] = useState(true);
 
     // Yalnızca geçerli http:// veya https:// QR adresi tanımlanmışsa saat <-> QR dönüşümü yap (SEC-09)
-    const rawQr = displaySettings?.qrUrl?.trim() || '';
+    const rawQr = qrUrl?.trim() || '';
     const hasValidQr = /^https?:\/\/[^\s]+$/i.test(rawQr);
     const qrUrlToDisplay = rawQr.length > 500 ? rawQr.slice(0, 500) : rawQr;
     const effectiveShowClock = !hasValidQr || showingClock;
@@ -44,25 +67,32 @@ const Clock: React.FC = () => {
         const unsub = subscribeClockSync(() => {
             setNowMs(getSyncedNowMs());
         });
-        syncTurkeyClockFromApi();
-        const syncInterval = setInterval(syncTurkeyClockFromApi, 5 * 60_000);
         return () => {
             unsub();
-            clearInterval(syncInterval);
         };
     }, []);
 
+    // Ekranda QR Kod açıkken (30 sn boyunca) görünmeyen saniye ibresini boşuna çizme (TV CPU/GPU tasarrufu)
     useEffect(() => {
+        if (!effectiveShowClock) return;
         const timer = setInterval(() => {
             setNowMs(getSyncedNowMs());
         }, 1000);
-        return () => clearInterval(timer);
-    }, []);
+        return () => {
+            clearInterval(timer);
+        };
+    }, [effectiveShowClock]);
 
     useEffect(() => {
         if (!hasValidQr) return;
         const viewTimer = setInterval(() => {
-            setShowingClock(prev => !prev);
+            setShowingClock((prev) => {
+                const next = !prev;
+                if (next) {
+                    setNowMs(getSyncedNowMs());
+                }
+                return next;
+            });
         }, 30000);
         return () => clearInterval(viewTimer);
     }, [hasValidQr]);
@@ -246,13 +276,7 @@ const Clock: React.FC = () => {
                             justifyContent: 'center',
                             boxSizing: 'border-box',
                         }}>
-                            <QRCodeSVG
-                                value={qrUrlToDisplay}
-                                size={256}
-                                level="M"
-                                includeMargin={false}
-                                style={{ width: '100%', height: '100%', display: 'block' }}
-                            />
+                            <FrozenQrCodeMatrix value={qrUrlToDisplay} />
                         </div>
                     </div>
                     <div style={{
@@ -272,6 +296,6 @@ const Clock: React.FC = () => {
             )}
         </div>
     );
-};
+});
 
 export default React.memo(Clock);

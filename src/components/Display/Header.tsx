@@ -1,12 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useExchange } from '../../hooks/useExchange';
+import { useOptionalShowcaseCore, type ShowcaseCoreValue } from '../../context/ShowcaseContexts';
 import {
     formatTurkeyDateDots,
     formatTurkeyTimeHMS,
     getSyncedNowMs,
     subscribeClockSync,
-    syncTurkeyClockFromApi,
 } from '../../utils/turkeyClock';
 
 interface HeaderProps {
@@ -15,20 +15,32 @@ interface HeaderProps {
     onLogoClick?: () => void;
 }
 
-const Header: React.FC<HeaderProps> = ({ bannerText, onLogoClick }) => {
-    const { isOffline, isStaleOrOffline, lastUpdated, currentUser, displaySettings } = useExchange();
-    const navigate = useNavigate();
-    const [nowMs, setNowMs] = useState<number>(() => getSyncedNowMs());
+const HeaderLegacyBridge: React.FC<HeaderProps> = (props) => {
+    const ctx = useExchange();
+    return <HeaderView {...props} core={ctx} />;
+};
 
-    // Android TV APK (https://localhost) dahil tüm platformlarda CORS-açık JSON serverEpochMs üzerinden Türkiye tarihini senkron tut
+const Header: React.FC<HeaderProps> = (props) => {
+    const core = useOptionalShowcaseCore();
+    if (core) {
+        return <HeaderView {...props} core={core} />;
+    }
+    return <HeaderLegacyBridge {...props} />;
+};
+
+const HeaderView: React.FC<HeaderProps & { core: ShowcaseCoreValue }> = React.memo(({ bannerText, onLogoClick, core }) => {
+    const { isOffline, isStaleOrOffline, lastUpdated, currentUser, displaySettings } = core;
+    const navigate = useNavigate();
+    const [currentDateStr, setCurrentDateStr] = useState<string>(() => formatTurkeyDateDots(getSyncedNowMs()));
+
+    // 7/24 Stabilizasyon (Madde 5): Mükerrer ağ isteği atmadan yalnızca gece 00:00 gün dönümünde veya saat farkı güncellendiğinde render et!
     useEffect(() => {
-        const unsub = subscribeClockSync(() => {
-            setNowMs(getSyncedNowMs());
-        });
-        syncTurkeyClockFromApi();
-        const tick = setInterval(() => {
-            setNowMs(getSyncedNowMs());
-        }, 15_000);
+        const refreshDateIfChanged = () => {
+            const nextDate = formatTurkeyDateDots(getSyncedNowMs());
+            setCurrentDateStr((prev) => (prev === nextDate ? prev : nextDate));
+        };
+        const unsub = subscribeClockSync(refreshDateIfChanged);
+        const tick = setInterval(refreshDateIfChanged, 60_000);
         return () => {
             unsub();
             clearInterval(tick);
@@ -54,7 +66,6 @@ const Header: React.FC<HeaderProps> = ({ bannerText, onLogoClick }) => {
     // Çok uzun özel metin girilirse taşmaması için otomatik karakter uzunluğu katsayısı
     const textLen = resolvedBannerText.length;
     const lenScale = textLen > 85 ? Math.max(0.66, Number((85 / textLen).toFixed(3))) : 1;
-    const currentDateStr = formatTurkeyDateDots(nowMs);
 
     return (
         <div className="display-header" style={{
@@ -200,6 +211,6 @@ const Header: React.FC<HeaderProps> = ({ bannerText, onLogoClick }) => {
             `}</style>
         </div>
     );
-};
+});
 
 export default React.memo(Header);

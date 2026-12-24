@@ -2,7 +2,8 @@ import React, { useMemo } from 'react';
 import Ticker from './Ticker';
 import { isStaticUsdOrEurTickerItem, splitTickerBuySellValue } from '../../utils/priceGuard';
 import { useExchange } from '../../hooks/useExchange';
-import type { Rate, TickerItem } from '../../context/ExchangeContext';
+import { useOptionalShowcaseCore, useOptionalLiveQuotes } from '../../context/ShowcaseContexts';
+import type { Rate, Settings, TickerItem } from '../../context/ExchangeContext';
 
 interface BottomBarProps {
     hasValue?: string;
@@ -55,7 +56,45 @@ function resolveCurrencyTickerQuote(
     };
 }
 
-const BottomBar: React.FC<BottomBarProps> = ({
+interface BottomBarViewProps extends BottomBarProps {
+    tickerItems: TickerItem[];
+    displayRates: Rate[];
+    displaySettings: Settings;
+}
+
+const BottomBarLegacyBridge: React.FC<BottomBarProps> = (props) => {
+    const { tickerItems, displayRates, displaySettings, liveRates } = useExchange();
+    return (
+        <BottomBarView
+            {...props}
+            hasValue={props.hasValue ?? liveRates.has}
+            onsValue={props.onsValue ?? liveRates.ons}
+            tickerItems={tickerItems}
+            displayRates={displayRates}
+            displaySettings={displaySettings}
+        />
+    );
+};
+
+const BottomBar: React.FC<BottomBarProps> = (props) => {
+    const core = useOptionalShowcaseCore();
+    const liveQuotes = useOptionalLiveQuotes();
+    if (core && liveQuotes) {
+        return (
+            <BottomBarView
+                {...props}
+                hasValue={props.hasValue ?? liveQuotes.liveRates.has}
+                onsValue={props.onsValue ?? liveQuotes.liveRates.ons}
+                tickerItems={core.tickerItems}
+                displayRates={core.displayRates}
+                displaySettings={core.displaySettings}
+            />
+        );
+    }
+    return <BottomBarLegacyBridge {...props} />;
+};
+
+const BottomBarView: React.FC<BottomBarViewProps> = React.memo(({
     hasValue = '—',
     onsValue = '—',
     isFullscreen = false,
@@ -63,8 +102,10 @@ const BottomBar: React.FC<BottomBarProps> = ({
     isLayoutTunerOpen = false,
     onToggleLayoutTuner,
     onOpenInfoPanel,
+    tickerItems,
+    displayRates,
+    displaySettings,
 }) => {
-    const { tickerItems, displayRates, displaySettings } = useExchange();
     // Native Android TV APK zaten kalıcı donanım tam ekran modunda çalışır
     const isNativeTvApk = typeof window !== 'undefined' && Boolean(window.KurmatikAndroidUpdater);
 
@@ -302,6 +343,6 @@ const BottomBar: React.FC<BottomBarProps> = ({
             </div>
         </div>
     );
-};
+});
 
 export default React.memo(BottomBar);

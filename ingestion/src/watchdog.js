@@ -11,7 +11,7 @@ const envPath = path.join(__dirname, '..', '.env');
 
 const HEARTBEAT_TIMEOUT_MS = 60_000;
 const CHECK_INTERVAL_MS = 10_000;
-const MAX_RSS_MB = 512;
+const MAX_RSS_MB = 250;
 const HEALTHY_UPTIME_MS = 60_000;
 const BACKOFF_STEPS_MS = [2000, 5000, 10_000, 20_000, 30_000];
 

@@ -22,6 +22,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
+import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
@@ -49,6 +50,7 @@ public class MainActivity extends BridgeActivity {
     private boolean crashGuardAttached = false;
     private boolean isActivityResumed = false;
     private boolean needsRecreateOnResume = false;
+    private volatile boolean initialLoadCompleted = false;
     private int mainFrameRetryCount = 0;
     private long lastRootBackPressElapsedMs = 0L;
 
@@ -237,7 +239,12 @@ public class MainActivity extends BridgeActivity {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-            applyImmersiveFullscreen();
+            // TV ses çubuğu (Volume OSD), HDMI bandı veya Toast kapandığında WindowInsets zaten gizliyse
+            // tekrar setDecorFitsSystemWindows/hide çağırarak 100vh sarsıntısı (git-gel) yaratma! (Madde 3)
+            WindowInsetsCompat insets = ViewCompat.getRootWindowInsets(getWindow().getDecorView());
+            if (insets != null && insets.isVisible(WindowInsetsCompat.Type.systemBars())) {
+                applyImmersiveFullscreen();
+            }
         }
     }
 
@@ -286,6 +293,15 @@ public class MainActivity extends BridgeActivity {
         // Bridge.setWebViewClient kullanarak Capacitor'un iç referansını senkron tut
         currentBridge.setWebViewClient(new BridgeWebViewClient(currentBridge) {
             @Override
+            public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                if (url != null && (url.startsWith("https://localhost") || url.startsWith("http://localhost") || url.startsWith("capacitor://"))) {
+                    initialLoadCompleted = true;
+                    mainFrameRetryCount = 0;
+                }
+            }
+
+            @Override
             @TargetApi(Build.VERSION_CODES.O)
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
                 boolean didCrash = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && detail != null && detail.didCrash();
@@ -313,6 +329,9 @@ public class MainActivity extends BridgeActivity {
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 super.onReceivedError(view, request, error);
                 if (request == null || !request.isForMainFrame()) return;
+                // Yerel SPA vitrini bir kez belleğe yüklendikten sonra geçici WebView hata geri bildirimleri
+                // yüzünden sayfayı ASLA kendi kendine baştan loadUrl ile yenileme! (Madde 3)
+                if (initialLoadCompleted) return;
 
                 int errCode = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && error != null)
                         ? error.getErrorCode()

@@ -23,6 +23,13 @@ import {
 import { offlineCache } from '../utils/offlineCache';
 import { recordServerEpochSample } from '../utils/turkeyClock';
 import { initAudioUnlockListeners, playPriceUpdateChime, claimNewBatchNotification, markBatchChimeSeenSilently } from '../utils/soundChime';
+import {
+    ShowcaseCoreContext,
+    LiveQuotesContext,
+    ShowcaseHistoryContext,
+    type ShowcaseCoreValue,
+    type LiveQuotesValue,
+} from './ShowcaseContexts';
 
 export interface Rate {
     id?: number;
@@ -417,6 +424,9 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
     const [isAuthChecking, setIsAuthChecking] = useState(true);
     const settingsRef = useRef<Settings>(defaultSettings);
     const ratesRef = useRef<Rate[]>(defaultRates);
+    const tickerItemsRef = useRef<TickerItem[]>(defaultTickerItems);
+    const liveMarketRatesRef = useRef<LiveMarketRate[]>([]);
+    const lastLiveQuoteSyncMsRef = useRef<number>(0);
     const currentUserIdRef = useRef<string | null>(null);
     const activeChannelRef = useRef<RealtimeChannel | null>(null);
     const accessTokenRef = useRef<string | null>(null);
@@ -458,6 +468,14 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
     useEffect(() => {
         ratesRef.current = rates;
     }, [rates]);
+
+    useEffect(() => {
+        tickerItemsRef.current = tickerItems;
+    }, [tickerItems]);
+
+    useEffect(() => {
+        liveMarketRatesRef.current = liveMarketRates;
+    }, [liveMarketRates]);
 
     const liveRates = useMemo(() => {
         const pick = (symbol: string) => liveMarketRates.find(l => l.symbol === symbol);
@@ -783,8 +801,12 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 displayFontSize: data.display_font_size || 100,
                 qrUrl: data.qr_url || '',
             };
-            setSettings((prev) => (areSettingsEqual(prev, loaded) ? prev : loaded));
-            await offlineCache.saveCore('settings', loaded);
+            const didSettingsChange = !areSettingsEqual(settingsRef.current, loaded);
+            if (didSettingsChange) {
+                settingsRef.current = loaded;
+                setSettings(loaded);
+                await offlineCache.saveCore('settings', loaded);
+            }
         }
     }, []);
 
@@ -913,8 +935,12 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     isVisible: t.is_visible !== false,
                     liveSymbol: (t.live_symbol as string | null) ?? null,
                 }));
-                setTickerItems((prev) => (areTickerListsEqual(prev, mapped) ? prev : mapped));
-                await offlineCache.saveCore('tickerItems', mapped);
+                const didTickerChange = !areTickerListsEqual(tickerItemsRef.current, mapped);
+                if (didTickerChange) {
+                    tickerItemsRef.current = mapped;
+                    setTickerItems(mapped);
+                    await offlineCache.saveCore('tickerItems', mapped);
+                }
             }
         }
     }, []);
@@ -966,10 +992,12 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                             .map(mapLiveRateRow)
                             .filter((r): r is LiveMarketRate => r !== null && (r.symbol === 'HAS' || r.symbol === 'ONS'));
                         if (typed.length > 0) {
-                            setLiveMarketRates((prev) => (areLiveMarketListsEqual(prev, typed) ? prev : typed));
-                            const nowMs = Date.now();
-                            if (nowMs - lastLiveCacheSaveRef.current >= 30_000) {
-                                lastLiveCacheSaveRef.current = nowMs;
+                            lastLiveQuoteSyncMsRef.current = Date.now();
+                            const didLiveChange = !areLiveMarketListsEqual(liveMarketRatesRef.current, typed);
+                            if (didLiveChange) {
+                                liveMarketRatesRef.current = typed;
+                                setLiveMarketRates(typed);
+                                lastLiveCacheSaveRef.current = Date.now();
                                 await offlineCache.saveCore('liveMarketRates', typed);
                             }
                             return;
@@ -993,8 +1021,13 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             const typed: LiveMarketRate[] = (data as Record<string, unknown>[])
                 .map(mapLiveRateRow)
                 .filter((r): r is LiveMarketRate => r !== null && (IS_TEST_ENV || r.symbol === 'HAS' || r.symbol === 'ONS'));
-            setLiveMarketRates((prev) => (areLiveMarketListsEqual(prev, typed) ? prev : typed));
-            await offlineCache.saveCore('liveMarketRates', typed);
+            lastLiveQuoteSyncMsRef.current = Date.now();
+            const didLiveChange = !areLiveMarketListsEqual(liveMarketRatesRef.current, typed);
+            if (didLiveChange) {
+                liveMarketRatesRef.current = typed;
+                setLiveMarketRates(typed);
+                await offlineCache.saveCore('liveMarketRates', typed);
+            }
         }
     }, [mapLiveRateRow]);
 
@@ -1219,6 +1252,12 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     runDeduped('history_logs', fetchHistoryLogs);
                 })
                 .on('postgres_changes', { event: '*', schema: 'public', table: 'live_rates' }, (payload) => {
+                    // 7/24 TV stabilizasyonu (Madde 1): Alt bant HAS/ONS verisi 3 sn'de bir değil saat başı yenilenir;
+                    // arka plan live_rates yazımlarını yalnızca ilk açılışta (liste boşken) veya son güncellemeden >=55 dk geçtiyse kabul et.
+                    const elapsedSinceSync = Date.now() - lastLiveQuoteSyncMsRef.current;
+                    if (!IS_TEST_ENV && liveMarketRatesRef.current.length > 0 && elapsedSinceSync < 55 * 60_000) {
+                        return;
+                    }
                     const eventType = (payload as { eventType?: string })?.eventType;
                     const rawNew = (payload as { new?: Record<string, unknown> })?.new;
                     if ((eventType === 'INSERT' || eventType === 'UPDATE') && rawNew) {
@@ -1227,6 +1266,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                             if (!IS_TEST_ENV && parsed.symbol !== 'HAS' && parsed.symbol !== 'ONS') {
                                 return;
                             }
+                            lastLiveQuoteSyncMsRef.current = Date.now();
                             pendingLivePatches.set(parsed.symbol, parsed);
                             if (!livePatchTimer) {
                                 livePatchTimer = setTimeout(flushLivePatches, 350);
@@ -1268,15 +1308,31 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                             }
                         }
                     }
-                    refreshCore();
+                    if (payload?.type === 'settings') {
+                        refreshCore('settings');
+                    } else if (payload?.type === 'rates') {
+                        refreshCore('rates');
+                    } else if (payload?.type === 'ticker') {
+                        refreshCore('ticker_items');
+                    } else {
+                        Promise.all([
+                            refreshCore('settings'),
+                            refreshCore('rates'),
+                            refreshCore('ticker_items'),
+                        ]).catch(() => {});
+                    }
                     if (payload?.type === 'rates' || payload?.type === 'ticker') {
-                        runDeduped('history_logs', fetchHistoryLogs);
+                        const hash = typeof window !== 'undefined' ? window.location.hash : '';
+                        if (hash.startsWith('#/admin') || hash.startsWith('#/panel')) {
+                            runDeduped('history_logs', fetchHistoryLogs);
+                        }
                     }
                 })
                 .subscribe((status) => {
                     realtimeOk.current = status === 'SUBSCRIBED';
                     if (status === 'SUBSCRIBED') {
                         disconnectedTicks = 0;
+                        reconnectAttempt = 0;
                     } else {
                         console.warn('Supabase realtime durumu:', status);
                     }
@@ -1284,6 +1340,10 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             activeChannelRef.current = ch;
             return ch;
         };
+
+        let reconnectAttempt = 0;
+        let nextReconnectAfterMs = 0;
+        const RECONNECT_BACKOFF_STEPS_MS = [15_000, 30_000, 60_000, 120_000, 300_000];
 
         const reconnectCoreChannel = async () => {
             if (reconnecting || unmounted) return;
@@ -1294,6 +1354,10 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     activeChannelRef.current = null;
                 }
                 if (!unmounted) {
+                    const stepDelay = RECONNECT_BACKOFF_STEPS_MS[Math.min(reconnectAttempt, RECONNECT_BACKOFF_STEPS_MS.length - 1)];
+                    const jitter = Math.floor(Math.random() * 3000);
+                    reconnectAttempt += 1;
+                    nextReconnectAfterMs = Date.now() + stepDelay + jitter;
                     createCoreChannel();
                 }
             } finally {
@@ -1303,31 +1367,48 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
 
         createCoreChannel();
 
-        // HAS ALTIN ve ONS için 3 saniyede bir gerçek zamanlı (%0 marjlı) canlı kota yoklaması
-        const liveQuoteInterval = !IS_TEST_ENV
-            ? setInterval(() => {
-                if (!navigator.onLine || unmounted) return;
-                runDeduped('live_rates', fetchLiveMarketRates);
-            }, 3000)
-            : null;
+        // 7/24 TV Stabilizasyonu (Madde 1 & Madde 4):
+        // - Alt bant HAS & ONS kotası + emniyet doğrulama sorgusu 3 sn / 60 sn yerine TAM SAAT BAŞINDA (her 1 saatte bir) çalışır.
+        // - Admin fiyat veya ayar değiştirdiğinde ise Realtime WebSocket üzerinden milisaniyeler içinde anında yansır.
+        const HOURLY_SYNC_MS = 3_600_000;
+        let hourlyAlignTimer: ReturnType<typeof setTimeout> | null = null;
 
-        let heartbeatCounter = 0;
-        const pollInterval = setInterval(() => {
-            if (!navigator.onLine) return;
-            heartbeatCounter++;
-            if (!realtimeOk.current || heartbeatCounter % 4 === 0) {
-                refreshCore();
-            }
-            if (!realtimeOk.current) {
-                disconnectedTicks++;
-                if (disconnectedTicks >= 4) {
-                    disconnectedTicks = 0;
-                    reconnectCoreChannel();
+        const scheduleNextHourlyCheck = () => {
+            if (unmounted || IS_TEST_ENV) return;
+            const now = Date.now();
+            const msUntilTopOfHour = Math.max(15_000, HOURLY_SYNC_MS - (now % HOURLY_SYNC_MS) + 1500);
+            hourlyAlignTimer = setTimeout(() => {
+                hourlyAlignTimer = null;
+                if (unmounted) return;
+                if (navigator.onLine) {
+                    refreshCore();
                 }
+                scheduleNextHourlyCheck();
+            }, msUntilTopOfHour);
+        };
+        scheduleNextHourlyCheck();
+
+        // Yalnızca WebSocket (Realtime) bağlantısı kopukken devreye giren yedek toparlanma döngüsü;
+        // Realtime bağlıyken (realtimeOk.current === true) SIFIR ağ isteği ve SIFIR state güncellemesi yapar!
+        const offlineWatchdogInterval = setInterval(() => {
+            if (!navigator.onLine || unmounted || realtimeOk.current) return;
+            disconnectedTicks++;
+            if (disconnectedTicks % 4 === 0) {
+                Promise.all([
+                    refreshCore('settings'),
+                    refreshCore('rates'),
+                    refreshCore('ticker_items'),
+                ]).catch(() => {});
             }
-        }, 15000);
+            if (Date.now() >= nextReconnectAfterMs) {
+                disconnectedTicks = 0;
+                reconnectCoreChannel();
+            }
+        }, 15_000);
 
         const handleNetworkOnline = () => {
+            reconnectAttempt = 0;
+            nextReconnectAfterMs = 0;
             refreshCore();
             if (!realtimeOk.current) {
                 disconnectedTicks = 0;
@@ -1342,6 +1423,10 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 clearTimeout(livePatchTimer);
                 livePatchTimer = null;
             }
+            if (hourlyAlignTimer) {
+                clearTimeout(hourlyAlignTimer);
+                hourlyAlignTimer = null;
+            }
             for (const t of tableDebounceTimers.values()) {
                 clearTimeout(t);
             }
@@ -1350,10 +1435,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 supabase.removeChannel(activeChannelRef.current);
                 activeChannelRef.current = null;
             }
-            if (liveQuoteInterval) {
-                clearInterval(liveQuoteInterval);
-            }
-            clearInterval(pollInterval);
+            clearInterval(offlineWatchdogInterval);
             window.removeEventListener('online', handleNetworkOnline);
         };
     }, [refreshCore, mapLiveRateRow, forceDropDeletedCurrentSession, refreshTables, runDeduped, fetchHistoryLogs, fetchLiveMarketRates]);
@@ -2615,9 +2697,36 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         authenticateUser, logoutUser, lastUpdated, isOffline, isStaleOrOffline, isAuthChecking,
     ]);
 
+    const showcaseCoreValue = useMemo<ShowcaseCoreValue>(() => ({
+        displayRates,
+        displaySettings,
+        tickerItems,
+        currentUser,
+        isOffline,
+        isStaleOrOffline,
+        lastUpdated,
+        settings,
+        updateSettings,
+        refreshTables,
+    }), [
+        displayRates, displaySettings, tickerItems, currentUser,
+        isOffline, isStaleOrOffline, lastUpdated, settings, updateSettings, refreshTables,
+    ]);
+
+    const liveQuotesValue = useMemo<LiveQuotesValue>(() => ({
+        liveRates,
+        liveMarketRates,
+    }), [liveRates, liveMarketRates]);
+
     return (
         <ExchangeContext.Provider value={contextValue}>
-            {children}
+            <ShowcaseCoreContext.Provider value={showcaseCoreValue}>
+                <LiveQuotesContext.Provider value={liveQuotesValue}>
+                    <ShowcaseHistoryContext.Provider value={historyLogs}>
+                        {children}
+                    </ShowcaseHistoryContext.Provider>
+                </LiveQuotesContext.Provider>
+            </ShowcaseCoreContext.Provider>
         </ExchangeContext.Provider>
     );
 };

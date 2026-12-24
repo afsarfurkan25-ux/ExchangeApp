@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { useExchange } from '../../hooks/useExchange';
-import type { LiveMarketRate, Rate, TickerItem } from '../../context/ExchangeContext';
+import { useOptionalShowcaseCore, useOptionalLiveQuotes } from '../../context/ShowcaseContexts';
+import type { LiveMarketRate, Rate, Settings, TickerItem } from '../../context/ExchangeContext';
 import { isStaticUsdOrEurTickerItem } from '../../utils/priceGuard';
 
 function resolveZeroMarginTickerQuote(
@@ -33,8 +34,40 @@ function resolveLiveRate(item: TickerItem, displayRates: Rate[]): Rate | undefin
   return displayRates.find((r) => r.liveSymbol === item.liveSymbol);
 }
 
-const Ticker: React.FC = () => {
+const TickerLegacyBridge: React.FC = () => {
   const { tickerItems, displayRates, displaySettings, liveMarketRates } = useExchange();
+  return (
+    <TickerView
+      tickerItems={tickerItems}
+      displayRates={displayRates}
+      displaySettings={displaySettings}
+      liveMarketRates={liveMarketRates}
+    />
+  );
+};
+
+const Ticker: React.FC = () => {
+  const core = useOptionalShowcaseCore();
+  const live = useOptionalLiveQuotes();
+  if (core && live) {
+    return (
+      <TickerView
+        tickerItems={core.tickerItems}
+        displayRates={core.displayRates}
+        displaySettings={core.displaySettings}
+        liveMarketRates={live.liveMarketRates}
+      />
+    );
+  }
+  return <TickerLegacyBridge />;
+};
+
+const TickerView: React.FC<{
+  tickerItems: TickerItem[];
+  displayRates: Rate[];
+  displaySettings: Settings;
+  liveMarketRates: LiveMarketRate[];
+}> = React.memo(({ tickerItems, displayRates, displaySettings, liveMarketRates }) => {
 
   const resolvedItems = useMemo(() => {
     // USD ve EURO artık kayan yazı yerine BottomBar içinde sabit gösterilir
@@ -111,6 +144,6 @@ const Ticker: React.FC = () => {
       </div>
     </div>
   );
-};
+});
 
-export default Ticker;
+export default React.memo(Ticker);

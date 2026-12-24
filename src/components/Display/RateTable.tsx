@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { type Rate } from '../../context/ExchangeContext';
 import { useExchange } from '../../hooks/useExchange';
+import { useOptionalShowcaseCore } from '../../context/ShowcaseContexts';
 import {
     parseTurkishPrice,
     isEmptySellValue,
@@ -56,10 +57,49 @@ const iconClassStyles: { [key: string]: React.CSSProperties } = {
     green: { background: 'rgba(34, 197, 94, 0.15)', color: '#22C55E' },
 };
 
-const RateTable: React.FC<RateTableProps> = ({ rates, productColWidth, onProductColResize }) => {
+interface RateTableViewProps extends RateTableProps {
+    displayFontSize: number;
+    defaultProductColWidth: number;
+    isOffline: boolean;
+}
+
+const RateTableLegacyBridge: React.FC<RateTableProps> = (props) => {
     const { displaySettings, isOffline } = useExchange();
-    const fontScale = (displaySettings.displayFontSize || 100) / 100;
-    const safeProductColPct = clampProductColWidth(productColWidth ?? displaySettings.productColWidth ?? DEFAULT_PRODUCT_COL_WIDTH);
+    return (
+        <RateTableView
+            {...props}
+            displayFontSize={displaySettings.displayFontSize || 100}
+            defaultProductColWidth={displaySettings.productColWidth ?? DEFAULT_PRODUCT_COL_WIDTH}
+            isOffline={isOffline}
+        />
+    );
+};
+
+const RateTable: React.FC<RateTableProps> = (props) => {
+    const core = useOptionalShowcaseCore();
+    if (core) {
+        return (
+            <RateTableView
+                {...props}
+                displayFontSize={core.displaySettings.displayFontSize || 100}
+                defaultProductColWidth={core.displaySettings.productColWidth ?? DEFAULT_PRODUCT_COL_WIDTH}
+                isOffline={core.isOffline}
+            />
+        );
+    }
+    return <RateTableLegacyBridge {...props} />;
+};
+
+const RateTableView: React.FC<RateTableViewProps> = React.memo(({
+    rates,
+    productColWidth,
+    onProductColResize,
+    displayFontSize,
+    defaultProductColWidth,
+    isOffline,
+}) => {
+    const fontScale = (displayFontSize || 100) / 100;
+    const safeProductColPct = clampProductColWidth(productColWidth ?? defaultProductColWidth ?? DEFAULT_PRODUCT_COL_WIDTH);
     const priceColPct = Number(((100 - safeProductColPct) / 2).toFixed(2));
     const tableWrapperRef = useRef<HTMLDivElement | null>(null);
     const colDragCleanupRef = useRef<(() => void) | null>(null);
@@ -269,7 +309,7 @@ const RateTable: React.FC<RateTableProps> = ({ rates, productColWidth, onProduct
             </div>
         </div>
     );
-};
+});
 
 const THICK_DIVIDER_BORDER = '5px solid #F5D56E';
 

@@ -8,6 +8,7 @@ import {
   clampProductColWidth,
 } from './utils/priceGuard';
 import type { UserRole } from './context/ExchangeContext';
+import { useOptionalShowcaseCore, type ShowcaseCoreValue } from './context/ShowcaseContexts';
 import { NotificationProvider } from './context/NotificationContext';
 import NotificationOverlay from './components/Shared/NotificationOverlay';
 import { useExchange } from './hooks/useExchange';
@@ -88,10 +89,22 @@ function loadLocalLayoutOverride(): LocalLayoutOverride | null {
   }
 }
 
+const DisplayScreenLegacyBridge: React.FC = () => {
+  const ctx = useExchange();
+  return <DisplayScreenCore core={ctx} />;
+};
+
 const DisplayScreen: React.FC = () => {
-  const context = useExchange();
+  const showcaseCore = useOptionalShowcaseCore();
+  if (showcaseCore) {
+    return <DisplayScreenCore core={showcaseCore} />;
+  }
+  return <DisplayScreenLegacyBridge />;
+};
+
+const DisplayScreenCore: React.FC<{ core: ShowcaseCoreValue }> = React.memo(({ core }) => {
   const navigate = useNavigate();
-  const { displaySettings, displayRates, currentUser, refreshTables, settings, updateSettings } = context;
+  const { displaySettings, displayRates, currentUser, refreshTables, settings, updateSettings } = core;
   const canSaveCentralLayout = currentUser?.role === 'Admin' || currentUser?.role === 'Yönetici';
 
   const [localLayout, setLocalLayout] = useState<LocalLayoutOverride | null>(loadLocalLayoutOverride);
@@ -265,6 +278,7 @@ const DisplayScreen: React.FC = () => {
   // TV Mode & Ekran Uyku Engelleme (Wake Lock)
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showCursor, setShowCursor] = useState(true);
+  const showCursorRef = useRef(true);
   const [isInfoPanelOpen, setIsInfoPanelOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const cursorTimeout = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -316,36 +330,8 @@ const DisplayScreen: React.FC = () => {
     };
   }, []);
 
-  // 2. 7/24 TV Bellek Temizliği:
-  //    - 08:00 - 20:00 çalışma saatleri içinde ASLA tam sayfa yenilemesi yapmaz (kesintisiz vitrin).
-  //    - Yalnızca gece 04:00'te ve gerçekten yerel paket (file:// veya localhost APK) ya da çevrimiçi ağ varsa çalışır.
-  useEffect(() => {
-    const checkNightlyReload = () => {
-      const now = new Date();
-      const hour = now.getHours();
-      // Mesai saatlerinde (08:00 - 20:00) kesinlikle yenileme yapma
-      if (hour >= 8 && hour < 20) return;
-
-      if (hour === 4 && now.getMinutes() < 5) {
-        const todayKey = now.toDateString();
-        const lastReload = localStorage.getItem('tv_last_nightly_reload');
-        if (lastReload !== todayKey) {
-          const isTrueLocalOrigin =
-            window.location.protocol === 'file:' ||
-            window.location.hostname === 'localhost' ||
-            window.location.hostname === '127.0.0.1';
-
-          if (navigator.onLine || isTrueLocalOrigin) {
-            localStorage.setItem('tv_last_nightly_reload', todayKey);
-            window.location.reload();
-          }
-        }
-      }
-    };
-
-    const interval = setInterval(checkNightlyReload, 60000);
-    return () => clearInterval(interval);
-  }, []);
+  // 7/24 Kesintisiz Vitrin (Madde 2): Zorunlu gece 04:00 window.location.reload() mekanizması kaldırıldı;
+  // ekran fiyat değişmediği sürece günler/haftalar boyunca tek bir tam sayfa yenilemesi yapmadan açık kalır.
 
   const toggleFullscreen = useCallback(async () => {
     try {
@@ -366,14 +352,21 @@ const DisplayScreen: React.FC = () => {
   }, []);
 
   // TV ve masaüstünde 3 saniye hareketsizlik sonrası fare imlecini gizle
+  // (Madde 6: Air-mouse / USB kumanda mikroskobik titreşiminde gereksiz re-render yapmamak için yalnızca gizli->görünür geçişinde state günceller!)
   useEffect(() => {
     const handleMouseMove = () => {
-      setShowCursor(true);
+      if (!showCursorRef.current) {
+        showCursorRef.current = true;
+        setShowCursor(true);
+      }
       if (cursorTimeout.current) clearTimeout(cursorTimeout.current);
-      cursorTimeout.current = setTimeout(() => setShowCursor(false), 3000);
+      cursorTimeout.current = setTimeout(() => {
+        showCursorRef.current = false;
+        setShowCursor(false);
+      }, 3000);
     };
 
-    document.addEventListener('mousemove', handleMouseMove);
+    document.addEventListener('mousemove', handleMouseMove, { passive: true });
     return () => {
       document.removeEventListener('mousemove', handleMouseMove);
       if (cursorTimeout.current) clearTimeout(cursorTimeout.current);
@@ -709,10 +702,6 @@ const DisplayScreen: React.FC = () => {
       )}
 
       <BottomBar
-        hasValue={context.liveRates.has}
-        hasChange={context.liveRates.hasChange}
-        onsValue={context.liveRates.ons}
-        onsChange={context.liveRates.onsChange}
         isFullscreen={isFullscreen}
         onToggleFullscreen={toggleFullscreen}
         isLayoutTunerOpen={isLayoutTunerOpen}
@@ -721,7 +710,7 @@ const DisplayScreen: React.FC = () => {
       />
     </div>
   );
-};
+});
 
 function App() {
   useTvNavigation();

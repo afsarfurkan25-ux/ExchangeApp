@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useExchange } from '../../hooks/useExchange';
+import { useOptionalShowcaseCore, useOptionalShowcaseHistory } from '../../context/ShowcaseContexts';
+import type { HistoryLog, Rate, Settings } from '../../context/ExchangeContext';
 import { parseTurkishPrice, isEmptySellValue, formatDisplayPrice } from '../../utils/priceGuard';
 
 interface HistoryPoint {
@@ -58,8 +60,40 @@ function resolveProductIcon(name: string, type: 'gold' | 'currency'): string {
     return '🪙';
 }
 
-const InfoCarousel: React.FC = () => {
+const InfoCarouselLegacyBridge: React.FC = () => {
     const { displayRates, displaySettings, historyLogs, lastUpdated } = useExchange();
+    return (
+        <InfoCarouselView
+            displayRates={displayRates}
+            displaySettings={displaySettings}
+            historyLogs={historyLogs}
+            lastUpdated={lastUpdated}
+        />
+    );
+};
+
+const InfoCarousel: React.FC = () => {
+    const core = useOptionalShowcaseCore();
+    const history = useOptionalShowcaseHistory();
+    if (core) {
+        return (
+            <InfoCarouselView
+                displayRates={core.displayRates}
+                displaySettings={core.displaySettings}
+                historyLogs={history ?? []}
+                lastUpdated={core.lastUpdated}
+            />
+        );
+    }
+    return <InfoCarouselLegacyBridge />;
+};
+
+const InfoCarouselView: React.FC<{
+    displayRates: Rate[];
+    displaySettings: Settings;
+    historyLogs: HistoryLog[];
+    lastUpdated: Date;
+}> = React.memo(({ displayRates, displaySettings, historyLogs, lastUpdated }) => {
     const chartItemsConfig = displaySettings?.chartItems;
     const [currentSlide, setCurrentSlide] = useState(0);
     const [liveRingBuffer, setLiveRingBuffer] = useState<Record<string, HistoryPoint[]>>(loadPersistedRing);
@@ -109,13 +143,17 @@ const InfoCarousel: React.FC = () => {
         }
     }
 
+    // 7/24 Stabilizasyon (Madde 5): TV flash hafızasını yormamak ve ana iş parçacığını tutmamak için 30 sn gecikmeli (debounced) yazım
     useEffect(() => {
         if (typeof window === 'undefined' || Object.keys(liveRingBuffer).length === 0) return;
-        try {
-            localStorage.setItem(RING_STORAGE_KEY, JSON.stringify(liveRingBuffer));
-        } catch {
-            // ignore quota errors
-        }
+        const timer = setTimeout(() => {
+            try {
+                localStorage.setItem(RING_STORAGE_KEY, JSON.stringify(liveRingBuffer));
+            } catch {
+                // ignore quota errors
+            }
+        }, 30_000);
+        return () => clearTimeout(timer);
     }, [liveRingBuffer]);
 
     // Yalnızca Fiyat Yönetimi listesindeki aktif ve satış fiyatı girilmiş ürünleri (ve seçilmişse Admin'in belirlediği ürünleri) slayt yap
@@ -483,6 +521,6 @@ const InfoCarousel: React.FC = () => {
             </div>
         </div>
     );
-};
+});
 
 export default React.memo(InfoCarousel);

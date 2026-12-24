@@ -9,7 +9,7 @@ module.exports = {
             autorestart: true,
             max_restarts: 50,
             restart_delay: 3000,
-            max_memory_restart: '350M',
+            max_memory_restart: '250M',
             env: {
                 NODE_ENV: 'production',
                 HEALTH_HOST: '127.0.0.1',

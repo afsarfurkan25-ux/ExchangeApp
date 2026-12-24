@@ -44,7 +44,8 @@ export function usePresence(currentUser: Member | null, onInvalidMember?: () => 
         };
 
         pingPresence();
-        pingIntervalRef.current = setInterval(pingPresence, 30_000);
+        // 7/24 TV stabilizasyonu (Madde 6): Veritabanı ve Realtime yazma trafiğini 3 kat azaltmak için 90 sn kalp atışı
+        pingIntervalRef.current = setInterval(pingPresence, 90_000);
 
         return () => {
             cancelled = true;
