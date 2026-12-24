@@ -360,7 +360,8 @@ const InfoCarousel: React.FC = () => {
     };
 
     return (
-        <div style={{
+        <div className="info-carousel-card" style={{
+            containerType: 'inline-size',
             background: 'linear-gradient(145deg, rgba(20, 28, 50, 0.88), rgba(13, 18, 36, 0.96))',
             borderRadius: '10px',
             border: '1px solid rgba(212, 167, 49, 0.22)',
@@ -394,12 +395,12 @@ const InfoCarousel: React.FC = () => {
                     gap: '6px',
                     flexShrink: 0,
                 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0, flex: 1 }}>
-                        <span style={{ fontSize: 'clamp(15px, 2.1vh, 21px)', flexShrink: 0 }}>{slide.icon}</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '7px', minWidth: 0, flex: 1 }}>
+                        <span style={{ fontSize: 'clamp(16px, min(5.4cqw, 2.35vh), 24px)', flexShrink: 0 }}>{slide.icon}</span>
                         <div style={{ minWidth: 0 }}>
                             <div style={{
                                 fontFamily: "'Playfair Display', Georgia, serif",
-                                fontSize: 'clamp(12px, 1.85vh, 17px)',
+                                fontSize: 'clamp(13px, min(4.6cqw, 2.15vh), 22px)',
                                 fontWeight: 800,
                                 color: '#F5D56E',
                                 whiteSpace: 'nowrap',
@@ -407,7 +408,7 @@ const InfoCarousel: React.FC = () => {
                                 textOverflow: 'ellipsis',
                             }}>{slide.title}</div>
                             <div style={{
-                                fontSize: 'clamp(8.5px, 1.1vh, 10.5px)',
+                                fontSize: 'clamp(9px, min(2.8cqw, 1.25vh), 12.5px)',
                                 color: '#94A3B8',
                                 fontFamily: 'var(--font-mono)',
                                 whiteSpace: 'nowrap',
@@ -419,7 +420,7 @@ const InfoCarousel: React.FC = () => {
                     <div style={{ textAlign: 'right', flexShrink: 0 }}>
                         <div style={{
                             fontFamily: 'var(--font-mono)',
-                            fontSize: 'clamp(13px, 2.05vh, 19px)',
+                            fontSize: 'clamp(14px, min(5cqw, 2.4vh), 24px)',
                             fontWeight: 800,
                             color: '#4ADE80',
                             whiteSpace: 'nowrap',

@@ -14,6 +14,10 @@ import {
     applyZeroMarginHasOnsOverlay,
     parseTurkishPrice,
     isEmptySellValue,
+    DEFAULT_RIGHT_PANEL_WIDTH,
+    DEFAULT_PRODUCT_COL_WIDTH,
+    clampRightPanelWidth,
+    clampProductColWidth,
     type MemberShopPreferences,
 } from '../utils/priceGuard';
 import { offlineCache } from '../utils/offlineCache';
@@ -41,6 +45,8 @@ export interface Settings {
     scrollingText: string;
     infoPanelText: string;
     chartItems?: string[] | null;
+    rightPanelWidth?: number;
+    productColWidth?: number;
     isApiMode: boolean;
     margin: number;
     displayFontSize: number;
@@ -54,23 +60,70 @@ const IS_TEST_ENV = Boolean(
     (import.meta as unknown as { env?: Record<string, unknown> })?.env?.MODE === 'test'
 );
 
-function parseChartItemsFromInfoPanel(raw: unknown): string[] | null {
-    if (typeof raw !== 'string' || !raw.startsWith(CHART_ITEMS_PREFIX)) return null;
+interface ParsedInfoPanelMetadata {
+    chartItems: string[] | null;
+    rightPanelWidth: number;
+    productColWidth: number;
+}
+
+function parseInfoPanelMetadata(raw: unknown): ParsedInfoPanelMetadata {
+    const fallback: ParsedInfoPanelMetadata = {
+        chartItems: null,
+        rightPanelWidth: DEFAULT_RIGHT_PANEL_WIDTH,
+        productColWidth: DEFAULT_PRODUCT_COL_WIDTH,
+    };
+    if (typeof raw !== 'string' || !raw.startsWith(CHART_ITEMS_PREFIX)) return fallback;
     try {
         const parsed = JSON.parse(raw.slice(CHART_ITEMS_PREFIX.length));
         if (Array.isArray(parsed)) {
-            return Array.from(new Set(parsed.map((v) => String(v ?? '').trim()).filter(Boolean)));
+            return {
+                ...fallback,
+                chartItems: Array.from(new Set(parsed.map((v) => String(v ?? '').trim()).filter(Boolean))),
+            };
+        }
+        if (parsed && typeof parsed === 'object') {
+            const obj = parsed as Record<string, unknown>;
+            const rawItems = Array.isArray(obj.items) ? obj.items : null;
+            return {
+                chartItems: rawItems
+                    ? Array.from(new Set(rawItems.map((v) => String(v ?? '').trim()).filter(Boolean)))
+                    : null,
+                rightPanelWidth: obj.rightPanelWidth !== undefined
+                    ? clampRightPanelWidth(obj.rightPanelWidth)
+                    : DEFAULT_RIGHT_PANEL_WIDTH,
+                productColWidth: obj.productColWidth !== undefined
+                    ? clampProductColWidth(obj.productColWidth)
+                    : DEFAULT_PRODUCT_COL_WIDTH,
+            };
         }
     } catch {
         // ignore malformed legacy string
     }
-    return null;
+    return fallback;
 }
 
-function serializeChartItemsToInfoPanel(items: string[] | null | undefined, fallbackText = ''): string {
-    if (!Array.isArray(items)) return fallbackText;
-    const clean = Array.from(new Set(items.map((v) => String(v ?? '').trim()).filter(Boolean)));
-    return `${CHART_ITEMS_PREFIX}${JSON.stringify(clean)}`;
+function serializeInfoPanelMetadata(
+    items: string[] | null | undefined,
+    rightPanelWidth: number | undefined,
+    productColWidth: number | undefined,
+    fallbackText = ''
+): string {
+    const existing = parseInfoPanelMetadata(fallbackText);
+    const resolvedItems = Array.isArray(items)
+        ? Array.from(new Set(items.map((v) => String(v ?? '').trim()).filter(Boolean)))
+        : existing.chartItems;
+    const rWidth = rightPanelWidth !== undefined ? clampRightPanelWidth(rightPanelWidth) : existing.rightPanelWidth;
+    const pWidth = productColWidth !== undefined ? clampProductColWidth(productColWidth) : existing.productColWidth;
+
+    const hasCustomLayout = rWidth !== DEFAULT_RIGHT_PANEL_WIDTH || pWidth !== DEFAULT_PRODUCT_COL_WIDTH;
+    if (!Array.isArray(resolvedItems) && !hasCustomLayout) {
+        return fallbackText;
+    }
+    return `${CHART_ITEMS_PREFIX}${JSON.stringify({
+        ...(Array.isArray(resolvedItems) ? { items: resolvedItems } : {}),
+        rightPanelWidth: rWidth,
+        productColWidth: pWidth,
+    })}`;
 }
 
 export interface TickerItem {
@@ -203,6 +256,8 @@ const defaultSettings: Settings = {
     shopName: 'COŞKUN SARRAFİYE',
     scrollingText: 'Soma Sarraf ve Kuyumcular Derneği Tavsiye edilen perakende satış fiyatlarıdır.',
     infoPanelText: 'Soma Sarraf ve Kuyumcular Derneği',
+    rightPanelWidth: DEFAULT_RIGHT_PANEL_WIDTH,
+    productColWidth: DEFAULT_PRODUCT_COL_WIDTH,
     isApiMode: false,
     margin: 0,
     displayFontSize: 100,
@@ -248,6 +303,8 @@ function areSettingsEqual(a: Settings, b: Settings): boolean {
         a.isApiMode === b.isApiMode &&
         a.margin === b.margin &&
         a.displayFontSize === b.displayFontSize &&
+        (a.rightPanelWidth ?? DEFAULT_RIGHT_PANEL_WIDTH) === (b.rightPanelWidth ?? DEFAULT_RIGHT_PANEL_WIDTH) &&
+        (a.productColWidth ?? DEFAULT_PRODUCT_COL_WIDTH) === (b.productColWidth ?? DEFAULT_PRODUCT_COL_WIDTH) &&
         (a.qrUrl || '') === (b.qrUrl || '') &&
         JSON.stringify(a.chartItems ?? null) === JSON.stringify(b.chartItems ?? null)
     );
@@ -713,11 +770,14 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         }
         setFetchFailed((prev) => (prev ? false : prev));
         if (data) {
+            const meta = parseInfoPanelMetadata(data.info_panel_text);
             const loaded: Settings = {
                 shopName: data.shop_name,
                 scrollingText: data.scrolling_text,
                 infoPanelText: data.info_panel_text,
-                chartItems: parseChartItemsFromInfoPanel(data.info_panel_text),
+                chartItems: meta.chartItems,
+                rightPanelWidth: meta.rightPanelWidth,
+                productColWidth: meta.productColWidth,
                 isApiMode: Boolean(data.is_api_mode),
                 margin: Number(data.margin) || 0,
                 displayFontSize: data.display_font_size || 100,
@@ -1306,15 +1366,21 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             return false;
         }
 
-        const encodedInfoPanelText = Array.isArray(newSettings.chartItems)
-            ? serializeChartItemsToInfoPanel(newSettings.chartItems, newSettings.infoPanelText)
-            : newSettings.infoPanelText;
+        const encodedInfoPanelText = serializeInfoPanelMetadata(
+            newSettings.chartItems,
+            newSettings.rightPanelWidth,
+            newSettings.productColWidth,
+            newSettings.infoPanelText
+        );
+        const parsedMeta = parseInfoPanelMetadata(encodedInfoPanelText);
         const normalizedSettings: Settings = {
             ...newSettings,
             infoPanelText: encodedInfoPanelText,
             chartItems: Array.isArray(newSettings.chartItems)
                 ? Array.from(new Set(newSettings.chartItems.map((v) => v.trim()).filter(Boolean)))
-                : parseChartItemsFromInfoPanel(encodedInfoPanelText),
+                : parsedMeta.chartItems,
+            rightPanelWidth: clampRightPanelWidth(newSettings.rightPanelWidth ?? parsedMeta.rightPanelWidth),
+            productColWidth: clampProductColWidth(newSettings.productColWidth ?? parsedMeta.productColWidth),
         };
 
         const prevSettings = settingsRef.current;

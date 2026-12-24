@@ -21,7 +21,17 @@ import DOMPurify from 'dompurify';
 import HistoryPanel from './HistoryPanel';
 import MemberManagement from './MemberManagement';
 import RateManagement from './RateManagement';
-import { validateRateList, parseTurkishPrice, detectSuspiciousPriceDrops, isEmptySellValue, formatRatesForEditor } from '../../utils/priceGuard';
+import {
+    validateRateList,
+    parseTurkishPrice,
+    detectSuspiciousPriceDrops,
+    isEmptySellValue,
+    formatRatesForEditor,
+    DEFAULT_RIGHT_PANEL_WIDTH,
+    DEFAULT_PRODUCT_COL_WIDTH,
+    clampRightPanelWidth,
+    clampProductColWidth,
+} from '../../utils/priceGuard';
 
 const Dashboard: React.FC = () => {
     const navigate = useNavigate();
@@ -133,6 +143,12 @@ const Dashboard: React.FC = () => {
 
 
     const [localFontSize, setLocalFontSize] = useState(settings.displayFontSize || 100);
+    const [localRightPanelWidth, setLocalRightPanelWidth] = useState<number>(
+        clampRightPanelWidth(settings.rightPanelWidth ?? DEFAULT_RIGHT_PANEL_WIDTH)
+    );
+    const [localProductColWidth, setLocalProductColWidth] = useState<number>(
+        clampProductColWidth(settings.productColWidth ?? DEFAULT_PRODUCT_COL_WIDTH)
+    );
 
     const error: string | null = null; // proxy kaldırıldı, hata kaynağı yok
 
@@ -218,6 +234,8 @@ const Dashboard: React.FC = () => {
             setLocalTicker(settings.scrollingText);
             setLocalQrUrl(settings.qrUrl || "");
             setLocalFontSize(settings.displayFontSize || 100);
+            setLocalRightPanelWidth(clampRightPanelWidth(settings.rightPanelWidth ?? DEFAULT_RIGHT_PANEL_WIDTH));
+            setLocalProductColWidth(clampProductColWidth(settings.productColWidth ?? DEFAULT_PRODUCT_COL_WIDTH));
             setLocalIsApiMode(Boolean(settings.isApiMode));
             setLocalMargin(String(settings.margin ?? 0));
             const eligibleNames = rates
@@ -446,6 +464,8 @@ const Dashboard: React.FC = () => {
             scrollingText: localTicker,
             qrUrl: localQrUrl,
             displayFontSize: localFontSize,
+            rightPanelWidth: clampRightPanelWidth(localRightPanelWidth),
+            productColWidth: clampProductColWidth(localProductColWidth),
             isApiMode: localIsApiMode,
             margin: parsedMargin,
             chartItems: effectiveChartItemsToSave,
@@ -518,6 +538,8 @@ const Dashboard: React.FC = () => {
         const ok = await updateSettings({
             ...settings,
             chartItems: validSelected,
+            rightPanelWidth: clampRightPanelWidth(localRightPanelWidth),
+            productColWidth: clampProductColWidth(localProductColWidth),
         });
         if (!ok) {
             alert('Grafik barı seçimi veritabanına kaydedilemedi.');
@@ -836,6 +858,16 @@ const Dashboard: React.FC = () => {
             }}
             handleToggleChartItem={handleToggleChartItem}
             handleSaveChartItemsOnly={handleSaveChartItemsOnly}
+            localRightPanelWidth={localRightPanelWidth}
+            setLocalRightPanelWidth={(val) => {
+                setLocalRightPanelWidth(clampRightPanelWidth(val));
+                setSettingsDirty(true);
+            }}
+            localProductColWidth={localProductColWidth}
+            setLocalProductColWidth={(val) => {
+                setLocalProductColWidth(clampProductColWidth(val));
+                setSettingsDirty(true);
+            }}
         />
     );
 

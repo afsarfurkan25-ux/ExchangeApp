@@ -5,6 +5,8 @@ import {
     isStaticUsdOrEurTickerItem,
     splitTickerBuySellValue,
     joinTickerBuySellValue,
+    DEFAULT_RIGHT_PANEL_WIDTH,
+    DEFAULT_PRODUCT_COL_WIDTH,
 } from '../../utils/priceGuard';
 import { playPriceUpdateChime } from '../../utils/soundChime';
 
@@ -162,6 +164,10 @@ interface RateManagementProps {
     setLocalChartItems?: (items: string[]) => void;
     handleToggleChartItem?: (productName: string) => void;
     handleSaveChartItemsOnly?: () => void;
+    localRightPanelWidth?: number;
+    setLocalRightPanelWidth?: (val: number) => void;
+    localProductColWidth?: number;
+    setLocalProductColWidth?: (val: number) => void;
 }
 
 // ─── Component ──────────────────────────────────────────────────────────────
@@ -189,6 +195,10 @@ const RateManagement: React.FC<RateManagementProps> = ({
     setLocalChartItems,
     handleToggleChartItem,
     handleSaveChartItemsOnly,
+    localRightPanelWidth = DEFAULT_RIGHT_PANEL_WIDTH,
+    setLocalRightPanelWidth,
+    localProductColWidth = DEFAULT_PRODUCT_COL_WIDTH,
+    setLocalProductColWidth,
 }) => {
     const tableContainerRef = useRef<HTMLDivElement>(null);
     const [tableWidth, setTableWidth] = React.useState<number | null>(null);
@@ -623,6 +633,69 @@ const RateManagement: React.FC<RateManagementProps> = ({
                         );
                     })()}
                 </div>
+
+                {/* Vitrin Tablo Çizgisi & Sağ Panel (Grafik, Mağaza Adı, Saat) Genişlik Ayarları */}
+                {(setLocalProductColWidth || setLocalRightPanelWidth) && (
+                    <div style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+                        gap: '16px',
+                        padding: '16px 18px',
+                        marginBottom: '18px',
+                        borderRadius: '12px',
+                        background: 'rgba(13, 19, 38, 0.72)',
+                        border: '1px solid rgba(212, 167, 49, 0.25)',
+                    }}>
+                        {setLocalProductColWidth && (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                    <span style={{ fontSize: '13px', fontWeight: 700, color: '#E2E8F0' }}>
+                                        1. Ürün İsim Çizgisi Konumu
+                                    </span>
+                                    <span style={{ fontSize: '13px', fontWeight: 800, color: '#F5D56E', fontFamily: 'var(--font-mono)' }}>
+                                        %{localProductColWidth}
+                                    </span>
+                                </div>
+                                <input
+                                    type="range"
+                                    min={26}
+                                    max={55}
+                                    step={0.5}
+                                    value={localProductColWidth}
+                                    onChange={(e) => setLocalProductColWidth(Number(e.target.value))}
+                                    style={{ width: '100%', accentColor: '#D4A731', cursor: 'pointer' }}
+                                />
+                                <span style={{ fontSize: '11.5px', color: '#94A3B8' }}>
+                                    Sola çektikçe Alış ve Satış sütunları sola yaklaşır (Önerilen: %{DEFAULT_PRODUCT_COL_WIDTH}).
+                                </span>
+                            </div>
+                        )}
+                        {setLocalRightPanelWidth && (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                    <span style={{ fontSize: '13px', fontWeight: 700, color: '#E2E8F0' }}>
+                                        2. Sağ Panel (Grafik & Saat) Genişliği
+                                    </span>
+                                    <span style={{ fontSize: '13px', fontWeight: 800, color: '#4ADE80', fontFamily: 'var(--font-mono)' }}>
+                                        %{localRightPanelWidth}
+                                    </span>
+                                </div>
+                                <input
+                                    type="range"
+                                    min={15}
+                                    max={38}
+                                    step={0.5}
+                                    value={localRightPanelWidth}
+                                    onChange={(e) => setLocalRightPanelWidth(Number(e.target.value))}
+                                    style={{ width: '100%', accentColor: '#4ADE80', cursor: 'pointer' }}
+                                />
+                                <span style={{ fontSize: '11.5px', color: '#94A3B8' }}>
+                                    Büyüttükçe sağdaki grafik eğrisi, mağaza kartı ve saat alanı genişler (Önerilen: %{DEFAULT_RIGHT_PANEL_WIDTH}).
+                                </span>
+                            </div>
+                        )}
+                    </div>
+                )}
 
                 <div style={{
                     display: 'grid',

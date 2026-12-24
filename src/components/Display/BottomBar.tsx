@@ -11,6 +11,8 @@ interface BottomBarProps {
     onsChange?: string;
     isFullscreen?: boolean;
     onToggleFullscreen?: () => void;
+    isLayoutTunerOpen?: boolean;
+    onToggleLayoutTuner?: () => void;
     onOpenInfoPanel?: () => void;
 }
 
@@ -58,6 +60,8 @@ const BottomBar: React.FC<BottomBarProps> = ({
     onsValue = '—',
     isFullscreen = false,
     onToggleFullscreen,
+    isLayoutTunerOpen = false,
+    onToggleLayoutTuner,
     onOpenInfoPanel,
 }) => {
     const { tickerItems, displayRates, displaySettings } = useExchange();
@@ -238,6 +242,35 @@ const BottomBar: React.FC<BottomBarProps> = ({
                         kurmatik.net
                     </span>
                 </div>
+
+                {!isNativeTvApk && !isFullscreen && onToggleLayoutTuner && (
+                    <button
+                        type="button"
+                        onClick={onToggleLayoutTuner}
+                        className="desktop-tv-btn"
+                        title="Ürün sütunu çizgisini ve sağ grafik paneli genişliğini ayarla"
+                        style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '4px',
+                            padding: '2px 9px',
+                            background: isLayoutTunerOpen
+                                ? 'rgba(74, 222, 128, 0.16)'
+                                : 'linear-gradient(135deg, rgba(212, 167, 49, 0.14), rgba(212, 167, 49, 0.04))',
+                            border: isLayoutTunerOpen
+                                ? '1px solid rgba(74, 222, 128, 0.45)'
+                                : '1px solid rgba(212, 167, 49, 0.3)',
+                            borderRadius: '6px',
+                            color: isLayoutTunerOpen ? '#4ADE80' : '#D4A731',
+                            fontSize: '10.5px',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                            whiteSpace: 'nowrap',
+                        }}
+                    >
+                        📐 Genişlik
+                    </button>
+                )}
 
                 {!isNativeTvApk && onToggleFullscreen && (
                     <button

@@ -1,6 +1,12 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { HashRouter as Router, Routes, Route, Navigate, useNavigate } from 'react-router-dom';
 import { ExchangeProvider, ExchangeContext } from './context/ExchangeContext';
+import {
+  DEFAULT_RIGHT_PANEL_WIDTH,
+  DEFAULT_PRODUCT_COL_WIDTH,
+  clampRightPanelWidth,
+  clampProductColWidth,
+} from './utils/priceGuard';
 import type { UserRole } from './context/ExchangeContext';
 import { NotificationProvider } from './context/NotificationContext';
 import NotificationOverlay from './components/Shared/NotificationOverlay';
@@ -59,10 +65,153 @@ const ProtectedRoute = ({ children, roles }: { children: React.ReactElement; rol
   return children;
 };
 
+const LAYOUT_STORAGE_KEY = 'kurmatik_layout_widths_v1';
+
+interface LocalLayoutOverride {
+  rightPanelWidth?: number;
+  productColWidth?: number;
+}
+
+function loadLocalLayoutOverride(): LocalLayoutOverride | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage?.getItem(LAYOUT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as LocalLayoutOverride;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      rightPanelWidth: parsed.rightPanelWidth !== undefined ? clampRightPanelWidth(parsed.rightPanelWidth) : undefined,
+      productColWidth: parsed.productColWidth !== undefined ? clampProductColWidth(parsed.productColWidth) : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
 const DisplayScreen: React.FC = () => {
   const context = useExchange();
   const navigate = useNavigate();
-  const { displaySettings, displayRates, currentUser, refreshTables } = context;
+  const { displaySettings, displayRates, currentUser, refreshTables, settings, updateSettings } = context;
+  const canSaveCentralLayout = currentUser?.role === 'Admin' || currentUser?.role === 'Yönetici';
+
+  const [localLayout, setLocalLayout] = useState<LocalLayoutOverride | null>(loadLocalLayoutOverride);
+  const [isLayoutTunerOpen, setIsLayoutTunerOpen] = useState(false);
+  const [layoutSaveStatus, setLayoutSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const mainContentRef = useRef<HTMLDivElement | null>(null);
+  const panelDragCleanupRef = useRef<(() => void) | null>(null);
+
+  // Merkezden (Admin panelden) yeni genişlik ayarı geldiğinde yerel önizleme kilidini senkronla
+  const serverRightWidth = clampRightPanelWidth(displaySettings.rightPanelWidth ?? DEFAULT_RIGHT_PANEL_WIDTH);
+  const serverProductColWidth = clampProductColWidth(displaySettings.productColWidth ?? DEFAULT_PRODUCT_COL_WIDTH);
+  const serverWidthsSig = `${serverRightWidth}:${serverProductColWidth}`;
+  const [prevServerWidthsSig, setPrevServerWidthsSig] = useState(serverWidthsSig);
+  if (prevServerWidthsSig !== serverWidthsSig) {
+    setPrevServerWidthsSig(serverWidthsSig);
+    if (localLayout !== null) {
+      setLocalLayout(null);
+    }
+  }
+
+  useEffect(() => {
+    if (localLayout === null) {
+      try {
+        window.localStorage?.removeItem(LAYOUT_STORAGE_KEY);
+      } catch { /* ignore */ }
+    }
+  }, [localLayout, serverWidthsSig]);
+
+  useEffect(() => {
+    return () => {
+      if (panelDragCleanupRef.current) panelDragCleanupRef.current();
+    };
+  }, []);
+
+  const effectiveRightPanelWidth = localLayout?.rightPanelWidth ?? serverRightWidth;
+  const effectiveProductColWidth = localLayout?.productColWidth ?? serverProductColWidth;
+
+  const updateLocalLayout = useCallback((patch: LocalLayoutOverride) => {
+    setLayoutSaveStatus('idle');
+    setLocalLayout((prev) => {
+      const next: LocalLayoutOverride = {
+        rightPanelWidth: patch.rightPanelWidth !== undefined
+          ? clampRightPanelWidth(patch.rightPanelWidth)
+          : (prev?.rightPanelWidth ?? serverRightWidth),
+        productColWidth: patch.productColWidth !== undefined
+          ? clampProductColWidth(patch.productColWidth)
+          : (prev?.productColWidth ?? serverProductColWidth),
+      };
+      try {
+        window.localStorage?.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(next));
+      } catch { /* ignore */ }
+      return next;
+    });
+  }, [serverRightWidth, serverProductColWidth]);
+
+  const handleResetLayout = useCallback(() => {
+    setLayoutSaveStatus('idle');
+    const defaults: LocalLayoutOverride = {
+      rightPanelWidth: DEFAULT_RIGHT_PANEL_WIDTH,
+      productColWidth: DEFAULT_PRODUCT_COL_WIDTH,
+    };
+    setLocalLayout(defaults);
+    try {
+      window.localStorage?.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(defaults));
+    } catch { /* ignore */ }
+  }, []);
+
+  const handleSaveCentralLayout = useCallback(async () => {
+    if (!canSaveCentralLayout) return;
+    setLayoutSaveStatus('saving');
+    const ok = await updateSettings({
+      ...settings,
+      rightPanelWidth: effectiveRightPanelWidth,
+      productColWidth: effectiveProductColWidth,
+    });
+    if (ok) {
+      setLayoutSaveStatus('saved');
+      try {
+        window.localStorage?.removeItem(LAYOUT_STORAGE_KEY);
+      } catch { /* ignore */ }
+      setLocalLayout(null);
+    } else {
+      setLayoutSaveStatus('idle');
+    }
+  }, [canSaveCentralLayout, updateSettings, settings, effectiveRightPanelWidth, effectiveProductColWidth]);
+
+  const handleRightPanelResizerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (!mainContentRef.current) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (panelDragCleanupRef.current) panelDragCleanupRef.current();
+
+    const updateFromClientX = (clientX: number) => {
+      const rect = mainContentRef.current?.getBoundingClientRect();
+      if (!rect || rect.width < 480) return;
+      const rightPx = rect.right - clientX - 6;
+      const nextVw = (rightPx / window.innerWidth) * 100;
+      updateLocalLayout({ rightPanelWidth: clampRightPanelWidth(nextVw) });
+    };
+
+    const onMove = (ev: PointerEvent) => updateFromClientX(ev.clientX);
+    const onUp = () => {
+      if (panelDragCleanupRef.current) panelDragCleanupRef.current();
+    };
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      document.body.style.userSelect = '';
+      document.body.style.cursor = '';
+      panelDragCleanupRef.current = null;
+    };
+
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'col-resize';
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    panelDragCleanupRef.current = cleanup;
+  }, [updateLocalLayout]);
 
   // Oturum açık TV vitrinlerinde gerçek fiyat geçmişini yalnızca ilk girişte yükle (her 3sn yenileme döngüsü yaratma!)
   useEffect(() => {
@@ -270,7 +419,7 @@ const DisplayScreen: React.FC = () => {
 
       <Header bannerText={userSettings.scrollingText} onLogoClick={goToLoginOrPanel} />
 
-      <div className="main-content" style={{
+      <div ref={mainContentRef} className="main-content" style={{
         flex: 1,
         display: 'flex',
         gap: 0,
@@ -278,7 +427,21 @@ const DisplayScreen: React.FC = () => {
         padding: '4px 6px'
       }}>
         {/* Left: Rate Table */}
-        <RateTable rates={visibleRates} />
+        <RateTable
+          rates={visibleRates}
+          productColWidth={effectiveProductColWidth}
+          onProductColResize={(pct) => updateLocalLayout({ productColWidth: pct })}
+        />
+
+        {/* Tablo ile Sağ Panel (Grafik & Saat) Arası Canlı Sürükle-Bırak Genişlik Ayırıcısı */}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Sağ grafik paneli genişliğini ayarla"
+          title="Sağ panel (grafik, kuyumcu adı ve saat) genişliğini sola/sağa sürükleyerek ayarlayın"
+          className="layout-panel-resizer"
+          onPointerDown={handleRightPanelResizerDown}
+        />
 
         {/* Info Panel Overlay for mobile */}
         <div
@@ -286,9 +449,10 @@ const DisplayScreen: React.FC = () => {
           onClick={() => setIsInfoPanelOpen(false)}
         />
 
-        {/* Right: Info Panel — Alt saat/QR kutusunun tam kareye boşluksuz oturması için dengeli sütun genişliği */}
+        {/* Right: Info Panel — Genişliği hem sürükle-bırak hem de ayar çubuğuyla dinamik olarak ayarlanabilir */}
         <div className={`info-panel-wrapper ${isInfoPanelOpen ? 'open' : ''}`} style={{
-          width: 'clamp(220px, 21.5vw, 290px)',
+          ['--right-panel-vw' as string]: `${effectiveRightPanelWidth}vw`,
+          width: `clamp(220px, ${effectiveRightPanelWidth}vw, 720px)`,
           flexShrink: 0,
           display: 'flex',
           flexDirection: 'column',
@@ -411,7 +575,7 @@ const DisplayScreen: React.FC = () => {
           <div style={{
             flexShrink: 0,
             width: '100%',
-            height: 'clamp(132px, min(19.8vw, 22.8vh), 246px)',
+            height: `clamp(136px, min(23.5vh, calc(${effectiveRightPanelWidth}vw * 0.85)), 256px)`,
             display: 'flex',
             flexDirection: 'column',
           }}>
@@ -420,6 +584,130 @@ const DisplayScreen: React.FC = () => {
         </div>
       </div>
 
+      {/* Hızlı Vitrin Sütun & Sağ Panel Genişlik Ayarlayıcı (yalnızca sağ alttaki Genişlik düğmesine basıldığında açılır) */}
+      {isLayoutTunerOpen && !isFullscreen && (
+        <div
+          className="layout-tuner-popover"
+          style={{
+            position: 'absolute',
+            right: '14px',
+            bottom: '46px',
+            width: '320px',
+            maxWidth: 'calc(100vw - 28px)',
+            background: 'linear-gradient(145deg, rgba(16, 23, 44, 0.98), rgba(10, 14, 26, 0.99))',
+            border: '1px solid rgba(212, 167, 49, 0.55)',
+            borderRadius: '12px',
+            padding: '14px 16px',
+            boxShadow: '0 14px 36px rgba(0, 0, 0, 0.78)',
+            zIndex: 120,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '12px',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <span style={{ color: '#F5D56E', fontSize: '13px', fontWeight: 800, letterSpacing: '0.4px' }}>
+              📐 VİTRİN GENİŞLİK AYARI
+            </span>
+            <button
+              type="button"
+              onClick={() => setIsLayoutTunerOpen(false)}
+              style={{
+                background: 'transparent',
+                border: 'none',
+                color: '#94A3B8',
+                fontSize: '14px',
+                fontWeight: 800,
+                cursor: 'pointer',
+                padding: '2px 6px',
+              }}
+            >
+              ✕
+            </button>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: '#E2E8F0', fontWeight: 700 }}>
+              <span>1. Ürün Çizgisi Konumu</span>
+              <span style={{ color: '#F5D56E', fontFamily: 'var(--font-mono)' }}>%{effectiveProductColWidth}</span>
+            </div>
+            <input
+              type="range"
+              min={26}
+              max={55}
+              step={0.5}
+              aria-label="Ürün Çizgisi Konumu"
+              value={effectiveProductColWidth}
+              onChange={(e) => updateLocalLayout({ productColWidth: Number(e.target.value) })}
+              style={{ width: '100%', accentColor: '#D4A731', cursor: 'pointer' }}
+            />
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: '#E2E8F0', fontWeight: 700 }}>
+              <span>2. Sağ Panel (Grafik & Saat)</span>
+              <span style={{ color: '#4ADE80', fontFamily: 'var(--font-mono)' }}>%{effectiveRightPanelWidth}</span>
+            </div>
+            <input
+              type="range"
+              min={15}
+              max={38}
+              step={0.5}
+              aria-label="Sağ Panel Genişliği"
+              value={effectiveRightPanelWidth}
+              onChange={(e) => updateLocalLayout({ rightPanelWidth: Number(e.target.value) })}
+              style={{ width: '100%', accentColor: '#4ADE80', cursor: 'pointer' }}
+            />
+          </div>
+
+          <div style={{ fontSize: '11px', color: '#94A3B8', lineHeight: 1.35 }}>
+            İpucu: Tablodaki <strong>ÜRÜN | ALIŞ</strong> çizgisini veya sağ panelin sol kenarını doğrudan fareyle sürükleyerek de ayarlayabilirsiniz.
+          </div>
+
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+            <button
+              type="button"
+              onClick={handleResetLayout}
+              style={{
+                background: 'rgba(255, 255, 255, 0.06)',
+                border: '1px solid rgba(255, 255, 255, 0.14)',
+                color: '#CBD5E1',
+                borderRadius: '7px',
+                padding: '6px 11px',
+                fontSize: '11.5px',
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              Varsayılana Dön
+            </button>
+            {canSaveCentralLayout && (
+              <button
+                type="button"
+                onClick={handleSaveCentralLayout}
+                disabled={layoutSaveStatus === 'saving'}
+                style={{
+                  background: 'linear-gradient(135deg, #D4A731, #9A7518)',
+                  border: 'none',
+                  color: '#0A0E1A',
+                  borderRadius: '7px',
+                  padding: '6px 13px',
+                  fontSize: '11.5px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                }}
+              >
+                {layoutSaveStatus === 'saving'
+                  ? 'Kaydediliyor...'
+                  : layoutSaveStatus === 'saved'
+                    ? '✓ Tüm TV’lere Kaydedildi'
+                    : 'Merkeze Kaydet'}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       <BottomBar
         hasValue={context.liveRates.has}
         hasChange={context.liveRates.hasChange}
@@ -427,6 +715,8 @@ const DisplayScreen: React.FC = () => {
         onsChange={context.liveRates.onsChange}
         isFullscreen={isFullscreen}
         onToggleFullscreen={toggleFullscreen}
+        isLayoutTunerOpen={isLayoutTunerOpen}
+        onToggleLayoutTuner={() => setIsLayoutTunerOpen((prev) => !prev)}
         onOpenInfoPanel={() => setIsInfoPanelOpen(true)}
       />
     </div>

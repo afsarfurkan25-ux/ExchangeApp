@@ -1,5 +1,20 @@
 import type { Rate } from '../context/ExchangeContext';
 
+export const DEFAULT_RIGHT_PANEL_WIDTH = 25;
+export const DEFAULT_PRODUCT_COL_WIDTH = 36;
+
+export function clampRightPanelWidth(val: unknown): number {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return DEFAULT_RIGHT_PANEL_WIDTH;
+    return Math.min(38, Math.max(15, Math.round(n * 2) / 2));
+}
+
+export function clampProductColWidth(val: unknown): number {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return DEFAULT_PRODUCT_COL_WIDTH;
+    return Math.min(55, Math.max(26, Math.round(n * 2) / 2));
+}
+
 export interface MemberRateOverride {
     customBuy?: string | null;
     customSell?: string | null;

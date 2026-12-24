@@ -1,10 +1,18 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { type Rate } from '../../context/ExchangeContext';
 import { useExchange } from '../../hooks/useExchange';
-import { parseTurkishPrice, isEmptySellValue, formatDisplayPrice } from '../../utils/priceGuard';
+import {
+    parseTurkishPrice,
+    isEmptySellValue,
+    formatDisplayPrice,
+    DEFAULT_PRODUCT_COL_WIDTH,
+    clampProductColWidth,
+} from '../../utils/priceGuard';
 
 interface RateTableProps {
     rates: Rate[];
+    productColWidth?: number;
+    onProductColResize?: (nextPct: number) => void;
 }
 
 // Currency icon mapping
@@ -48,9 +56,13 @@ const iconClassStyles: { [key: string]: React.CSSProperties } = {
     green: { background: 'rgba(34, 197, 94, 0.15)', color: '#22C55E' },
 };
 
-const RateTable: React.FC<RateTableProps> = ({ rates }) => {
+const RateTable: React.FC<RateTableProps> = ({ rates, productColWidth, onProductColResize }) => {
     const { displaySettings, isOffline } = useExchange();
     const fontScale = (displaySettings.displayFontSize || 100) / 100;
+    const safeProductColPct = clampProductColWidth(productColWidth ?? displaySettings.productColWidth ?? DEFAULT_PRODUCT_COL_WIDTH);
+    const priceColPct = Number(((100 - safeProductColPct) / 2).toFixed(2));
+    const tableWrapperRef = useRef<HTMLDivElement | null>(null);
+    const colDragCleanupRef = useRef<(() => void) | null>(null);
     const previousRatesRef = useRef<{ [key: string]: { buy: string; sell: string } }>({});
     const [flashStates, setFlashStates] = useState<{ [key: string]: { buy?: 'up' | 'down'; sell?: 'up' | 'down' } }>({});
     const settledUpdatesCountRef = useRef(0);
@@ -59,8 +71,43 @@ const RateTable: React.FC<RateTableProps> = ({ rates }) => {
     useEffect(() => {
         return () => {
             if (clearTimerRef.current) clearTimeout(clearTimerRef.current);
+            if (colDragCleanupRef.current) colDragCleanupRef.current();
         };
     }, []);
+
+    const handleProductDividerPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+        if (!onProductColResize || !tableWrapperRef.current) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (colDragCleanupRef.current) colDragCleanupRef.current();
+
+        const updateFromClientX = (clientX: number) => {
+            const rect = tableWrapperRef.current?.getBoundingClientRect();
+            if (!rect || rect.width < 240) return;
+            const rawPct = ((clientX - rect.left) / rect.width) * 100;
+            onProductColResize(clampProductColWidth(rawPct));
+        };
+
+        const onMove = (ev: PointerEvent) => updateFromClientX(ev.clientX);
+        const onUp = () => {
+            if (colDragCleanupRef.current) colDragCleanupRef.current();
+        };
+        const cleanup = () => {
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onUp);
+            window.removeEventListener('pointercancel', onUp);
+            document.body.style.userSelect = '';
+            document.body.style.cursor = '';
+            colDragCleanupRef.current = null;
+        };
+
+        document.body.style.userSelect = 'none';
+        document.body.style.cursor = 'col-resize';
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onUp);
+        colDragCleanupRef.current = cleanup;
+    }, [onProductColResize]);
 
     useEffect(() => {
         // İlk açılışta (varsayılan -> önbellek -> ilk ağ verisi geçişinde) ekranın parlayıp sönmesini önle;
@@ -119,15 +166,15 @@ const RateTable: React.FC<RateTableProps> = ({ rates }) => {
     const currencyRates = rates.filter(r => r.type === 'currency' && r.isVisible !== false);
 
     return (
-        <div className="rate-table-wrapper" style={{
+        <div ref={tableWrapperRef} className="rate-table-wrapper" style={{
             flex: 1,
+            minWidth: 0,
             display: 'flex',
             flexDirection: 'column',
             background: '#0E1529',
             borderRadius: '8px',
             border: '1px solid rgba(212, 167, 49, 0.52)',
             overflow: 'hidden',
-            marginRight: '6px',
             minHeight: 0,
         }}>
             <div className="rate-table-scroll" style={{
@@ -141,12 +188,18 @@ const RateTable: React.FC<RateTableProps> = ({ rates }) => {
                 <table className="rt-table" style={{
                     width: '100%',
                     height: '100%',
+                    tableLayout: 'fixed',
                     borderCollapse: 'separate',
                     borderSpacing: 0
                 }}>
+                    <colgroup>
+                        <col className="rt-col-product" style={{ width: `${safeProductColPct}%` }} />
+                        <col className="rt-col-buy" style={{ width: `${priceColPct}%` }} />
+                        <col className="rt-col-sell" style={{ width: `${priceColPct}%` }} />
+                    </colgroup>
                     <thead>
                         <tr>
-                            <th style={thStyle} className="rt-th rt-cell">
+                            <th style={{ ...thStyle, position: 'sticky' }} className="rt-th rt-cell">
                                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
                                     <span>Ürün</span>
                                     {isOffline && (
@@ -167,6 +220,16 @@ const RateTable: React.FC<RateTableProps> = ({ rates }) => {
                                         </span>
                                     )}
                                 </div>
+                                {onProductColResize && (
+                                    <div
+                                        role="separator"
+                                        aria-orientation="vertical"
+                                        aria-label="Ürün sütunu çizgisini kaydır"
+                                        title="Ürün ve Alış/Satış sütun çizgisini sola/sağa sürükleyin"
+                                        className="rt-col-resizer"
+                                        onPointerDown={handleProductDividerPointerDown}
+                                    />
+                                )}
                             </th>
                             <th style={{ ...thStyle, ...thCenterStyle, color: '#F5D56E' }} className="rt-th rt-cell">Alış</th>
                             <th style={{ ...thStyle, ...thCenterStyle, color: '#4ADE80', borderRight: 'none' }} className="rt-th rt-cell rt-cell-last">Satış</th>
@@ -237,7 +300,7 @@ const RateRow: React.FC<{
             background: rowBg,
         }}>
             <td style={{ ...tdStyle, borderBottom: rowBottomBorder }} className="rt-td rt-cell">
-                <div style={{ display: 'flex', alignItems: 'center', gap: 'clamp(6px, 0.7vw, 10px)' }} className="rt-name-cell">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 'clamp(6px, 0.7vw, 10px)', minWidth: 0 }} className="rt-name-cell">
                     <span className="rt-icon" style={{
                         width: 'clamp(28px, 4.1vh, 44px)',
                         height: 'clamp(22px, 3.25vh, 35px)',
@@ -277,6 +340,10 @@ const RateRow: React.FC<{
                         fontSize: `calc(clamp(13px, 2.1vh, 21px) * ${fontScale})`,
                         lineHeight: 1.12,
                         fontFamily: "'Times New Roman', Times, serif",
+                        minWidth: 0,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
                     }}>{rate.name}</span>
                 </div>
             </td>
