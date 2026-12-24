@@ -2,16 +2,19 @@ import { createClient } from '@supabase/supabase-js';
 import { config } from './config.js';
 import { log } from './logger.js';
 
-const supabase = createClient(config.supabaseUrl, config.supabaseKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-    realtime: { params: { eventsPerSecond: 1 } },
-});
+const supabase = (config.supabaseUrl && config.supabaseKey)
+    ? createClient(config.supabaseUrl, config.supabaseKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+        realtime: { params: { eventsPerSecond: 1 } },
+    })
+    : null;
 
 export function createWriter(registry) {
     let timer = null;
     let inFlightPromise = null;
 
     const flush = async () => {
+        if (!supabase) return;
         if (inFlightPromise) return inFlightPromise;
         const rows = registry.drainDirty();
         if (rows.length === 0) return;
@@ -39,6 +42,7 @@ export function createWriter(registry) {
     };
 
     const runMaintenanceCleanup = async () => {
+        if (!supabase) return;
         try {
             const { error } = await supabase.rpc('cleanup_stale_sessions_and_logs');
             if (error && error.code !== 'PGRST202' && error.code !== '42883') {
@@ -50,13 +54,19 @@ export function createWriter(registry) {
     };
 
     return {
-        start: () => { timer = setInterval(flush, config.writeIntervalMs); },
+        start: () => {
+            if (supabase) {
+                timer = setInterval(flush, config.writeIntervalMs);
+            } else {
+                log.info('Supabase service_role anahtarı tanımlı değil; HAS ve ONS doğrudan yerel /api/live-quotes uç noktasından servis ediliyor.');
+            }
+        },
         runMaintenanceCleanup,
         stop: async () => {
             if (timer) clearInterval(timer);
             timer = null;
             if (inFlightPromise) await inFlightPromise;
-            await flush();
+            if (supabase) await flush();
         },
     };
 }

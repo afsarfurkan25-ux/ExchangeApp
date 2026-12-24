@@ -3,6 +3,7 @@ import { useExchange } from '../../hooks/useExchange';
 import type { Rate, TickerItem } from '../../context/ExchangeContext';
 import { parseTurkishPrice, detectSuspiciousPriceDrops } from '../../utils/priceGuard';
 import KarHesaplama from '../Admin/KarHesaplama';
+import HistoryPanel from '../Admin/HistoryPanel';
 import NotificationBell from '../Shared/NotificationBell';
 import Announcements from '../Admin/Announcements';
 import PriceAlerts from '../Admin/PriceAlerts';
@@ -32,6 +33,7 @@ const UserPanel: React.FC = () => {
         updateTickerItems,
         tickerItems,
         historyLogs,
+        clearHistory,
         refreshTables,
         liveMarketRates,
         refreshAllData,
@@ -999,12 +1001,13 @@ const UserPanel: React.FC = () => {
                                                 </td>
                                                 <td style={panelTdStyle}>
                                                     {canEdit ? (
-                                                        <input type="text" style={{ ...editableInputStyle, color: '#F87171' }} value={r.sell}
+                                                        <input type="text" style={{ ...editableInputStyle, color: '#F87171' }} value={r.sell ?? ''}
+                                                            placeholder=""
                                                             onChange={(e) => handleGoldRateChange(i, 'sell', e.target.value)}
                                                             onFocus={(e) => e.target.style.borderColor = '#D4A731'}
                                                             onBlur={(e) => e.target.style.borderColor = 'rgba(255, 255, 255, 0.08)'} />
                                                     ) : (
-                                                        <span style={{ color: '#F87171', fontWeight: 600 }}>{r.sell}</span>
+                                                        <span style={{ color: '#F87171', fontWeight: 600 }}>{r.sell || ''}</span>
                                                     )}
                                                 </td>
                                                 {canEdit && (
@@ -1241,12 +1244,13 @@ const UserPanel: React.FC = () => {
                                                         </td>
                                                         <td style={panelTdStyle}>
                                                             {canEdit ? (
-                                                                <input type="text" style={{ ...editableInputStyle, color: '#F87171' }} value={r.sell}
+                                                                <input type="text" style={{ ...editableInputStyle, color: '#F87171' }} value={r.sell ?? ''}
+                                                                    placeholder=""
                                                                     onChange={(e) => handleCurrencyRateChange(i, 'sell', e.target.value)}
                                                                     onFocus={(e) => e.target.style.borderColor = '#D4A731'}
                                                                     onBlur={(e) => e.target.style.borderColor = 'rgba(255, 255, 255, 0.08)'} />
                                                             ) : (
-                                                                <span style={{ color: '#F87171', fontWeight: 600 }}>{r.sell}</span>
+                                                                <span style={{ color: '#F87171', fontWeight: 600 }}>{r.sell || ''}</span>
                                                             )}
                                                         </td>
                                                         {canEdit && (
@@ -1650,74 +1654,15 @@ const UserPanel: React.FC = () => {
                         <h2 style={{
                             fontFamily: "'Playfair Display', serif",
                             fontSize: '26px', fontWeight: 700, color: '#F5D56E',
-                            marginBottom: '28px',
+                            marginBottom: '20px',
                         }}>📜 Geçmiş Listeleme</h2>
 
-                        {historyLogs.length === 0 ? (
-                            <div style={{
-                                background: 'rgba(20, 28, 50, 0.8)',
-                                border: '1px solid rgba(212, 167, 49, 0.1)',
-                                borderRadius: '14px',
-                                padding: '48px',
-                                textAlign: 'center',
-                                color: '#5A6480',
-                            }}>
-                                <div style={{ fontSize: '48px', marginBottom: '16px' }}>📭</div>
-                                <p style={{ fontSize: '16px', fontWeight: 600 }}>Henüz kayıtlı geçmiş yok</p>
-                                <p style={{ fontSize: '13px' }}>Kur güncellemeleri yapıldıkça burada listelenecektir.</p>
-                            </div>
-                        ) : (
-                            <div style={{
-                                background: 'rgba(20, 28, 50, 0.8)',
-                                border: '1px solid rgba(212, 167, 49, 0.1)',
-                                borderRadius: '14px',
-                                overflow: 'hidden'
-                            }}>
-                                <div style={{ overflowX: 'auto' }}>
-                                    <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
-                                        <thead>
-                                            <tr style={{ background: 'rgba(0,0,0,0.2)' }}>
-                                                <th style={historyThStyle}>Tarih</th>
-                                                <th style={historyThStyle}>Ürün</th>
-                                                <th style={historyThStyle}>Tür</th>
-                                                <th style={historyThStyle}>Eski Fiyat (Alış/Satış)</th>
-                                                <th style={historyThStyle}>Yeni Fiyat (Alış/Satış)</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody>
-                                            {historyLogs.map(log => (
-                                                <tr key={log.id} style={{ borderBottom: '1px solid rgba(255,255,255,0.03)' }}>
-                                                    <td style={historyTdStyle}>
-                                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                                                            <span style={{ color: '#F5D56E', fontWeight: 600 }}>{new Date(log.created_at).toLocaleDateString('tr-TR')}</span>
-                                                            <span style={{ color: '#8B97B8', fontSize: '11px' }}>{new Date(log.created_at).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })}</span>
-                                                        </div>
-                                                    </td>
-                                                    <td style={{ ...historyTdStyle, fontWeight: 700, color: '#E2E8F0' }}>{log.item_name}</td>
-                                                    <td style={{ ...historyTdStyle, color: log.item_type === 'gold' ? '#F5D56E' : log.item_type === 'currency' ? '#60A5FA' : '#A78BFA' }}>
-                                                        {log.item_type === 'gold' ? '🥇 Altın' : log.item_type === 'currency' ? '💱 Döviz' : '📊 Alt Bant'}
-                                                    </td>
-                                                    <td style={historyTdStyle}>
-                                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                                                            {log.item_type !== 'ticker' && <span style={{ color: '#9CA3AF' }}>A: <span style={{ textDecoration: 'line-through' }}>{log.old_buy || '-'}</span></span>}
-                                                            {log.item_type !== 'ticker' && <span style={{ color: '#9CA3AF' }}>S: <span style={{ textDecoration: 'line-through' }}>{log.old_sell || '-'}</span></span>}
-                                                            {log.item_type === 'ticker' && <span style={{ color: '#9CA3AF' }}>Değer: <span style={{ textDecoration: 'line-through' }}>{log.old_buy || '-'}</span></span>}
-                                                        </div>
-                                                    </td>
-                                                    <td style={historyTdStyle}>
-                                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                                                            {log.item_type !== 'ticker' && <span style={{ color: '#4ADE80' }}>A: {log.new_buy || '-'}</span>}
-                                                            {log.item_type !== 'ticker' && <span style={{ color: '#F87171' }}>S: {log.new_sell || '-'}</span>}
-                                                            {log.item_type === 'ticker' && <span style={{ color: '#4ADE80' }}>Değer: {log.new_buy || '-'}</span>}
-                                                        </div>
-                                                    </td>
-                                                </tr>
-                                            ))}
-                                        </tbody>
-                                    </table>
-                                </div>
-                            </div>
-                        )}
+                        <HistoryPanel
+                            historyLogs={historyLogs}
+                            canClear={canEdit}
+                            clearHistory={clearHistory}
+                            onRefresh={() => refreshTables(['history_logs'])}
+                        />
                     </div>
                 )}
 
@@ -1837,15 +1782,5 @@ const UserPanel: React.FC = () => {
 };
 
 
-
-const historyThStyle: React.CSSProperties = {
-    textAlign: 'left', padding: '8px 12px', fontSize: '11px',
-    fontWeight: 700, color: '#5A6480', textTransform: 'uppercase',
-    letterSpacing: '1px', borderBottom: '1px solid rgba(255,255,255,0.06)',
-};
-
-const historyTdStyle: React.CSSProperties = {
-    padding: '10px 12px', fontSize: '13px', color: '#8B97B8',
-};
 
 export default UserPanel;

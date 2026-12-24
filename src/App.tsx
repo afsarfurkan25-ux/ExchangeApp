@@ -62,7 +62,14 @@ const ProtectedRoute = ({ children, roles }: { children: React.ReactElement; rol
 const DisplayScreen: React.FC = () => {
   const context = useExchange();
   const navigate = useNavigate();
-  const { displaySettings, displayRates, currentUser } = context;
+  const { displaySettings, displayRates, currentUser, refreshTables } = context;
+
+  // Oturum açık TV vitrinlerinde gerçek fiyat geçmişini (history_logs) yükle ki sağdaki grafik gerçek geçmişi çizsin
+  useEffect(() => {
+    if (currentUser) {
+      refreshTables(['history_logs']);
+    }
+  }, [currentUser, displayRates, refreshTables]);
 
   const goToLoginOrPanel = useCallback(() => {
     if (currentUser) {
@@ -234,7 +241,7 @@ const DisplayScreen: React.FC = () => {
         top: 0,
         left: 0,
         right: 0,
-        height: '4px',
+        height: '2px',
         background: 'linear-gradient(90deg, #8B6914, #D4A731, #F5D56E, #D4A731, #8B6914)',
         zIndex: 10
       }} />
@@ -245,7 +252,7 @@ const DisplayScreen: React.FC = () => {
         bottom: 0,
         left: 0,
         right: 0,
-        height: '4px',
+        height: '2px',
         background: 'linear-gradient(90deg, #8B6914, #D4A731, #F5D56E, #D4A731, #8B6914)',
         zIndex: 10
       }} />
@@ -257,7 +264,7 @@ const DisplayScreen: React.FC = () => {
         display: 'flex',
         gap: 0,
         minHeight: 0,
-        padding: '8px'
+        padding: '4px 6px'
       }}>
         {/* Left: Rate Table */}
         <RateTable rates={visibleRates} />
@@ -270,12 +277,13 @@ const DisplayScreen: React.FC = () => {
 
         {/* Right: Info Panel */}
         <div className={`info-panel-wrapper ${isInfoPanelOpen ? 'open' : ''}`} style={{
-          width: '320px',
+          width: 'clamp(220px, 23vw, 310px)',
           flexShrink: 0,
           display: 'flex',
           flexDirection: 'column',
-          gap: '12px',
-          height: '100%' // Fill height to distribute
+          gap: 'clamp(6px, 1vh, 10px)',
+          height: '100%',
+          minHeight: 0,
         }}>
           {/* Mobile close button inside panel */}
           <div className="mobile-close-btn-wrapper" style={{ display: 'none', justifyContent: 'flex-end', marginBottom: '-4px' }}>
@@ -296,32 +304,32 @@ const DisplayScreen: React.FC = () => {
             </button>
           </div>
           {/* 1. Text Info Panel */}
-          <div style={{
+          <div className="info-text-card" style={{
             background: 'linear-gradient(145deg, rgba(20, 28, 50, 0.8), rgba(15, 20, 40, 0.9))',
-            borderRadius: '12px',
-            border: '1px solid rgba(212, 167, 49, 0.12)',
-            padding: '20px',
+            borderRadius: '10px',
+            border: '1px solid rgba(212, 167, 49, 0.14)',
+            padding: 'clamp(8px, 1.4vh, 16px)',
             textAlign: 'center',
             flexShrink: 0,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            minHeight: '100px'
+            minHeight: 'clamp(48px, 8vh, 88px)'
           }}>
             <div style={{
               fontFamily: "'Playfair Display', serif",
-              fontSize: '18px',
+              fontSize: 'clamp(13px, 1.85vh, 17px)',
               fontWeight: 700,
               color: '#F5D56E',
-              lineHeight: 1.4,
-              whiteSpace: 'pre-wrap' // Allow newlines
+              lineHeight: 1.32,
+              whiteSpace: 'pre-wrap'
             }}>
               {userSettings.scrollingText || 'Soma Sarraf ve Kuyumcular Derneği'}
             </div>
           </div>
 
           {/* 2. Chart Component */}
-          <div style={{ flex: 1, display: 'flex', flexDirection: 'column' }}>
+          <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
             <InfoCarousel />
           </div>
 
@@ -337,95 +345,10 @@ const DisplayScreen: React.FC = () => {
         hasChange={context.liveRates.hasChange}
         onsValue={context.liveRates.ons}
         onsChange={context.liveRates.onsChange}
+        isFullscreen={isFullscreen}
+        onToggleFullscreen={toggleFullscreen}
+        onOpenInfoPanel={() => setIsInfoPanelOpen(true)}
       />
-
-      {/* Footer with TV Mode Button */}
-      <div className="display-footer" style={{
-        flexShrink: 0,
-        padding: '6px 16px',
-        background: 'rgba(0, 0, 0, 0.3)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        borderTop: '1px solid rgba(212, 167, 49, 0.1)',
-        zIndex: 5,
-        position: 'relative',
-      }}>
-        <button
-          className="mobile-info-btn"
-          onClick={() => setIsInfoPanelOpen(true)}
-          style={{
-            position: 'absolute',
-            left: '16px',
-            display: 'none', // Set via CSS on mobile
-            alignItems: 'center',
-            gap: '6px',
-            padding: '5px 12px',
-            background: 'linear-gradient(135deg, rgba(212, 167, 49, 0.15), rgba(212, 167, 49, 0.05))',
-            border: '1px solid rgba(212, 167, 49, 0.3)',
-            borderRadius: '8px',
-            color: '#D4A731',
-            fontSize: '12px',
-            fontWeight: 700,
-            cursor: 'pointer',
-          }}
-        >
-          📊 Grafikler
-        </button>
-
-        <span
-          style={{
-            fontSize: '11px',
-            fontWeight: 700,
-            color: 'rgba(212, 167, 49, 0.5)',
-            letterSpacing: '3px',
-            textTransform: 'uppercase',
-            userSelect: 'none',
-            padding: '10px',
-          }}
-          className="footer-info-text"
-        >
-          FİYATLAR BİLGİ AMAÇLIDIR
-        </span>
-
-        <button
-          onClick={toggleFullscreen}
-          style={{
-            position: 'absolute',
-            right: '16px',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '6px',
-            padding: isFullscreen ? '5px 14px' : '5px 16px',
-            background: isFullscreen
-              ? 'rgba(239, 68, 68, 0.15)'
-              : 'linear-gradient(135deg, rgba(212, 167, 49, 0.15), rgba(212, 167, 49, 0.05))',
-            border: isFullscreen
-              ? '1px solid rgba(239, 68, 68, 0.3)'
-              : '1px solid rgba(212, 167, 49, 0.3)',
-            borderRadius: '8px',
-            color: isFullscreen ? '#F87171' : '#D4A731',
-            fontSize: '12px',
-            fontWeight: 700,
-            cursor: 'pointer',
-            transition: 'all 0.3s ease',
-            letterSpacing: '1px',
-          }}
-          className="desktop-tv-btn"
-          onMouseEnter={(e) => {
-            e.currentTarget.style.transform = 'scale(1.05)';
-            e.currentTarget.style.boxShadow = isFullscreen
-              ? '0 0 12px rgba(239, 68, 68, 0.2)'
-              : '0 0 12px rgba(212, 167, 49, 0.2)';
-          }}
-          onMouseLeave={(e) => {
-            e.currentTarget.style.transform = 'scale(1)';
-            e.currentTarget.style.boxShadow = 'none';
-          }}
-        >
-          {isFullscreen ? '✕ Çık' : '📺 TV Modu'}
-        </button>
-      </div>
     </div>
   );
 };

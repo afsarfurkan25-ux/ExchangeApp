@@ -1,5 +1,7 @@
 import React, { useRef } from 'react';
 import type { Rate, TickerItem } from '../../context/ExchangeContext';
+import { isEmptySellValue } from '../../utils/priceGuard';
+import { playPriceUpdateChime } from '../../utils/soundChime';
 
 // ─── Shared styles ─────────────────────────────────────────────────────────
 const inputStyle: React.CSSProperties = {
@@ -149,6 +151,12 @@ interface RateManagementProps {
     handleToggleTickerItemVisibility: (index: number) => void;
     moveTicker: (index: number, direction: 'left' | 'right') => void;
     handleSaveTickerOnly?: () => void;
+
+    // Right Chart Bar (Sağ Grafik Alanı — yalnızca Fiyat Yönetimi ürünleri)
+    localChartItems?: string[];
+    setLocalChartItems?: (items: string[]) => void;
+    handleToggleChartItem?: (productName: string) => void;
+    handleSaveChartItemsOnly?: () => void;
 }
 
 // ─── Component ──────────────────────────────────────────────────────────────
@@ -172,6 +180,10 @@ const RateManagement: React.FC<RateManagementProps> = ({
     localTickerItems,
     handleTickerChange, handleAddTickerItem, handleDeleteTickerItem,
     handleToggleTickerItemVisibility, moveTicker, handleSaveTickerOnly,
+    localChartItems = [],
+    setLocalChartItems,
+    handleToggleChartItem,
+    handleSaveChartItemsOnly,
 }) => {
     const tableContainerRef = useRef<HTMLDivElement>(null);
     const [tableWidth, setTableWidth] = React.useState<number | null>(null);
@@ -310,6 +322,26 @@ const RateManagement: React.FC<RateManagementProps> = ({
                                 >+</button>
                             </div>
                         </div>
+                        <button
+                            type="button"
+                            onClick={() => playPriceUpdateChime({ force: true })}
+                            title="Kur güncellemesi sonrası üyelere çalan bildirim zilini test et"
+                            style={{
+                                background: 'rgba(16, 185, 129, 0.14)',
+                                border: '1px solid rgba(16, 185, 129, 0.35)',
+                                color: '#34D399',
+                                padding: '9px 14px',
+                                borderRadius: '8px',
+                                fontWeight: 700,
+                                fontSize: '13px',
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '6px',
+                                cursor: 'pointer',
+                            }}
+                        >
+                            🔔 Zil Sesini Test Et
+                        </button>
                         <button onClick={handleAddRate} style={addButtonStyle}>
                             <span>+</span> Yeni Ekle
                         </button>
@@ -405,6 +437,7 @@ const RateManagement: React.FC<RateManagementProps> = ({
                                     </th>
                                     <th style={{ ...thStyle, color: '#F5D56E', width: '80px' }}>DEĞİŞİM</th>
                                     <th style={{ ...thStyle, textAlign: 'center', color: '#F5D56E', width: '60px' }}>GÖRÜNÜR</th>
+                                    <th style={{ ...thStyle, textAlign: 'center', color: '#F5D56E', width: '64px' }} title="Sağ Grafik Barında Göster">GRAFİK</th>
                                     <th style={{ ...thStyle, width: '40px' }}></th>
                                 </tr>
                             </thead>
@@ -460,14 +493,17 @@ const RateManagement: React.FC<RateManagementProps> = ({
                                             <input
                                                 type="text"
                                                 style={{ ...inputStyle, padding: '8px 12px' }}
-                                                value={rate.sell}
+                                                value={rate.sell ?? ''}
+                                                placeholder=""
                                                 onChange={(e) => handleRateChange(index, 'sell', e.target.value)}
                                             />
                                         </td>
                                         <td style={{ padding: '12px', fontSize: '13px', fontWeight: 600 }}>
-                                            <span style={{ color: (parseFloat(rate.change || '0') > 0) ? '#4ADE80' : (parseFloat(rate.change || '0') < 0) ? '#F87171' : '#8B97B8' }}>
-                                                %{rate.change || '0.00'}
-                                            </span>
+                                            {rate.sell && rate.sell.trim() !== '' ? (
+                                                <span style={{ color: (parseFloat(rate.change || '0') > 0) ? '#4ADE80' : (parseFloat(rate.change || '0') < 0) ? '#F87171' : '#8B97B8' }}>
+                                                    %{rate.change || '0.00'}
+                                                </span>
+                                            ) : null}
                                         </td>
                                         <td style={{ padding: '12px', textAlign: 'center' }}>
                                             <input
@@ -476,6 +512,28 @@ const RateManagement: React.FC<RateManagementProps> = ({
                                                 onChange={() => handleToggleRateVisibility(index)}
                                                 style={{ width: '18px', height: '18px', cursor: 'pointer', accentColor: '#D4A731' }}
                                             />
+                                        </td>
+                                        <td style={{ padding: '12px', textAlign: 'center' }}>
+                                            {(() => {
+                                                const eligibleForChart = rate.isVisible !== false && !isEmptySellValue(rate.sell) && Boolean(rate.name?.trim());
+                                                const checked = eligibleForChart && localChartItems.includes(rate.name.trim());
+                                                return (
+                                                    <input
+                                                        type="checkbox"
+                                                        disabled={!eligibleForChart}
+                                                        checked={checked}
+                                                        onChange={() => handleToggleChartItem?.(rate.name)}
+                                                        title={eligibleForChart ? 'Sağ grafik alanında göster' : 'Yalnızca görünür ve satış fiyatı girilmiş ürünler grafik alanında gösterilebilir'}
+                                                        style={{
+                                                            width: '18px',
+                                                            height: '18px',
+                                                            cursor: eligibleForChart ? 'pointer' : 'not-allowed',
+                                                            opacity: eligibleForChart ? 1 : 0.3,
+                                                            accentColor: '#3B82F6',
+                                                        }}
+                                                    />
+                                                );
+                                            })()}
                                         </td>
                                         <td style={{ padding: '12px', textAlign: 'center' }}>
                                             <button
@@ -493,6 +551,173 @@ const RateManagement: React.FC<RateManagementProps> = ({
                 <div style={{ marginTop: '20px', display: 'flex', justifyContent: 'flex-end' }}>
                     <button type="button" onClick={handleSaveSettings} style={saveButtonStyle}>
                         DEĞİŞİKLİKLERİ KAYDET
+                    </button>
+                </div>
+            </section>
+
+            {/* Sağ Grafik Barı Yönetimi — YALNIZCA Fiyat Yönetimi listesindeki ürünlerden seçilir */}
+            <section className="rm-section" style={{ ...sectionStyle, marginTop: '20px' }}>
+                <div className="rm-section-header" style={{ ...sectionHeaderStyle, flexWrap: 'wrap', gap: '12px' }}>
+                    <div>
+                        <h2 style={{ ...sectionTitleStyle, marginBottom: '6px' }}>Sağ Grafik Barı Yönetimi</h2>
+                        <p style={{ color: '#8B97B8', fontSize: '13px', margin: 0 }}>
+                            Vitrinin sağ tarafındaki grafik kutusunda gösterilecek öğeleri seçin. Yalnızca <strong>Fiyat Yönetimi</strong> tablosundaki (satış fiyatı girilmiş) ürünler seçilebilir; tek ürün seçerseniz ekranda sabit kalır, birden fazla seçerseniz sırayla döner.
+                        </p>
+                    </div>
+                    {(() => {
+                        const eligibleProducts = localRates
+                            .filter((r) => r.isVisible !== false && !isEmptySellValue(r.sell) && Boolean(r.name?.trim()))
+                            .map((r) => r.name.trim());
+                        const activeSelected = localChartItems.filter((n) => eligibleProducts.includes(n));
+                        const pinnedSingle = activeSelected.length === 1 ? activeSelected[0] : '';
+
+                        return (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                                <select
+                                    aria-label="Tek ürün sabitle"
+                                    value={pinnedSingle}
+                                    onChange={(e) => {
+                                        const val = e.target.value;
+                                        if (val) {
+                                            setLocalChartItems?.([val]);
+                                        } else {
+                                            setLocalChartItems?.(eligibleProducts);
+                                        }
+                                    }}
+                                    style={{
+                                        ...inputStyle,
+                                        width: 'auto',
+                                        minWidth: '220px',
+                                        padding: '9px 14px',
+                                        background: '#0d1326',
+                                        border: '1px solid rgba(212, 167, 49, 0.35)',
+                                        color: '#F5D56E',
+                                        fontWeight: 600,
+                                        cursor: 'pointer',
+                                    }}
+                                >
+                                    <option value="" style={{ background: '#0a0e1a', color: '#C8D4E8' }}>
+                                        🔄 Çoklu Seçim / Döngü ({activeSelected.length} ürün)
+                                    </option>
+                                    {eligibleProducts.map((pName) => (
+                                        <option key={pName} value={pName} style={{ background: '#0a0e1a', color: '#F5D56E' }}>
+                                            📌 Sadece: {pName}
+                                        </option>
+                                    ))}
+                                </select>
+
+                                <button
+                                    type="button"
+                                    onClick={() => setLocalChartItems?.(eligibleProducts)}
+                                    style={{
+                                        background: 'rgba(59, 130, 246, 0.14)',
+                                        border: '1px solid rgba(59, 130, 246, 0.35)',
+                                        color: '#93C5FD',
+                                        padding: '9px 14px',
+                                        borderRadius: '8px',
+                                        fontSize: '13px',
+                                        fontWeight: 600,
+                                        cursor: 'pointer',
+                                    }}
+                                >
+                                    Tümünü Seç
+                                </button>
+                            </div>
+                        );
+                    })()}
+                </div>
+
+                <div style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
+                    gap: '10px',
+                }}>
+                    {localRates.filter((r) => Boolean(r.name?.trim())).map((rate, idx) => {
+                        const cleanName = rate.name.trim();
+                        const eligible = rate.isVisible !== false && !isEmptySellValue(rate.sell);
+                        const isSelected = eligible && localChartItems.includes(cleanName);
+
+                        return (
+                            <button
+                                key={`${cleanName}-${idx}`}
+                                type="button"
+                                disabled={!eligible}
+                                onClick={() => handleToggleChartItem?.(cleanName)}
+                                style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    gap: '10px',
+                                    padding: '11px 14px',
+                                    borderRadius: '10px',
+                                    border: isSelected
+                                        ? '1px solid rgba(212, 167, 49, 0.65)'
+                                        : '1px solid rgba(255, 255, 255, 0.08)',
+                                    background: isSelected
+                                        ? 'linear-gradient(135deg, rgba(212, 167, 49, 0.18), rgba(212, 167, 49, 0.06))'
+                                        : 'rgba(255, 255, 255, 0.025)',
+                                    color: eligible ? (isSelected ? '#F5D56E' : '#C8D4E8') : '#475569',
+                                    cursor: eligible ? 'pointer' : 'not-allowed',
+                                    opacity: eligible ? 1 : 0.55,
+                                    textAlign: 'left',
+                                    transition: 'all 0.2s ease',
+                                }}
+                            >
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '9px', minWidth: 0 }}>
+                                    <span style={{
+                                        width: '18px',
+                                        height: '18px',
+                                        borderRadius: '5px',
+                                        border: isSelected ? '1px solid #F5D56E' : '1px solid rgba(148, 163, 184, 0.4)',
+                                        background: isSelected ? '#D4A731' : 'transparent',
+                                        color: '#0a0e1a',
+                                        fontSize: '12px',
+                                        fontWeight: 900,
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        flexShrink: 0,
+                                    }}>
+                                        {isSelected ? '✓' : ''}
+                                    </span>
+                                    <div style={{ minWidth: 0 }}>
+                                        <div style={{
+                                            fontSize: '13.5px',
+                                            fontWeight: 700,
+                                            whiteSpace: 'nowrap',
+                                            overflow: 'hidden',
+                                            textOverflow: 'ellipsis',
+                                        }}>
+                                            {cleanName}
+                                        </div>
+                                        <div style={{ fontSize: '11px', color: eligible ? '#64748B' : '#64748B' }}>
+                                            {!eligible
+                                                ? (rate.isVisible === false ? 'Gizli ürün' : 'Satış fiyatı boş')
+                                                : `Satış: ₺${rate.sell}`}
+                                        </div>
+                                    </div>
+                                </div>
+                            </button>
+                        );
+                    })}
+                </div>
+
+                <div style={{ marginTop: '20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+                    <span style={{ fontSize: '12.5px', color: '#94A3B8' }}>
+                        {(() => {
+                            const eligibleSet = new Set(
+                                localRates
+                                    .filter((r) => r.isVisible !== false && !isEmptySellValue(r.sell))
+                                    .map((r) => r.name.trim())
+                            );
+                            const count = localChartItems.filter((n) => eligibleSet.has(n)).length;
+                            if (count === 1) return '📌 Tek ürün seçili — sağ grafik barında sabit olarak gösterilir.';
+                            if (count > 1) return `🔄 ${count} ürün seçili — sağ grafik barında 7 saniyede bir sırayla döner.`;
+                            return '⚠️ Henüz ürün seçilmedi — lütfen en az 1 ürün işaretleyin.';
+                        })()}
+                    </span>
+                    <button type="button" onClick={handleSaveChartItemsOnly || handleSaveSettings} style={saveButtonStyle}>
+                        GRAFİK SEÇİMİNİ KAYDET
                     </button>
                 </div>
             </section>

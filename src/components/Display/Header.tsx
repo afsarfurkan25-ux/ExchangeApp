@@ -23,45 +23,22 @@ const Header: React.FC<HeaderProps> = ({ shopName, onLogoClick }) => {
         }
     };
 
+    const resolvedShopName = shopName?.trim() || 'KURMATİK';
+
     return (
         <div className="display-header" style={{
             flexShrink: 0,
-            padding: '12px 24px',
+            padding: 'clamp(3px, 0.45vh, 6px) 16px',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
             textAlign: 'center',
             position: 'relative',
-            background: 'linear-gradient(180deg, rgba(30, 35, 55, 0.9), rgba(13, 18, 37, 0.95))',
-            borderBottom: '2px solid rgba(212, 167, 49, 0.3)'
+            background: 'linear-gradient(180deg, rgba(30, 36, 58, 0.96), rgba(12, 17, 34, 0.99))',
+            borderBottom: '1.5px solid rgba(212, 167, 49, 0.42)',
         }}>
-            {/* Piyasa Kapalı / Çevrimdışı Sarı Koruma Rozeti */}
-            {isStaleOrOffline && (
-                <div className="header-offline-badge" style={{
-                    position: 'absolute',
-                    right: '56px',
-                    top: '50%',
-                    transform: 'translateY(-50%)',
-                    background: 'rgba(245, 158, 11, 0.18)',
-                    border: '1px solid #F59E0B',
-                    color: '#FBBF24',
-                    padding: '5px 12px',
-                    borderRadius: '8px',
-                    fontSize: '12px',
-                    fontWeight: 700,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    alignItems: 'center',
-                    gap: '2px',
-                    boxShadow: '0 2px 12px rgba(245, 158, 11, 0.2)',
-                    animation: isOffline ? 'pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite' : 'none',
-                    zIndex: 10
-                }}>
-                    <span>⚠ Piyasa Kapalı / Çevrimdışı</span>
-                    <span style={{ fontSize: '10px', opacity: 0.9 }}>
-                        Son geçerli kur: {lastUpdated.toLocaleTimeString('tr-TR')}
-                    </span>
-                </div>
-            )}
-
-            {/* Sol üst Kurmatik logosu: Mobil ve dokunmatik cihazlardan kullanıcı girişi / panele geçiş */}
+            {/* Sol üst Kurmatik logosu */}
             <button
                 type="button"
                 onClick={handleLogoActivate}
@@ -69,7 +46,7 @@ const Header: React.FC<HeaderProps> = ({ shopName, onLogoClick }) => {
                 className="header-logo-btn"
                 style={{
                     position: 'absolute',
-                    left: '24px',
+                    left: '14px',
                     top: '50%',
                     transform: 'translateY(-50%)',
                     background: 'transparent',
@@ -80,8 +57,6 @@ const Header: React.FC<HeaderProps> = ({ shopName, onLogoClick }) => {
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    minWidth: '44px',
-                    minHeight: '44px',
                     zIndex: 5,
                     WebkitTapHighlightColor: 'transparent',
                 }}
@@ -91,49 +66,98 @@ const Header: React.FC<HeaderProps> = ({ shopName, onLogoClick }) => {
                     alt="Kurmatik Logo"
                     className="header-logo"
                     style={{
-                        height: '75px',
+                        height: 'clamp(32px, 5.4vh, 52px)',
                         width: 'auto',
+                        borderRadius: '7px',
                         objectFit: 'contain',
                         display: 'block',
-                        filter: 'drop-shadow(0 2px 4px rgba(0,0,0,0.5))'
+                        boxShadow: '0 2px 8px rgba(0,0,0,0.5)',
                     }}
                 />
             </button>
 
-            <h1 className="header-title" style={{
-                fontFamily: "'Playfair Display', serif",
-                fontSize: '42px',
-                fontWeight: 900,
-                background: 'linear-gradient(135deg, #C49A1A, #F5D56E, #D4A731, #F5D56E, #C49A1A)',
-                WebkitBackgroundClip: 'text',
-                WebkitTextFillColor: 'transparent',
-                backgroundClip: 'text',
-                filter: 'drop-shadow(0 2px 8px rgba(212, 167, 49, 0.3))',
-                lineHeight: 1.2,
-                margin: 0
+            {/* Merkez Mağaza Başlığı: Üstte Büyük Mağaza Adı (Bannerı Dolduran), Altta — KUYUMCULUK — */}
+            <div className="header-center-group" style={{
+                width: '100%',
+                padding: '0 clamp(48px, 6vw, 88px)',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
             }}>
-                {shopName}
-            </h1>
+                <h1 className="header-title" style={{
+                    fontFamily: "'Playfair Display', Georgia, 'Times New Roman', serif",
+                    fontSize: 'clamp(25px, 4.9vh, 46px)',
+                    fontWeight: 900,
+                    color: '#F5D56E',
+                    letterSpacing: 'clamp(2px, 0.35vw, 5px)',
+                    textTransform: 'uppercase',
+                    textShadow: 'none',
+                    lineHeight: 0.98,
+                    margin: 0,
+                    maxWidth: '100%',
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                }}>
+                    {resolvedShopName}
+                </h1>
 
-            <div className="header-subtitle" style={{
-                fontSize: '12px',
-                color: 'rgba(212, 167, 49, 0.5)',
-                letterSpacing: '6px',
-                textTransform: 'uppercase',
-                marginTop: '2px'
-            }}>
-                — Kuyumculuk —
+                <div className="header-subtitle" style={{
+                    fontSize: 'clamp(8.5px, 1.2vh, 11.5px)',
+                    fontWeight: 700,
+                    color: 'rgba(245, 213, 110, 0.65)',
+                    letterSpacing: 'clamp(4px, 0.5vw, 7px)',
+                    textTransform: 'uppercase',
+                    lineHeight: 1.05,
+                    marginTop: 'clamp(2px, 0.3vh, 4px)',
+                    whiteSpace: 'nowrap',
+                }}>
+                    — Kuyumculuk —
+                </div>
             </div>
 
-            <span className="header-star" style={{
-                position: 'absolute',
-                right: '24px',
-                top: '50%',
-                transform: 'translateY(-50%)',
-                fontSize: '20px',
-                color: '#D4A731',
-                opacity: 0.6
-            }}>✦</span>
+            {/* Sağ Taraf: Çevrimdışı Rozeti veya İnce Süs Yıldızı */}
+            {isStaleOrOffline ? (
+                <div className="header-offline-badge" style={{
+                    position: 'absolute',
+                    right: '14px',
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    background: 'rgba(245, 158, 11, 0.18)',
+                    border: '1px solid #F59E0B',
+                    color: '#FBBF24',
+                    padding: '3px 9px',
+                    borderRadius: '6px',
+                    fontSize: 'clamp(9.5px, 1.15vh, 11.5px)',
+                    fontWeight: 700,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    gap: '1px',
+                    boxShadow: '0 2px 10px rgba(245, 158, 11, 0.18)',
+                    animation: isOffline ? 'pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite' : 'none',
+                    zIndex: 10,
+                    whiteSpace: 'nowrap',
+                }}>
+                    <span>⚠ Piyasa Kapalı / Çevrimdışı</span>
+                    <span style={{ fontSize: '9.5px', opacity: 0.9 }}>
+                        Son kur: {lastUpdated.toLocaleTimeString('tr-TR')}
+                    </span>
+                </div>
+            ) : (
+                <span className="header-star" style={{
+                    position: 'absolute',
+                    right: '16px',
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    fontSize: 'clamp(14px, 2vh, 18px)',
+                    color: '#D4A731',
+                    opacity: 0.6,
+                    lineHeight: 1,
+                }}>✦</span>
+            )}
+
             <style>{`
                 @keyframes pulse {
                     0%, 100% { opacity: 1; }

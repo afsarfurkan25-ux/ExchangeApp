@@ -1,6 +1,27 @@
 import React, { useMemo } from 'react';
 import { useExchange } from '../../hooks/useExchange';
-import type { Rate, TickerItem } from '../../context/ExchangeContext';
+import type { LiveMarketRate, Rate, TickerItem } from '../../context/ExchangeContext';
+
+function resolveZeroMarginTickerQuote(
+  item: TickerItem,
+  liveMarketRates: LiveMarketRate[],
+  isApiMode: boolean
+): LiveMarketRate | undefined {
+  const upperName = (item.name || '').trim().toLocaleUpperCase('tr-TR').replace(/\s+/g, ' ');
+  const upperSym = (item.liveSymbol || '').trim().toUpperCase();
+
+  let targetSym: 'HAS' | 'ONS' | null = null;
+  if (upperName === 'HAS' || upperName === 'HAS ALTIN' || upperName === 'GRAM HAS ALTIN') {
+    targetSym = 'HAS';
+  } else if (upperName === 'ONS' || upperName === 'ONS ALTIN' || upperName === 'ALTIN ONS') {
+    targetSym = 'ONS';
+  } else if (isApiMode && (upperSym === 'HAS' || upperSym === 'ONS')) {
+    targetSym = upperSym;
+  }
+
+  if (!targetSym) return undefined;
+  return liveMarketRates.find((l) => l.symbol === targetSym);
+}
 
 function resolveLiveRate(item: TickerItem, displayRates: Rate[]): Rate | undefined {
   // Yalnızca açıkça canlı sembole (liveSymbol) bağlı olan satırları otomatik güncelle;
@@ -12,13 +33,28 @@ function resolveLiveRate(item: TickerItem, displayRates: Rate[]): Rate | undefin
 }
 
 const Ticker: React.FC = () => {
-  const { tickerItems, displayRates, displaySettings } = useExchange();
+  const { tickerItems, displayRates, displaySettings, liveMarketRates } = useExchange();
 
   const resolvedItems = useMemo(() => {
     const visible = tickerItems.filter((item) => item.isVisible !== false);
-    if (!displaySettings.isApiMode) return visible;
 
     return visible.map((item) => {
+      const directZeroMargin = resolveZeroMarginTickerQuote(item, liveMarketRates, displaySettings.isApiMode);
+      if (directZeroMargin && Number.isFinite(directZeroMargin.ask) && directZeroMargin.ask > 0) {
+        const pct = Number.isFinite(Number(directZeroMargin.change_pct))
+          ? Number(directZeroMargin.change_pct)
+          : 0;
+        const isUp = pct >= 0;
+        return {
+          ...item,
+          value: directZeroMargin.ask.toFixed(2),
+          change: `${isUp ? '+' : ''}${pct.toFixed(2)}%`,
+          isUp,
+        };
+      }
+
+      if (!displaySettings.isApiMode) return item;
+
       const matched = resolveLiveRate(item, displayRates);
       if (!matched) return item;
       const rawChange = String(matched.change ?? '0').replace('%', '').replace(',', '.');
@@ -27,12 +63,12 @@ const Ticker: React.FC = () => {
       const isUp = safeChange >= 0;
       return {
         ...item,
-        value: matched.sell,
+        value: matched.sell?.trim() ? matched.sell : matched.buy,
         change: `${isUp ? '+' : ''}${safeChange.toFixed(2)}%`,
         isUp,
       };
     });
-  }, [tickerItems, displayRates, displaySettings.isApiMode]);
+  }, [tickerItems, displayRates, displaySettings.isApiMode, liveMarketRates]);
 
   return (
     <div style={{

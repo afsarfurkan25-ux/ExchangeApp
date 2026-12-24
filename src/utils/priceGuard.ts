@@ -17,6 +17,12 @@ export interface MemberShopPreferences {
     rateOverrides: Record<string, MemberRateOverride>;
 }
 
+export function isEmptySellValue(val: string | number | null | undefined): boolean {
+    if (val === null || val === undefined) return true;
+    const str = String(val).trim();
+    return str === '' || str === '-' || str === '—';
+}
+
 /**
  * Safely parses Turkish ("3.076,50" or "34,25") and standard ("3076.50" or "1,234.56") price inputs.
  * Rejects internal spaces ("34.25 34.35"), double-dot/comma typos ("3076..50", "34,,25"),
@@ -143,32 +149,47 @@ export interface RateValidationResult {
 
 /**
  * Zero-error mathematical guard for a single rate row (pre- AND post-rounding):
- * - Rejects NaN, Infinity, <= 0 (including sub-cent "0.004" rounding to "0.00")
- * - Rejects buy > sell
+ * - Rejects NaN, Infinity, <= 0 on buy (including sub-cent "0.004" rounding to "0.00")
+ * - Allows sell to be empty / null (e.g. 18K / 14K scrap buy-only items); when sell IS provided, enforces > 0 and buy <= sell
  */
-export function validateRateRow(rate: { name: string; buy: string | number; sell: string | number }): RateValidationResult {
+export function validateRateRow(rate: { name: string; buy: string | number; sell?: string | number | null }): RateValidationResult {
     const label = rate.name?.trim() || 'İsimsiz Ürün';
     const buyNum = parseTurkishPrice(rate.buy);
-    const sellNum = parseTurkishPrice(rate.sell);
 
     if (buyNum === null || !Number.isFinite(buyNum)) {
         return { valid: false, error: `"${label}" için alış fiyatı geçerli bir sayı değil (${rate.buy}).` };
     }
-    if (sellNum === null || !Number.isFinite(sellNum)) {
-        return { valid: false, error: `"${label}" için satış fiyatı geçerli bir sayı değil (${rate.sell}).` };
-    }
     if (buyNum <= 0) {
         return { valid: false, error: `"${label}" alış fiyatı sıfır veya negatif olamaz (${buyNum}).` };
+    }
+
+    const roundedBuy = roundHalfUp(buyNum, 2);
+    if (roundedBuy <= 0) {
+        return { valid: false, error: `"${label}" alış fiyatı en az 0.01 olmalıdır.` };
+    }
+
+    // Satış fiyatı boş / null bırakılmışsa (yalnızca alış fiyatı olan ürünler)
+    if (isEmptySellValue(rate.sell)) {
+        return {
+            valid: true,
+            buyNum: roundedBuy,
+            sellNum: undefined,
+            formattedBuy: roundedBuy.toFixed(2),
+            formattedSell: '',
+        };
+    }
+
+    const sellNum = parseTurkishPrice(rate.sell);
+    if (sellNum === null || !Number.isFinite(sellNum)) {
+        return { valid: false, error: `"${label}" için satış fiyatı geçerli bir sayı değil veya boş bırakılmalıdır (${rate.sell}).` };
     }
     if (sellNum <= 0) {
         return { valid: false, error: `"${label}" satış fiyatı sıfır veya negatif olamaz (${sellNum}).` };
     }
 
-    const roundedBuy = roundHalfUp(buyNum, 2);
     const roundedSell = roundHalfUp(sellNum, 2);
-
-    if (roundedBuy <= 0 || roundedSell <= 0) {
-        return { valid: false, error: `"${label}" fiyatı en az 0.01 olmalıdır.` };
+    if (roundedSell <= 0) {
+        return { valid: false, error: `"${label}" satış fiyatı en az 0.01 olmalıdır.` };
     }
     if (buyNum > sellNum || roundedBuy > roundedSell) {
         return {
@@ -272,8 +293,38 @@ export function applyMemberIsolationToRates(baseRates: Rate[], prefs: MemberShop
         const isVisible = override?.isVisible !== undefined ? override.isVisible : rate.isVisible;
 
         const baseBuy = parseTurkishPrice(rate.buy);
+        if (baseBuy === null || baseBuy <= 0) {
+            return { ...rate, isVisible };
+        }
+
+        // Satış fiyatı olmayan (yalnızca alış) satırlar için üye alış marjı / özel alış desteği
+        if (isEmptySellValue(rate.sell) && !override?.customSell) {
+            if (override?.customBuy) {
+                const cBuy = parseTurkishPrice(override.customBuy);
+                if (cBuy !== null) {
+                    const rBuy = roundHalfUp(cBuy, 2);
+                    if (rBuy > 0) {
+                        return { ...rate, buy: rBuy.toFixed(2), sell: '', isVisible };
+                    }
+                }
+                return { ...rate, sell: '', isVisible, isStale: true };
+            }
+            if ((Number(prefs.marginBuy) || 0) !== 0) {
+                const mBuy = Number(prefs.marginBuy) || 0;
+                const adjBuy = (prefs.marginType || 'percent') === 'amount'
+                    ? baseBuy - mBuy
+                    : baseBuy * (1 - mBuy / 100);
+                const rBuy = roundHalfUp(adjBuy, 2);
+                if (Number.isFinite(adjBuy) && rBuy > 0) {
+                    return { ...rate, buy: rBuy.toFixed(2), sell: '', isVisible };
+                }
+                return { ...rate, sell: '', isVisible, isStale: true };
+            }
+            return { ...rate, sell: '', isVisible };
+        }
+
         const baseSell = parseTurkishPrice(rate.sell);
-        if (baseBuy === null || baseSell === null || baseBuy <= 0 || baseSell <= 0) {
+        if (baseSell === null || baseSell <= 0) {
             return { ...rate, isVisible };
         }
 
@@ -321,5 +372,73 @@ export function applyMemberIsolationToRates(baseRates: Rate[], prefs: MemberShop
         }
 
         return { ...rate, isVisible };
+    });
+}
+
+export function resolveZeroMarginLiveSymbol(
+    rate: Pick<Rate, 'name' | 'liveSymbol' | 'isManual'>,
+    isApiMode: boolean
+): 'HAS' | 'ONS' | null {
+    const normalizedName = (rate.name || '')
+        .trim()
+        .toLocaleUpperCase('tr-TR')
+        .replace(/\s+/g, ' ');
+
+    if (normalizedName === 'HAS' || normalizedName === 'HAS ALTIN' || normalizedName === 'GRAM HAS ALTIN') {
+        return 'HAS';
+    }
+    if (normalizedName === 'ONS' || normalizedName === 'ONS ALTIN' || normalizedName === 'ALTIN ONS') {
+        return 'ONS';
+    }
+
+    const sym = (rate.liveSymbol || '').trim().toUpperCase();
+    if (!rate.isManual && isApiMode && (sym === 'HAS' || sym === 'ONS')) {
+        return sym;
+    }
+
+    return null;
+}
+
+/**
+ * Yalnızca HAS ALTIN (HAS) ve ONS kurlarını hiçbir marj (%0 / 0 TL) eklemeden
+ * doğrudan canlı piyasa kotasıyla günceller; perakende manuel ürünleri korur.
+ */
+export function applyZeroMarginHasOnsOverlay(
+    rates: Rate[],
+    liveQuotes: Array<{ symbol: string; bid: number; ask: number; change_pct: number | null; is_stale?: boolean }>,
+    isApiMode: boolean
+): Rate[] {
+    if (!Array.isArray(liveQuotes) || liveQuotes.length === 0) return rates;
+
+    const bySymbol = new Map<string, { bid: number; ask: number; change_pct: number | null; is_stale?: boolean }>();
+    for (const q of liveQuotes) {
+        const sym = String(q.symbol || '').toUpperCase();
+        if ((sym === 'HAS' || sym === 'ONS') && Number.isFinite(q.bid) && Number.isFinite(q.ask) && q.bid > 0 && q.ask >= q.bid) {
+            bySymbol.set(sym, q);
+        }
+    }
+    if (bySymbol.size === 0) return rates;
+
+    return rates.map((rate) => {
+        const targetSym = resolveZeroMarginLiveSymbol(rate, isApiMode);
+        if (!targetSym) return rate;
+        const quote = bySymbol.get(targetSym);
+        if (!quote) return rate;
+
+        const rBuy = roundHalfUp(quote.bid, 2);
+        const rSell = roundHalfUp(quote.ask, 2);
+        if (rBuy <= 0 || rSell < rBuy) return rate;
+
+        const pct = quote.change_pct !== null && quote.change_pct !== undefined && Number.isFinite(Number(quote.change_pct))
+            ? Number(quote.change_pct).toFixed(2)
+            : (rate.change || '0.00');
+
+        return {
+            ...rate,
+            buy: rBuy.toFixed(2),
+            sell: rSell.toFixed(2),
+            change: pct,
+            isStale: Boolean(quote.is_stale),
+        };
     });
 }

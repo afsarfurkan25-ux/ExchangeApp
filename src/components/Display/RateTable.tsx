@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { type Rate } from '../../context/ExchangeContext';
 import { useExchange } from '../../hooks/useExchange';
-import { parseTurkishPrice } from '../../utils/priceGuard';
+import { parseTurkishPrice, isEmptySellValue } from '../../utils/priceGuard';
 
 interface RateTableProps {
     rates: Rate[];
@@ -71,7 +71,7 @@ const RateTable: React.FC<RateTableProps> = ({ rates }) => {
                     const prvBuy = parseTurkishPrice(prev.buy) ?? 0;
                     newFlashStates[rate.name] = { ...newFlashStates[rate.name], buy: curBuy > prvBuy ? 'up' : 'down' };
                 }
-                if (rate.sell !== prev.sell) {
+                if (rate.sell !== prev.sell && !isEmptySellValue(rate.sell) && !isEmptySellValue(prev.sell)) {
                     const curSell = parseTurkishPrice(rate.sell) ?? 0;
                     const prvSell = parseTurkishPrice(prev.sell) ?? 0;
                     newFlashStates[rate.name] = { ...newFlashStates[rate.name], sell: curSell > prvSell ? 'up' : 'down' };
@@ -115,65 +115,27 @@ const RateTable: React.FC<RateTableProps> = ({ rates }) => {
         : staleCount > 0 ? { label: 'KISMİ GECİKME', color: '#F59E0B', blink: true }
         : { label: 'CANLI', color: '#22C55E', blink: true };
 
-
     return (
         <div className="rate-table-wrapper" style={{
             flex: 1,
             display: 'flex',
             flexDirection: 'column',
             background: 'linear-gradient(145deg, rgba(16, 23, 43, 0.96), rgba(11, 16, 32, 0.98))',
-            borderRadius: '10px',
+            borderRadius: '8px',
             border: '1px solid rgba(212, 167, 49, 0.52)',
             boxShadow: '0 4px 20px rgba(0, 0, 0, 0.35)',
             overflow: 'hidden',
-            marginRight: '8px'
+            marginRight: '6px',
+            minHeight: 0,
         }}>
-            {/* Header */}
-            <div className="rt-header-bar" style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                padding: '10px 16px',
-                background: 'linear-gradient(135deg, rgba(212, 167, 49, 0.16), rgba(212, 167, 49, 0.06))',
-                borderBottom: '2px solid rgba(212, 167, 49, 0.55)'
-            }}>
-                <div style={{
-                    fontSize: '14px',
-                    fontWeight: 700,
-                    color: '#F5D56E',
-                    letterSpacing: '2px',
-                    textTransform: 'uppercase'
-                }}>
-                    ÜRÜN LİSTESİ
-                </div>
-                {/* Rozet gerçek duruma bağlı. Bayat fiyatı "CANLI" diye
-                    göstermek bir fiyat panosunda kabul edilemez. */}
-                <div style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    fontSize: '11px',
-                    fontWeight: 600,
-                    color: liveStatus.color
-                }}>
-                    <span style={{
-                        width: '8px',
-                        height: '8px',
-                        borderRadius: '50%',
-                        background: liveStatus.color,
-                        animation: liveStatus.blink ? 'blink 1.5s ease infinite' : 'none'
-                    }}></span>
-                    <span>{liveStatus.label}</span>
-                </div>
-            </div>
-
-            {/* Table — Keskin Excel Hücre / Kutucuk Izgara Yapısı */}
+            {/* Table — Ayrı ÜRÜN LİSTESİ bandı kaldırılıp CANLI rozeti sütun başlığına gömülerek TV dikey alanı kazanıldı */}
             <div className="rate-table-scroll" style={{
                 flex: 1,
                 overflow: 'auto',
                 padding: 0,
                 display: 'flex',
                 flexDirection: 'column',
+                minHeight: 0,
             }}>
                 <table className="rt-table" style={{
                     width: '100%',
@@ -183,7 +145,34 @@ const RateTable: React.FC<RateTableProps> = ({ rates }) => {
                 }}>
                     <thead>
                         <tr>
-                            <th style={thStyle} className="rt-th rt-cell">Ürün</th>
+                            <th style={thStyle} className="rt-th rt-cell">
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                                    <span>Ürün</span>
+                                    <span style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '5px',
+                                        fontSize: 'clamp(9.5px, 1.2vh, 11px)',
+                                        fontWeight: 700,
+                                        letterSpacing: '0.6px',
+                                        color: liveStatus.color,
+                                        background: 'rgba(10, 14, 26, 0.55)',
+                                        border: `1px solid ${liveStatus.color}44`,
+                                        padding: '1px 7px',
+                                        borderRadius: '999px',
+                                    }}>
+                                        <span style={{
+                                            width: '6px',
+                                            height: '6px',
+                                            borderRadius: '50%',
+                                            background: liveStatus.color,
+                                            animation: liveStatus.blink ? 'blink 1.5s ease infinite' : 'none',
+                                            flexShrink: 0,
+                                        }} />
+                                        <span>{liveStatus.label}</span>
+                                    </span>
+                                </div>
+                            </th>
                             <th style={{ ...thStyle, ...thCenterStyle, color: '#60A5FA' }} className="rt-th rt-cell">Alış</th>
                             <th style={{ ...thStyle, ...thCenterStyle, color: '#F5D56E' }} className="rt-th rt-cell">Satış</th>
                             <th style={{ ...thStyle, ...thCenterStyle, color: '#CBD5E1', borderRight: 'none' }} className="rt-th rt-cell rt-cell-last">Değişim</th>
@@ -197,7 +186,7 @@ const RateTable: React.FC<RateTableProps> = ({ rates }) => {
                             <tr aria-hidden="true">
                                 <td colSpan={4} style={{
                                     padding: 0,
-                                    height: '4px',
+                                    height: '3px',
                                     background: 'linear-gradient(90deg, rgba(212, 167, 49, 0.45), rgba(245, 213, 110, 0.85), rgba(212, 167, 49, 0.45))',
                                     borderBottom: '1px solid rgba(212, 167, 49, 0.6)'
                                 }} />
@@ -216,9 +205,9 @@ const RateTable: React.FC<RateTableProps> = ({ rates }) => {
 const RateRow: React.FC<{ rate: Rate; rowIndex: number; flashStates: Record<string, { buy?: 'up' | 'down'; sell?: 'up' | 'down' }>; fontScale: number }> = ({ rate, rowIndex, flashStates, fontScale }) => {
     const { icon, iconClass } = getCurrencyIcon(rate.name);
     const flash = flashStates[rate.name] || {};
+    const hasSell = !isEmptySellValue(rate.sell);
     const parsedChange = parseFloat(String(rate.change ?? '0').replace('%', '').replace(',', '.'));
     const changeVal = Number.isFinite(parsedChange) ? parsedChange : 0;
-    // Use real change value
     const changeClass = changeVal > 0 ? '#22C55E' : changeVal < 0 ? '#EF4444' : '#94A3B8';
     const changeIcon = changeVal > 0 ? '▲' : changeVal < 0 ? '▼' : '—';
     const isEvenRow = rowIndex % 2 === 0;
@@ -230,15 +219,15 @@ const RateRow: React.FC<{ rate: Rate; rowIndex: number; flashStates: Record<stri
             transition: 'background 0.25s'
         }}>
             <td style={tdStyle} className="rt-td rt-cell">
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }} className="rt-name-cell">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 'clamp(5px, 0.6vw, 8px)' }} className="rt-name-cell">
                     <span className="rt-icon" style={{
-                        width: '38px',
-                        height: '38px',
-                        borderRadius: '6px',
+                        width: 'clamp(19px, 2.75vh, 33px)',
+                        height: 'clamp(19px, 2.75vh, 33px)',
+                        borderRadius: '5px',
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
-                        fontSize: `${14 * fontScale}px`,
+                        fontSize: `calc(clamp(10px, 1.4vh, 13.5px) * ${fontScale})`,
                         fontWeight: 800,
                         flexShrink: 0,
                         border: '1px solid rgba(212, 167, 49, 0.28)',
@@ -246,7 +235,13 @@ const RateRow: React.FC<{ rate: Rate; rowIndex: number; flashStates: Record<stri
                     }}>
                         {icon}
                     </span>
-                    <span className="rt-name" style={{ color: '#E2E8F0', fontWeight: 700, fontSize: `${22 * fontScale}px`, fontFamily: "'Times New Roman', Times, serif" }}>{rate.name}</span>
+                    <span className="rt-name" style={{
+                        color: '#E2E8F0',
+                        fontWeight: 700,
+                        fontSize: `calc(clamp(13px, 2.1vh, 21px) * ${fontScale})`,
+                        lineHeight: 1.12,
+                        fontFamily: "'Times New Roman', Times, serif",
+                    }}>{rate.name}</span>
                 </div>
             </td>
             <td style={{
@@ -254,9 +249,10 @@ const RateRow: React.FC<{ rate: Rate; rowIndex: number; flashStates: Record<stri
                 ...tdCenterStyle,
                 background: isEvenRow ? 'rgba(59, 130, 246, 0.045)' : 'rgba(59, 130, 246, 0.075)',
                 fontFamily: "'Times New Roman', Times, serif",
-                fontSize: `${29 * fontScale}px`,
+                fontSize: `calc(clamp(15px, 2.7vh, 28px) * ${fontScale})`,
+                lineHeight: 1.08,
                 fontWeight: 900,
-                letterSpacing: '0.5px',
+                letterSpacing: '0.4px',
                 color: '#7EB8FF'
             }} className={`rt-td rt-cell rt-val ${flash.buy ? `flash-${flash.buy}` : ''}`}>
                 {rate.buy}
@@ -266,23 +262,25 @@ const RateRow: React.FC<{ rate: Rate; rowIndex: number; flashStates: Record<stri
                 ...tdCenterStyle,
                 background: isEvenRow ? 'rgba(212, 167, 49, 0.05)' : 'rgba(212, 167, 49, 0.085)',
                 fontFamily: "'Times New Roman', Times, serif",
-                fontSize: `${29 * fontScale}px`,
+                fontSize: `calc(clamp(15px, 2.7vh, 28px) * ${fontScale})`,
+                lineHeight: 1.08,
                 fontWeight: 900,
-                letterSpacing: '0.5px',
+                letterSpacing: '0.4px',
                 color: '#F5D56E'
             }} className={`rt-td rt-cell rt-val ${flash.sell ? `flash-${flash.sell}` : ''}`}>
-                {rate.sell}
+                {hasSell ? rate.sell : ''}
             </td>
             <td style={{
                 ...tdStyle,
                 ...tdCenterStyle,
                 borderRight: 'none',
                 fontFamily: "'Times New Roman', Times, serif",
-                fontSize: `${16 * fontScale}px`,
+                fontSize: `calc(clamp(11px, 1.55vh, 15.5px) * ${fontScale})`,
+                lineHeight: 1.08,
                 fontWeight: 700,
                 color: changeClass
             }} className="rt-td rt-cell rt-cell-last rt-change">
-                {changeIcon} {Math.abs(changeVal).toFixed(2)}%
+                {hasSell ? `${changeIcon} ${Math.abs(changeVal).toFixed(2)}%` : ''}
             </td>
         </tr>
     );
@@ -291,11 +289,11 @@ const RateRow: React.FC<{ rate: Rate; rowIndex: number; flashStates: Record<stri
 const CELL_BORDER = '1px solid rgba(212, 167, 49, 0.5)';
 
 const thStyle: React.CSSProperties = {
-    padding: '10px 12px',
-    fontSize: '16px',
+    padding: 'clamp(4px, 0.7vh, 8px) clamp(8px, 0.9vw, 12px)',
+    fontSize: 'clamp(11px, 1.5vh, 15px)',
     fontWeight: 800,
     textTransform: 'uppercase',
-    letterSpacing: '1.5px',
+    letterSpacing: '1.2px',
     color: '#E2E8F0',
     textAlign: 'left',
     background: 'linear-gradient(180deg, #182341 0%, #10182e 100%)',
@@ -311,8 +309,8 @@ const thCenterStyle: React.CSSProperties = {
 };
 
 const tdStyle: React.CSSProperties = {
-    padding: '9px 12px',
-    fontSize: '22px',
+    padding: 'clamp(1.5px, 0.34vh, 6px) clamp(8px, 0.9vw, 12px)',
+    fontSize: '20px',
     borderRight: CELL_BORDER,
     borderBottom: CELL_BORDER
 };

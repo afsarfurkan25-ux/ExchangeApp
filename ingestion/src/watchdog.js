@@ -30,10 +30,8 @@ function hasRequiredEnv() {
             if (v) process.env[k] = v;
         }
     }
-    const url = process.env.SUPABASE_URL;
-    const secret = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
-    const apiKey = process.env.ALTINAPI_KEY;
-    return Boolean(url && secret && apiKey);
+    // Kapalıçarşı HAS + Bankalararası ONS açık beslemesi dış API anahtarı olmadan doğrudan çalışır
+    return true;
 }
 
 function isProcessRunning(proc) {

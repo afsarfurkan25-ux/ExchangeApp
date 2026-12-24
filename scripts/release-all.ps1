@@ -47,6 +47,15 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     $gradleUpdated = [regex]::Replace($gradleText, 'versionCode\s+\d+', "versionCode $targetCode")
     $gradleUpdated = [regex]::Replace($gradleUpdated, 'versionName\s+"[^"]+"', "versionName `"$targetVersion`"")
     [System.IO.File]::WriteAllText($gradlePath, $gradleUpdated, $utf8NoBom)
+
+    $kurHtmlPath = Join-Path $RootDir "public\kur.html"
+    if (Test-Path $kurHtmlPath) {
+        $kurText = [System.IO.File]::ReadAllText($kurHtmlPath)
+        $kurText = [regex]::Replace($kurText, 'Kurmatik-Exchange-TV\.apk(\?v=[^"]+)?', "Kurmatik-Exchange-TV.apk?v=$targetVersion")
+        $kurText = [regex]::Replace($kurText, 'Kurmatik-Exchange-PC-Setup\.exe(\?v=[^"]+)?', "Kurmatik-Exchange-PC-Setup.exe?v=$targetVersion")
+        $kurText = [regex]::Replace($kurText, 'En Güncel Sürüm:\s*v\d+\.\d+\.\d+', "En Güncel Sürüm: v$targetVersion")
+        [System.IO.File]::WriteAllText($kurHtmlPath, $kurText, $utf8NoBom)
+    }
 }
 
 Write-Host "[2/6] Kalite ve guvenlik kapilari kosuluyor (typecheck + eslint + vitest)..." -ForegroundColor Cyan

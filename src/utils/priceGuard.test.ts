@@ -5,6 +5,7 @@ import {
     validateRateList,
     calculateMarginedPrice,
     applyMemberIsolationToRates,
+    applyZeroMarginHasOnsOverlay,
     detectSuspiciousPriceDrops,
     type MemberShopPreferences,
 } from './priceGuard';
@@ -46,6 +47,21 @@ describe('Price Guard — Sıfır Hata Matematiksel Fiyat Koruması', () => {
         expect(ok.valid).toBe(true);
         expect(ok.formattedBuy).toBe('3076.00');
         expect(ok.formattedSell).toBe('3082.50');
+    });
+
+    it('Satış fiyatı boş / null bırakıldığında (yalnızca alışlı ürün) kayda izin verir, bozuk metni yine reddeder', () => {
+        const emptySell = validateRateRow({ name: '18 Ayar', buy: '3900', sell: '' });
+        expect(emptySell.valid).toBe(true);
+        expect(emptySell.formattedBuy).toBe('3900.00');
+        expect(emptySell.formattedSell).toBe('');
+
+        const nullSell = validateRateRow({ name: '14 Ayar', buy: '3300,50', sell: null });
+        expect(nullSell.valid).toBe(true);
+        expect(nullSell.formattedBuy).toBe('3300.50');
+        expect(nullSell.formattedSell).toBe('');
+
+        expect(validateRateRow({ name: '18 Ayar', buy: '3900', sell: 'abc' }).valid).toBe(false);
+        expect(validateRateRow({ name: '18 Ayar', buy: '3900', sell: '3800' }).valid).toBe(false);
     });
 
     it('Toplu kur listesinde tek bir hatalı satır bile varsa tüm kaydı durdurur', () => {
@@ -119,5 +135,46 @@ describe('Price Guard — Sıfır Hata Matematiksel Fiyat Koruması', () => {
         const warnings2 = detectSuspiciousPriceDrops(missingZero, prev);
         expect(warnings2.length).toBe(1);
         expect(warnings2[0]).toContain('%50');
+    });
+
+    it('HAS ALTIN ve ONS kurlarına üye marjı olsa bile kesinlikle %0 marj uygulanır, manuel perakende ürünler korunur', () => {
+        const baseRates: Rate[] = [
+            { id: 1, name: '24 Ayar (Has) Gram', buy: '5900.00', sell: '6250.00', type: 'gold', isManual: true, liveSymbol: 'HAS', isVisible: true },
+            { id: 2, name: 'HAS ALTIN', buy: '5800.00', sell: '5810.00', type: 'gold', isManual: false, liveSymbol: 'HAS', isVisible: true },
+            { id: 3, name: 'ONS', buy: '3500.00', sell: '3505.00', type: 'gold', isManual: false, liveSymbol: 'ONS', isVisible: true },
+            { id: 4, name: 'Çeyrek Altın', buy: '9750.00', sell: '10150.00', type: 'gold', isManual: true, liveSymbol: 'CEYREK', isVisible: true },
+        ];
+
+        const memberPrefs: MemberShopPreferences = {
+            shopName: 'TEST SARRAFİYE',
+            scrollingText: '',
+            qrUrl: '',
+            displayFontSize: 100,
+            marginType: 'percent',
+            marginBuy: 2,
+            marginSell: 3,
+            rateOverrides: {},
+        };
+
+        const liveQuotes = [
+            { symbol: 'HAS', bid: 5973.54, ask: 5974.33, change_pct: 0.2, is_stale: false },
+            { symbol: 'ONS', bid: 3615.22, ask: 3615.72, change_pct: -0.08, is_stale: false },
+        ];
+
+        const memberAdjusted = applyMemberIsolationToRates(baseRates, memberPrefs);
+        const finalDisplay = applyZeroMarginHasOnsOverlay(memberAdjusted, liveQuotes, false);
+
+        // Manuel perakende "24 Ayar (Has) Gram" canlı HAS verisiyle ezilmez (üye marjını korur)
+        expect(finalDisplay[0].buy).toBe('5782.00');
+        expect(finalDisplay[0].sell).toBe('6437.50');
+
+        // HAS ALTIN ve ONS kesinlikle %0 marj ile birebir canlı piyasa alış/satış değerini alır
+        expect(finalDisplay[1].buy).toBe('5973.54');
+        expect(finalDisplay[1].sell).toBe('5974.33');
+        expect(finalDisplay[1].change).toBe('0.20');
+
+        expect(finalDisplay[2].buy).toBe('3615.22');
+        expect(finalDisplay[2].sell).toBe('3615.72');
+        expect(finalDisplay[2].change).toBe('-0.08');
     });
 });

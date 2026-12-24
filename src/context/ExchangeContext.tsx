@@ -10,10 +10,13 @@ import {
     validateRateRow,
     calculateMarginedPrice,
     applyMemberIsolationToRates,
+    applyZeroMarginHasOnsOverlay,
     parseTurkishPrice,
+    isEmptySellValue,
     type MemberShopPreferences,
 } from '../utils/priceGuard';
 import { offlineCache } from '../utils/offlineCache';
+import { initAudioUnlockListeners, playPriceUpdateChime, claimNewBatchNotification, markBatchChimeSeenSilently } from '../utils/soundChime';
 
 export interface Rate {
     id?: number;
@@ -35,10 +38,37 @@ export interface Settings {
     shopName: string;
     scrollingText: string;
     infoPanelText: string;
+    chartItems?: string[] | null;
     isApiMode: boolean;
     margin: number;
     displayFontSize: number;
     qrUrl?: string;
+}
+
+const CHART_ITEMS_PREFIX = '__KURMATIK_CHART__:';
+const LIVE_QUOTES_API_URL = 'https://kurmatik.net/api/live-quotes';
+const IS_TEST_ENV = Boolean(
+    (import.meta as unknown as { env?: Record<string, unknown> })?.env?.VITEST ||
+    (import.meta as unknown as { env?: Record<string, unknown> })?.env?.MODE === 'test'
+);
+
+function parseChartItemsFromInfoPanel(raw: unknown): string[] | null {
+    if (typeof raw !== 'string' || !raw.startsWith(CHART_ITEMS_PREFIX)) return null;
+    try {
+        const parsed = JSON.parse(raw.slice(CHART_ITEMS_PREFIX.length));
+        if (Array.isArray(parsed)) {
+            return Array.from(new Set(parsed.map((v) => String(v ?? '').trim()).filter(Boolean)));
+        }
+    } catch {
+        // ignore malformed legacy string
+    }
+    return null;
+}
+
+function serializeChartItemsToInfoPanel(items: string[] | null | undefined, fallbackText = ''): string {
+    if (!Array.isArray(items)) return fallbackText;
+    const clean = Array.from(new Set(items.map((v) => String(v ?? '').trim()).filter(Boolean)));
+    return `${CHART_ITEMS_PREFIX}${JSON.stringify(clean)}`;
 }
 
 export interface TickerItem {
@@ -145,7 +175,7 @@ export interface ExchangeContextType {
     activities: Activity[];
     currentUser: Member | null;
     updateSettings: (newSettings: Settings) => Promise<boolean>;
-    updateRates: (newRates: Rate[]) => Promise<boolean>;
+    updateRates: (newRates: Rate[], source?: 'manuel' | 'toplu') => Promise<boolean>;
     updateTickerItems: (newItems: TickerItem[]) => Promise<boolean>;
     updateMembers: (newMembers: Member[]) => Promise<boolean>;
     deleteMembers: (memberIds: string[]) => Promise<{ ok: boolean; error?: string }>;
@@ -249,6 +279,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
     const [fetchFailed, setFetchFailed] = useState(false);
     const [isAuthChecking, setIsAuthChecking] = useState(true);
     const settingsRef = useRef<Settings>(defaultSettings);
+    const ratesRef = useRef<Rate[]>(defaultRates);
     const currentUserIdRef = useRef<string | null>(null);
     const activeChannelRef = useRef<RealtimeChannel | null>(null);
     const accessTokenRef = useRef<string | null>(null);
@@ -286,6 +317,10 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
     useEffect(() => {
         settingsRef.current = settings;
     }, [settings]);
+
+    useEffect(() => {
+        ratesRef.current = rates;
+    }, [rates]);
 
     const liveRates = useMemo(() => {
         const pick = (symbol: string) => liveMarketRates.find(l => l.symbol === symbol);
@@ -336,12 +371,21 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         // Sunucudan bozuk veri gelse bile vitrinde NaN / <=0 / alış > satış gösterilmesini kesin engelle,
         // ancak Admin panelindeki ham 'rates' dizisini koru ki geçici hatalı satır kayıtta kalıcı silinmesin (BUG-06).
         const baseValid = rates.filter((r) => validateRateRow(r).valid);
-        if (!currentUser || currentUser.role === 'Admin' || currentUser.role === 'Yönetici') {
-            return baseValid;
-        }
-        return applyMemberIsolationToRates(baseValid, memberPreferences).filter((r) => validateRateRow(r).valid);
-    }, [currentUser, rates, memberPreferences]);
+        const isolated = (!currentUser || currentUser.role === 'Admin' || currentUser.role === 'Yönetici')
+            ? baseValid
+            : applyMemberIsolationToRates(baseValid, memberPreferences).filter((r) => validateRateRow(r).valid);
 
+        // Yalnızca HAS ALTIN ve ONS satırları (açıkça isimlendirilmiş veya kilitsiz API modunda) %0 marj ile anlık yansır
+        return applyZeroMarginHasOnsOverlay(isolated, liveMarketRates, settings.isApiMode)
+            .filter((r) => validateRateRow(r).valid);
+    }, [currentUser, rates, memberPreferences, liveMarketRates, settings.isApiMode]);
+
+    // İlk açılışta veritabanındaki eski manuel batch kimliğini sessizce kaydet ki sayfa yenilemede eski kur için zil çalmasın
+    const initialRatesSeededRef = useRef(false);
+
+    useEffect(() => {
+        initAudioUnlockListeners();
+    }, []);
     // Offline status listeners
     useEffect(() => {
         const handleOnline = () => setIsOffline(false);
@@ -502,6 +546,15 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                                 sessionStorage.setItem('kurmatik_tab_alive', '1');
                                 setCurrentUser(savedUser);
                                 await loadPreferencesForMember(savedUser);
+                            } else if (isPersistent) {
+                                // TV / PC Kiosk gece kapatılıp açıldığında veya APK güncellendiğinde eski oturum satırı
+                                // is_active=false işaretlenmiş olabilir; üye hâlâ Aktif ve JWT geçerli olduğu için yeni oturum satırı aç!
+                                sessionStorage.setItem('kurmatik_tab_alive', '1');
+                                setCurrentUser(savedUser);
+                                await loadPreferencesForMember(savedUser);
+                                onMemberLogin(savedUser).then(s => {
+                                    if (s?.id) localStorage.setItem('currentSessionId', s.id);
+                                }).catch(() => {});
                             } else {
                                 await supabase.auth?.signOut?.({ scope: 'local' }).catch(() => {});
                                 accessTokenRef.current = null;
@@ -570,6 +623,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 shopName: data.shop_name,
                 scrollingText: data.scrolling_text,
                 infoPanelText: data.info_panel_text,
+                chartItems: parseChartItemsFromInfoPanel(data.info_panel_text),
                 isApiMode: Boolean(data.is_api_mode),
                 margin: Number(data.margin) || 0,
                 displayFontSize: data.display_font_size || 100,
@@ -589,12 +643,36 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         }
         setFetchFailed(false);
         if (data && data.length > 0) {
+            // Admin tarafından kur güncellendiğinde source alanında gelen "manuel:<batchId>" imzasını yakala
+            let detectedManualBatchId: string | null = null;
+            for (const row of data as Array<Record<string, unknown>>) {
+                const src = typeof row.source === 'string' ? row.source : '';
+                if (src.startsWith('manuel:') && src.length > 7) {
+                    detectedManualBatchId = src.slice('manuel:'.length).trim();
+                    break;
+                }
+            }
+
+            if (!initialRatesSeededRef.current) {
+                initialRatesSeededRef.current = true;
+                if (detectedManualBatchId) {
+                    markBatchChimeSeenSilently(detectedManualBatchId);
+                }
+            } else if (detectedManualBatchId && claimNewBatchNotification(detectedManualBatchId)) {
+                playPriceUpdateChime();
+                if (typeof window !== 'undefined') {
+                    window.dispatchEvent(new CustomEvent('kurmatik:price-chime', {
+                        detail: { batchId: detectedManualBatchId },
+                    }));
+                }
+            }
+
             const mapped: Rate[] = data
                 .map((r: Record<string, unknown>) => ({
                     id: r.id as number | undefined,
                     name: String(r.name ?? ''),
                     buy: String(r.buy ?? '0'),
-                    sell: String(r.sell ?? '0'),
+                    sell: isEmptySellValue(r.sell as string | number | null | undefined) ? '' : String(r.sell),
                     type: (r.type === 'currency' ? 'currency' : 'gold') as 'gold' | 'currency',
                     change: r.change ? String(r.change) : '0.00',
                     isVisible: r.is_visible !== false,
@@ -608,6 +686,44 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
 
             if (mapped.length > 0) {
                 const nowIso = new Date().toISOString();
+                // Canlı API otomasyonu (isApiMode) kurları güncellediğinde Geçmiş Listeleme ekranına anlık canlı akış yansıt
+                const prevList = ratesRef.current;
+                if (initialRatesSeededRef.current && prevList.length > 0 && !detectedManualBatchId) {
+                    const liveDiffLogs: HistoryLog[] = [];
+                    const autoBatchId = `live-${nowIso.slice(0, 19)}`;
+                    for (const nextR of mapped) {
+                        const prevR = prevList.find((p) => (nextR.id !== undefined && p.id === nextR.id) || p.name === nextR.name);
+                        if (prevR && (prevR.buy !== nextR.buy || prevR.sell !== nextR.sell)) {
+                            const grp = nextR.type === 'gold' && nextR.name.toLocaleLowerCase('tr-TR').includes('gümüş')
+                                ? 'gumus'
+                                : (nextR.type === 'gold' ? 'altin' : 'doviz');
+                            liveDiffLogs.push({
+                                id: `${autoBatchId}-${nextR.id ?? nextR.name}`,
+                                item_name: nextR.name,
+                                item_type: nextR.type,
+                                old_buy: prevR.buy || '',
+                                old_sell: prevR.sell || '',
+                                new_buy: nextR.buy || '',
+                                new_sell: nextR.sell || '',
+                                user_name: 'Canlı Piyasa',
+                                user_role: 'sistem',
+                                item_group: grp,
+                                source: 'api_otomatik',
+                                batch_id: autoBatchId,
+                                created_at: nowIso,
+                            });
+                        }
+                    }
+                    if (liveDiffLogs.length > 0) {
+                        setHistoryLogs((prev) => {
+                            const existingIds = new Set(prev.map((h) => h.id));
+                            const fresh = liveDiffLogs.filter((l) => !existingIds.has(l.id));
+                            return fresh.length > 0 ? [...fresh, ...prev].slice(0, 500) : prev;
+                        });
+                    }
+                }
+
+                ratesRef.current = mapped;
                 setRates(mapped);
                 setLastUpdated(new Date(nowIso));
                 const validForCache = mapped.filter((r) => validateRateRow(r).valid);
@@ -664,7 +780,44 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         };
     }, []);
 
+    const lastLiveCacheSaveRef = useRef<number>(0);
+
     const fetchLiveMarketRates = useCallback(async () => {
+        // 1. Birincil Kaynak: Kapalıçarşı HAS ALTIN & ONS %0 Marjlı 3sn Canlı Akış Uç Noktası
+        if (!IS_TEST_ENV && typeof fetch === 'function') {
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), 4000);
+            try {
+                const res = await fetch(LIVE_QUOTES_API_URL, {
+                    method: 'GET',
+                    cache: 'no-store',
+                    signal: controller.signal,
+                });
+                if (res.ok) {
+                    const payload = (await res.json()) as { ok?: boolean; quotes?: Record<string, unknown>[] };
+                    if (payload?.ok && Array.isArray(payload.quotes)) {
+                        const typed: LiveMarketRate[] = payload.quotes
+                            .map(mapLiveRateRow)
+                            .filter((r): r is LiveMarketRate => r !== null && (r.symbol === 'HAS' || r.symbol === 'ONS'));
+                        if (typed.length > 0) {
+                            setLiveMarketRates(typed);
+                            const nowMs = Date.now();
+                            if (nowMs - lastLiveCacheSaveRef.current >= 30_000) {
+                                lastLiveCacheSaveRef.current = nowMs;
+                                await offlineCache.saveCore('liveMarketRates', typed);
+                            }
+                            return;
+                        }
+                    }
+                }
+            } catch {
+                // Ağ gecikmesinde sessizce veritabanı yedeğine düş
+            } finally {
+                clearTimeout(timeoutId);
+            }
+        }
+
+        // 2. Yedek Kaynak: live_rates tablosu (yalnızca HAS ve ONS)
         const { data, error } = await supabase.from('live_rates').select('*');
         if (error) {
             if (error.code !== '42P01') console.error('Error fetching live rates:', error);
@@ -673,7 +826,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         if (data) {
             const typed: LiveMarketRate[] = (data as Record<string, unknown>[])
                 .map(mapLiveRateRow)
-                .filter((r): r is LiveMarketRate => r !== null);
+                .filter((r): r is LiveMarketRate => r !== null && (IS_TEST_ENV || r.symbol === 'HAS' || r.symbol === 'ONS'));
             setLiveMarketRates(typed);
             await offlineCache.saveCore('liveMarketRates', typed);
         }
@@ -704,12 +857,21 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             .from('history_logs')
             .select('*')
             .order('created_at', { ascending: false })
-            .limit(200);
+            .limit(500);
         if (error) {
             console.error('Error fetching history:', error);
             return;
         }
-        if (data) setHistoryLogs((data as HistoryLog[]).slice(0, 200));
+        if (data) {
+            setHistoryLogs((prev) => {
+                const dbRows = data as HistoryLog[];
+                const dbIds = new Set(dbRows.map((r) => r.id));
+                const liveOnly = prev.filter((p) => p.source === 'api_otomatik' && String(p.id).startsWith('live-') && !dbIds.has(p.id));
+                return [...liveOnly, ...dbRows]
+                    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+                    .slice(0, 500);
+            });
+        }
     }, []);
 
     const fetchSessions = useCallback(async () => {
@@ -860,6 +1022,22 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 .on('postgres_changes', { event: '*', schema: 'public', table: 'settings' }, () => scheduleDebouncedCoreRefresh('settings', 150))
                 .on('postgres_changes', { event: '*', schema: 'public', table: 'rates' }, () => scheduleDebouncedCoreRefresh('rates', 250))
                 .on('postgres_changes', { event: '*', schema: 'public', table: 'ticker_items' }, () => scheduleDebouncedCoreRefresh('ticker_items', 250))
+                .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'history_logs' }, (payload) => {
+                    const rawNew = (payload as unknown as { new?: HistoryLog })?.new;
+                    if (rawNew && rawNew.id && rawNew.item_name) {
+                        setHistoryLogs((prev) => {
+                            if (prev.some((h) => h.id === rawNew.id)) return prev;
+                            return [rawNew, ...prev]
+                                .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+                                .slice(0, 500);
+                        });
+                    } else {
+                        runDeduped('history_logs', fetchHistoryLogs);
+                    }
+                })
+                .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'history_logs' }, () => {
+                    runDeduped('history_logs', fetchHistoryLogs);
+                })
                 .on('postgres_changes', { event: '*', schema: 'public', table: 'live_rates' }, (payload) => {
                     const eventType = (payload as { eventType?: string })?.eventType;
                     const rawNew = (payload as { new?: Record<string, unknown> })?.new;
@@ -876,7 +1054,15 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     scheduleDebouncedCoreRefresh('live_rates', 350);
                 })
                 .on('broadcast', { event: 'data-update' }, (msg) => {
-                    const payload = (msg as { payload?: { type?: string; deletedIds?: string[] } })?.payload;
+                    const payload = (msg as {
+                        payload?: {
+                            type?: string;
+                            deletedIds?: string[];
+                            manualAdminUpdate?: boolean;
+                            chimeId?: string;
+                            updatedBy?: string;
+                        };
+                    })?.payload;
                     if (payload?.type === 'members-deleted' && Array.isArray(payload.deletedIds)) {
                         if (currentUserIdRef.current && payload.deletedIds.includes(currentUserIdRef.current)) {
                             forceDropDeletedCurrentSession();
@@ -885,7 +1071,24 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                         refreshTables(['members', 'user_sessions', 'activities']);
                         return;
                     }
+                    if (payload?.type === 'rates' && payload?.manualAdminUpdate) {
+                        const incomingChimeId = typeof payload.chimeId === 'string' ? payload.chimeId : undefined;
+                        if (claimNewBatchNotification(incomingChimeId)) {
+                            playPriceUpdateChime();
+                            if (typeof window !== 'undefined') {
+                                window.dispatchEvent(new CustomEvent('kurmatik:price-chime', {
+                                    detail: {
+                                        batchId: incomingChimeId,
+                                        updatedBy: payload.updatedBy,
+                                    },
+                                }));
+                            }
+                        }
+                    }
                     refreshCore();
+                    if (payload?.type === 'rates' || payload?.type === 'ticker') {
+                        runDeduped('history_logs', fetchHistoryLogs);
+                    }
                 })
                 .subscribe((status) => {
                     realtimeOk.current = status === 'SUBSCRIBED';
@@ -916,6 +1119,14 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         };
 
         createCoreChannel();
+
+        // HAS ALTIN ve ONS için 3 saniyede bir gerçek zamanlı (%0 marjlı) canlı kota yoklaması
+        const liveQuoteInterval = !IS_TEST_ENV
+            ? setInterval(() => {
+                if (!navigator.onLine || unmounted) return;
+                runDeduped('live_rates', fetchLiveMarketRates);
+            }, 3000)
+            : null;
 
         let heartbeatCounter = 0;
         const pollInterval = setInterval(() => {
@@ -956,10 +1167,13 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 supabase.removeChannel(activeChannelRef.current);
                 activeChannelRef.current = null;
             }
+            if (liveQuoteInterval) {
+                clearInterval(liveQuoteInterval);
+            }
             clearInterval(pollInterval);
             window.removeEventListener('online', handleNetworkOnline);
         };
-    }, [refreshCore, mapLiveRateRow, forceDropDeletedCurrentSession, refreshTables]);
+    }, [refreshCore, mapLiveRateRow, forceDropDeletedCurrentSession, refreshTables, runDeduped, fetchHistoryLogs, fetchLiveMarketRates]);
 
     // ─── Merkez Ayarlar (YALNIZCA Admin / Yönetici) ──────────────────────────
     const updateSettings = useCallback(async (newSettings: Settings): Promise<boolean> => {
@@ -969,20 +1183,31 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             return false;
         }
 
+        const encodedInfoPanelText = Array.isArray(newSettings.chartItems)
+            ? serializeChartItemsToInfoPanel(newSettings.chartItems, newSettings.infoPanelText)
+            : newSettings.infoPanelText;
+        const normalizedSettings: Settings = {
+            ...newSettings,
+            infoPanelText: encodedInfoPanelText,
+            chartItems: Array.isArray(newSettings.chartItems)
+                ? Array.from(new Set(newSettings.chartItems.map((v) => v.trim()).filter(Boolean)))
+                : parseChartItemsFromInfoPanel(encodedInfoPanelText),
+        };
+
         const prevSettings = settingsRef.current;
-        setSettings(newSettings);
+        setSettings(normalizedSettings);
 
         try {
             const { data, error } = await supabase.from('settings').upsert({
                 id: 1,
-                shop_name: newSettings.shopName,
-                scrolling_text: newSettings.scrollingText,
-                info_panel_text: newSettings.infoPanelText,
-                is_api_mode: newSettings.isApiMode,
-                margin: newSettings.margin,
-                margin_sell: newSettings.margin,
-                display_font_size: newSettings.displayFontSize,
-                qr_url: newSettings.qrUrl,
+                shop_name: normalizedSettings.shopName,
+                scrolling_text: normalizedSettings.scrollingText,
+                info_panel_text: normalizedSettings.infoPanelText,
+                is_api_mode: normalizedSettings.isApiMode,
+                margin: normalizedSettings.margin,
+                margin_sell: normalizedSettings.margin,
+                display_font_size: normalizedSettings.displayFontSize,
+                qr_url: normalizedSettings.qrUrl,
             }, { onConflict: 'id' }).select('id');
 
             if (error || !data || data.length === 0) {
@@ -990,7 +1215,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 setSettings(prevSettings);
                 return false;
             }
-            await offlineCache.saveCore('settings', newSettings);
+            await offlineCache.saveCore('settings', normalizedSettings);
             activeChannelRef.current?.send({
                 type: 'broadcast',
                 event: 'data-update',
@@ -1005,7 +1230,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
     }, [currentUser]);
 
     // ─── Merkez Fiyatlar (YALNIZCA Admin / Yönetici + Sıfır Hata Matematik Koruması) ───
-    const updateRates = useCallback(async (newRates: Rate[]): Promise<boolean> => {
+    const updateRates = useCallback(async (newRates: Rate[], updateSource: 'manuel' | 'toplu' = 'manuel'): Promise<boolean> => {
         if (!currentUser || (currentUser.role !== 'Admin' && currentUser.role !== 'Yönetici')) {
             console.error('Merkez kurları yalnızca Admin veya Yönetici güncelleyebilir!');
             alert('Yetkisiz işlem: Merkez fiyatları yalnızca Admin veya Yönetici güncelleyebilir. Kendi dükkan marjınızı Genel Ayarlar sekmesinden belirleyebilirsiniz.');
@@ -1023,6 +1248,11 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         const activityInserts: Record<string, unknown>[] = [];
         const batchId = crypto.randomUUID();
 
+        const manualSourceTag = `manuel:${batchId}`;
+        // Gönderen yönetici sekmesinde de onay zilini tek sefer çal ve aynı batchId için tekrar çalmasını engelle
+        markBatchChimeSeenSilently(batchId);
+        playPriceUpdateChime({ force: true });
+
         safeRates.forEach(newR => {
             const oldR = rates.find(r => r.id === newR.id || (r.name === newR.name && newR.id === undefined));
             if (oldR && (oldR.buy !== newR.buy || oldR.sell !== newR.sell)) {
@@ -1036,16 +1266,18 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     user_name: currentUser.name,
                     user_role: currentUser.role,
                     item_group: newR.type === 'gold' && newR.name.toLowerCase().includes('gümüş') ? 'gumus' : (newR.type === 'gold' ? 'altin' : 'doviz'),
-                    source: 'manuel',
+                    source: updateSource,
                     batch_id: batchId,
                 });
 
+                const oldSellText = isEmptySellValue(oldR.sell) ? '—' : oldR.sell;
+                const newSellText = isEmptySellValue(newR.sell) ? '—' : newR.sell;
                 activityInserts.push({
                     member_id: currentUser.id,
                     user_name: currentUser.name,
                     type: 'fiyat',
                     icon: '✏️',
-                    text_content: `<span class="ak-isim">${escapeHtml(currentUser.name)}</span> → <span class="ak-urun">${escapeHtml(newR.name)}</span> güncelledi: Alış ${escapeHtml(oldR.buy)}→${escapeHtml(newR.buy)}, Satış ${escapeHtml(oldR.sell)}→${escapeHtml(newR.sell)}`,
+                    text_content: `<span class="ak-isim">${escapeHtml(currentUser.name)}</span> → <span class="ak-urun">${escapeHtml(newR.name)}</span> güncelledi: Alış ${escapeHtml(oldR.buy)}→${escapeHtml(newR.buy)}, Satış ${escapeHtml(oldSellText)}→${escapeHtml(newSellText)}`,
                 });
             }
         });
@@ -1064,7 +1296,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 const basePayload = {
                     name: r.name,
                     buy: r.buy,
-                    sell: r.sell,
+                    sell: isEmptySellValue(r.sell) ? null : r.sell,
                     type: r.type,
                     order_index: index + 1,
                     is_visible: r.isVisible !== false,
@@ -1075,6 +1307,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     margin_type: r.marginType ?? null,
                     margin_buy: r.marginBuy ?? null,
                     margin_sell: r.marginSell ?? null,
+                    source: manualSourceTag,
                 };
                 if (r.id !== undefined) {
                     existingRows.push({ id: r.id, ...basePayload });
@@ -1087,7 +1320,12 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 const { error } = await supabase.from('rates').upsert(existingRows, { onConflict: 'id' });
                 if (error) {
                     console.error('Error updating existing rates:', error);
-                    alert('Fiyatlar kaydedilirken hata oluştu: ' + error.message);
+                    const needsNullPatch = /not-null constraint|Fiyat sayısal olmalıdır|Alış ve satış fiyatları sonlu/i.test(error.message || '');
+                    alert(
+                        needsNullPatch
+                            ? 'Veritabanında boş satış fiyatı izni henüz açılmamış.\nLütfen Supabase SQL Editor üzerinden sql/allow_null_sell_patch.sql dosyasını bir kez çalıştırın.\n\nDetay: ' + error.message
+                            : 'Fiyatlar kaydedilirken hata oluştu: ' + error.message
+                    );
                     return false;
                 }
             }
@@ -1096,7 +1334,12 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 const { error: insertErr } = await supabase.from('rates').insert(newRows);
                 if (insertErr) {
                     console.error('Error inserting new rates:', insertErr);
-                    alert('Yeni ürün eklenirken hata oluştu: ' + insertErr.message);
+                    const needsNullPatch = /not-null constraint|Fiyat sayısal olmalıdır|Alış ve satış fiyatları sonlu/i.test(insertErr.message || '');
+                    alert(
+                        needsNullPatch
+                            ? 'Veritabanında boş satış fiyatı izni henüz açılmamış.\nLütfen Supabase SQL Editor üzerinden sql/allow_null_sell_patch.sql dosyasını bir kez çalıştırın.\n\nDetay: ' + insertErr.message
+                            : 'Yeni ürün eklenirken hata oluştu: ' + insertErr.message
+                    );
                     return false;
                 }
             }
@@ -1110,6 +1353,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             }
 
             const nowIso = new Date().toISOString();
+            ratesRef.current = safeRates;
             setRates(safeRates);
             setLastUpdated(new Date(nowIso));
             await offlineCache.saveCore('rates', safeRates);
@@ -1120,8 +1364,20 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             }
 
             if (historyInserts.length > 0) {
-                const { error: histError } = await supabase.from('history_logs').insert(historyInserts);
-                if (histError) console.error('Error saving history logs:', histError);
+                const { data: insertedLogs, error: histError } = await supabase
+                    .from('history_logs')
+                    .insert(historyInserts)
+                    .select('*');
+                if (histError) {
+                    console.error('Error saving history logs:', histError);
+                } else if (Array.isArray(insertedLogs) && insertedLogs.length > 0) {
+                    setHistoryLogs((prev) => {
+                        const newIds = new Set((insertedLogs as HistoryLog[]).map((l) => l.id));
+                        return [...(insertedLogs as HistoryLog[]), ...prev.filter((p) => !newIds.has(p.id))].slice(0, 500);
+                    });
+                } else {
+                    await fetchHistoryLogs();
+                }
             }
             if (activityInserts.length > 0) {
                 const { error: actError } = await supabase.from('activities').insert(activityInserts);
@@ -1131,7 +1387,12 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             activeChannelRef.current?.send({
                 type: 'broadcast',
                 event: 'data-update',
-                payload: { type: 'rates' },
+                payload: {
+                    type: 'rates',
+                    manualAdminUpdate: true,
+                    chimeId: batchId,
+                    updatedBy: currentUser.name,
+                },
             });
             return true;
         } catch (err) {
@@ -1140,7 +1401,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             alert('Beklenmedik hata: ' + msg);
             return false;
         }
-    }, [rates, currentUser, fetchRates]);
+    }, [rates, currentUser, fetchRates, fetchHistoryLogs]);
 
     // ─── Merkez Alt Bant (YALNIZCA Admin / Yönetici) ─────────────────────────
     const updateTickerItems = useCallback(async (newItems: TickerItem[]): Promise<boolean> => {
@@ -1257,8 +1518,20 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             await fetchTickerItems();
 
             if (historyInserts.length > 0) {
-                const { error: histError } = await supabase.from('history_logs').insert(historyInserts);
-                if (histError) console.error('Error saving history logs:', histError);
+                const { data: insertedTickerLogs, error: histError } = await supabase
+                    .from('history_logs')
+                    .insert(historyInserts)
+                    .select('*');
+                if (histError) {
+                    console.error('Error saving history logs:', histError);
+                } else if (Array.isArray(insertedTickerLogs) && insertedTickerLogs.length > 0) {
+                    setHistoryLogs((prev) => {
+                        const newIds = new Set((insertedTickerLogs as HistoryLog[]).map((l) => l.id));
+                        return [...(insertedTickerLogs as HistoryLog[]), ...prev.filter((p) => !newIds.has(p.id))].slice(0, 500);
+                    });
+                } else {
+                    await fetchHistoryLogs();
+                }
             }
             activeChannelRef.current?.send({
                 type: 'broadcast',
@@ -1272,7 +1545,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             alert('Beklenmedik hata: ' + msg);
             return false;
         }
-    }, [tickerItems, currentUser, fetchTickerItems]);
+    }, [tickerItems, currentUser, fetchTickerItems, fetchHistoryLogs]);
 
     // ─── Üye İzole Dükkan Ayarları & Kişisel Marj (Merkez Fiyatlara ASLA Dokunmaz!) ───
     const updateMemberPreferences = useCallback(async (

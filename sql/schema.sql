@@ -46,7 +46,7 @@ CREATE TABLE IF NOT EXISTS public.rates (
     id SERIAL PRIMARY KEY,
     name TEXT NOT NULL,
     buy TEXT NOT NULL,
-    sell TEXT NOT NULL,
+    sell TEXT,
     type TEXT NOT NULL CHECK (type IN ('gold', 'currency')),
     change TEXT DEFAULT '0.00',
     is_visible BOOLEAN NOT NULL DEFAULT true,
@@ -334,7 +334,7 @@ UPDATE public.members
 SET password = crypt(password, gen_salt('bf', 10))
 WHERE password IS NOT NULL AND password <> '' AND password !~ '^\$2[aby]\$';
 
--- 3.2. Matematiksel Fiyat Güvenlik Duvarı (Alış > Satış, <= 0 ve NaN Engeli)
+-- 3.2. Matematiksel Fiyat Güvenlik Duvarı (Alış > Satış, <= 0 ve NaN Engeli; Satış NULL/boş destekli)
 CREATE OR REPLACE FUNCTION public.validate_rate_math()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -344,22 +344,35 @@ DECLARE
     v_sell NUMERIC;
 BEGIN
     BEGIN
-        v_buy := replace(trim(NEW.buy), ',', '.')::numeric;
-        v_sell := replace(trim(NEW.sell), ',', '.')::numeric;
+        v_buy := replace(btrim(NEW.buy), ',', '.')::numeric;
     EXCEPTION WHEN OTHERS THEN
-        RAISE EXCEPTION 'Fiyat sayısal olmalıdır (Ürün: %, Alış: %, Satış: %)', NEW.name, NEW.buy, NEW.sell;
+        RAISE EXCEPTION 'Alış fiyatı sayısal olmalıdır (Ürün: %, Alış: %)', NEW.name, NEW.buy;
     END;
 
-    -- PostgreSQL NUMERIC 'NaN' ve 'Infinity' değerlerini <= 0 kontrolünden kaçırdığı için açıkça engelle!
-    IF v_buy IS NULL OR v_sell IS NULL
+    IF v_buy IS NULL
        OR v_buy IN ('NaN'::numeric, 'Infinity'::numeric, '-Infinity'::numeric)
-       OR v_sell IN ('NaN'::numeric, 'Infinity'::numeric, '-Infinity'::numeric)
-       OR v_buy <= 0 OR v_sell <= 0 THEN
-        RAISE EXCEPTION 'Alış ve satış fiyatları sonlu ve sıfırdan büyük olmalıdır (Ürün: %)', NEW.name;
+       OR v_buy <= 0 THEN
+        RAISE EXCEPTION 'Alış fiyatı sonlu ve sıfırdan büyük olmalıdır (Ürün: %)', NEW.name;
     END IF;
 
-    IF v_buy > v_sell THEN
-        RAISE EXCEPTION 'Alış fiyatı (%) satış fiyatından (%) büyük olamaz! (Ürün: %)', v_buy, v_sell, NEW.name;
+    IF NEW.sell IS NULL OR btrim(NEW.sell) = '' OR btrim(NEW.sell) IN ('-', '—') THEN
+        NEW.sell := NULL;
+    ELSE
+        BEGIN
+            v_sell := replace(btrim(NEW.sell), ',', '.')::numeric;
+        EXCEPTION WHEN OTHERS THEN
+            RAISE EXCEPTION 'Satış fiyatı sayısal veya boş olmalıdır (Ürün: %, Satış: %)', NEW.name, NEW.sell;
+        END;
+
+        IF v_sell IS NULL
+           OR v_sell IN ('NaN'::numeric, 'Infinity'::numeric, '-Infinity'::numeric)
+           OR v_sell <= 0 THEN
+            RAISE EXCEPTION 'Satış fiyatı girildiğinde sıfırdan büyük olmalıdır (Ürün: %)', NEW.name;
+        END IF;
+
+        IF v_buy > v_sell THEN
+            RAISE EXCEPTION 'Alış fiyatı (%) satış fiyatından (%) büyük olamaz! (Ürün: %)', v_buy, v_sell, NEW.name;
+        END IF;
     END IF;
 
     NEW.updated_at := now();

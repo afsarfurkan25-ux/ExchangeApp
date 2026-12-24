@@ -20,6 +20,10 @@ coverage/
 .env
 .env.*
 !.env.example
+server/.env
+server/.migration.env
+server/node_modules/
+ingestion/node_modules/
 
 # Editor directories and files
 .vscode/*

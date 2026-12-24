@@ -189,6 +189,52 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
         };
     }, [userId, userRole]);
 
+    // Admin kur güncellemesi yaptığında ("para yattı" zili çaldığında) üyelere anlık görsel bildirim + zil sallanması göster
+    useEffect(() => {
+        if (typeof window === 'undefined') return;
+        const timers = new Set<ReturnType<typeof setTimeout>>();
+
+        const handlePriceChimeEvent = (evt: Event) => {
+            const detail = (evt as CustomEvent<{ batchId?: string; updatedBy?: string }>).detail;
+            const toastId = `rate-chime-${detail?.batchId || Date.now()}`;
+            const nowStr = new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+            const rateNotice: Announcement = {
+                id: toastId,
+                title: '💰 Kurlar Güncellendi',
+                message: `Merkez alış/satış fiyatları güncellendi (${nowStr}).`,
+                type: 'basari',
+                target_group: 'Tüm Üyeler',
+                options: { toast: true, bell: true, flash: false },
+                created_at: new Date().toISOString(),
+                created_by: detail?.updatedBy || 'Yönetim',
+                is_read: false,
+            };
+
+            setActiveToasts((prev) => [rateNotice, ...prev.filter((t) => t.id !== toastId)].slice(0, 5));
+            const t1 = setTimeout(() => {
+                timers.delete(t1);
+                setActiveToasts((prev) => prev.filter((t) => t.id !== toastId));
+            }, 4500);
+            timers.add(t1);
+
+            if (userId) {
+                setTriggerShake(true);
+                const t2 = setTimeout(() => {
+                    timers.delete(t2);
+                    setTriggerShake(false);
+                }, 600);
+                timers.add(t2);
+            }
+        };
+
+        window.addEventListener('kurmatik:price-chime', handlePriceChimeEvent);
+        return () => {
+            window.removeEventListener('kurmatik:price-chime', handlePriceChimeEvent);
+            timers.forEach(clearTimeout);
+            timers.clear();
+        };
+    }, [userId]);
+
     const markAsRead = async (id: string) => {
         if (!userId) return;
         setAnnouncements(prev => prev.map(a => a.id === id ? { ...a, is_read: true } : a));

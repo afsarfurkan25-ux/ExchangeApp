@@ -12,6 +12,7 @@ import Clock from '../Display/Clock';
 import Login from '../Admin/Login';
 import UserPanel from '../User/UserPanel';
 import Dashboard from '../Admin/Dashboard';
+import HistoryPanel from '../Admin/HistoryPanel';
 import { useTvNavigation } from '../../hooks/useTvNavigation';
 
 // Supabase ağ isteklerini izole et (gerçek veritabanına dokunmadan çökmezlik ve güvenlik testi)
@@ -235,6 +236,153 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
             }).not.toThrow();
 
             expect(screen.getByText('Gram Altın')).toBeInTheDocument();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('Clock UTC+0 TV cihazlarında dahi Türkiye (UTC+3) saatini gösterir ve InfoCarousel özel isimli ürünleri dinamik grafikle çizer', () => {
+        vi.useFakeTimers();
+        try {
+            // 23 Aralık 2026 23:29:11 UTC -> Türkiye'de 24 Aralık Perşembe 02:29:11 olmalı!
+            vi.setSystemTime(new Date('2026-12-23T23:29:11.000Z'));
+
+            const customCtx = createMockContext({
+                displayRates: [
+                    { id: 1, name: '1 Gram', buy: '5450.00', sell: '5800.00', type: 'gold', change: '-15.31', isVisible: true },
+                    { id: 2, name: '18 Ayar', buy: '3900.00', sell: '', type: 'gold', change: '0.00', isVisible: true },
+                    { id: 3, name: 'Tam (Tek Ata)', buy: '38750.00', sell: '40000.00', type: 'gold', change: '-10.36', isVisible: true },
+                ],
+            });
+
+            const { container } = renderWithProviders(
+                <>
+                    <Clock />
+                    <InfoCarousel />
+                </>,
+                customCtx
+            );
+
+            expect(screen.getByText('02:29:11')).toBeInTheDocument();
+            expect(screen.getByText(/24 Aralık Perşembe/i)).toBeInTheDocument();
+            // Satış fiyatı boş olan 18 Ayar atlanmalı, yalnızca 2 slayt nokta butonu ve SVG grafik olmalı
+            expect(screen.getByText('1 Gram')).toBeInTheDocument();
+            expect(screen.getAllByRole('button')).toHaveLength(2);
+            expect(container.querySelector('svg path')).not.toBeNull();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('Sağ Grafik Barı seçimi yalnızca Fiyat Yönetimi ürünlerindeki seçili öğeleri gösterir, liste dışı yabancı öğeleri reddeder', () => {
+        const base = createMockContext();
+        const filteredCtx = createMockContext({
+            displayRates: [
+                { id: 1, name: '24 Ayar (Has) Gram', buy: '5900.00', sell: '6250.00', type: 'gold', change: '-11.22', isVisible: true },
+                { id: 2, name: 'Çeyrek Altın', buy: '9750.00', sell: '10150.00', type: 'gold', change: '-9.33', isVisible: true },
+                { id: 3, name: 'Gremse (2.5)', buy: '109980.00', sell: '111131.00', type: 'gold', change: '+0.92', isVisible: true },
+            ],
+            displaySettings: {
+                ...base.displaySettings,
+                // Yalnızca Çeyrek Altın seçilmiş; Fiyat Yönetimi dışındaki 'Liste Dışı Ürün' asla görünmemeli
+                chartItems: ['Çeyrek Altın', 'Liste Dışı Ürün'],
+            },
+        });
+
+        renderWithProviders(<InfoCarousel />, filteredCtx);
+
+        expect(screen.getByText('Çeyrek Altın')).toBeInTheDocument();
+        expect(screen.queryByText('24 Ayar (Has) Gram')).toBeNull();
+        expect(screen.queryByText('Liste Dışı Ürün')).toBeNull();
+        expect(screen.getAllByRole('button')).toHaveLength(1);
+    });
+
+    it('Geçmiş Listeleme (HistoryPanel) Günlük / Haftalık / Aylık filtrelerini doğru ayırır ve anlık yeni veri geldiğinde sayfayı yenilemeden en üstte gösterir', () => {
+        vi.useFakeTimers();
+        try {
+            vi.setSystemTime(new Date('2026-12-24T12:00:00.000Z'));
+
+            const initialLogs = [
+                {
+                    id: 'log-today',
+                    item_name: 'Çeyrek Altın',
+                    item_type: 'gold',
+                    old_buy: '9700.00',
+                    old_sell: '10100.00',
+                    new_buy: '9750.00',
+                    new_sell: '10150.00',
+                    user_name: 'Coşkun Admin',
+                    item_group: 'altin',
+                    source: 'manuel',
+                    batch_id: 'batch-today',
+                    created_at: '2026-12-24T10:30:00.000Z',
+                },
+                {
+                    id: 'log-week',
+                    item_name: 'Amerikan Doları',
+                    item_type: 'currency',
+                    old_buy: '34.10',
+                    old_sell: '34.40',
+                    new_buy: '34.25',
+                    new_sell: '34.55',
+                    user_name: 'Coşkun Admin',
+                    item_group: 'doviz',
+                    source: 'toplu',
+                    batch_id: 'batch-week',
+                    created_at: '2026-12-20T09:00:00.000Z',
+                },
+                {
+                    id: 'log-month',
+                    item_name: '22 Ayar Bilezik',
+                    item_type: 'gold',
+                    old_buy: '5300.00',
+                    old_sell: '5650.00',
+                    new_buy: '5450.00',
+                    new_sell: '5800.00',
+                    user_name: 'Coşkun Admin',
+                    item_group: 'altin',
+                    source: 'manuel',
+                    batch_id: 'batch-month',
+                    created_at: '2026-12-05T09:00:00.000Z',
+                },
+            ];
+
+            const { rerender } = render(<HistoryPanel historyLogs={initialLogs} canClear={false} />);
+
+            // Varsayılan Günlük sekmesinde yalnızca bugünün kaydı açık olarak görünmeli
+            expect(screen.getByText('Çeyrek Altın')).toBeInTheDocument();
+            expect(screen.queryByText('Amerikan Doları')).toBeNull();
+
+            // Haftalık sekmeye tıklayıp Tümünü Aç dediğimizde 4 gün önceki kayıt da görünmeli, 19 gün önceki görünmemeli
+            fireEvent.click(screen.getByRole('tab', { name: /Haftalık/i }));
+            fireEvent.click(screen.getByRole('button', { name: /Tümünü Aç/i }));
+            expect(screen.getByText('Amerikan Doları')).toBeInTheDocument();
+            expect(screen.queryByText('22 Ayar Bilezik')).toBeNull();
+
+            // Aylık sekmeye tıkladığımızda 19 gün önceki kayıt da görünmeli
+            fireEvent.click(screen.getByRole('tab', { name: /Aylık/i }));
+            expect(screen.getByText('22 Ayar Bilezik')).toBeInTheDocument();
+
+            // Anlık yeni fiyat değişikliği geldiğinde (Realtime) sayfa yenilemeden en üste düşmeli
+            const liveIncoming = [
+                {
+                    id: 'log-live-now',
+                    item_name: 'Gremse (2.5)',
+                    item_type: 'gold',
+                    old_buy: '109000.00',
+                    old_sell: '110000.00',
+                    new_buy: '109980.00',
+                    new_sell: '111131.00',
+                    user_name: 'Canlı Piyasa',
+                    item_group: 'altin',
+                    source: 'api_otomatik',
+                    batch_id: 'batch-live-now',
+                    created_at: '2026-12-24T12:00:05.000Z',
+                },
+                ...initialLogs,
+            ];
+            rerender(<HistoryPanel historyLogs={liveIncoming} canClear={false} />);
+            expect(screen.getByText('Gremse (2.5)')).toBeInTheDocument();
         } finally {
             vi.useRealTimers();
         }

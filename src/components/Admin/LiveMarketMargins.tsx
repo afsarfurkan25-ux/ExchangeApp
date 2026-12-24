@@ -38,7 +38,8 @@ const thStyle: React.CSSProperties = {
 
 const MarginRow: React.FC<{ rate: Rate; canEdit: boolean }> = ({ rate, canEdit }) => {
     const { liveMarketRates, updateRateMargin } = useExchange();
-    const live = liveMarketRates.find(l => l.symbol === rate.liveSymbol);
+    const isZeroMarginHasOns = rate.liveSymbol === 'HAS' || rate.liveSymbol === 'ONS';
+    const live = isZeroMarginHasOns ? liveMarketRates.find(l => l.symbol === rate.liveSymbol) : undefined;
 
     const remoteKey = `${rate.marginType ?? 'percent'}|${rate.marginBuy ?? 0}|${rate.marginSell ?? 0}`;
     const [prevRemoteKey, setPrevRemoteKey] = useState(remoteKey);
@@ -109,7 +110,22 @@ const MarginRow: React.FC<{ rate: Rate; canEdit: boolean }> = ({ rate, canEdit }
 
             {/* Marj düzenleme */}
             <td style={cellStyle}>
-                {rate.liveSymbol ? (
+                {isZeroMarginHasOns ? (
+                    <span style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        padding: '4px 10px',
+                        borderRadius: 6,
+                        fontSize: 11.5,
+                        fontWeight: 700,
+                        background: 'rgba(16, 185, 129, 0.14)',
+                        border: '1px solid rgba(16, 185, 129, 0.35)',
+                        color: '#34D399',
+                    }}>
+                        ⚡ %0 SABİT (MARJSIZ ANLIK AKIŞ)
+                    </span>
+                ) : rate.liveSymbol ? (
                     <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                         <label style={{ fontSize: 10, color: '#3B82F6', fontWeight: 700 }}>AL</label>
                         <input
@@ -205,7 +221,7 @@ const LiveMarketMargins: React.FC = () => {
                         Canlı Piyasa ve Marj Yönetimi
                     </div>
                     <div style={{ fontSize: 12, color: '#8B97B8', marginTop: 4 }}>
-                        <strong style={{ color: '#3B82F6' }}>Alış</strong> = piyasa alış − AL marjı &nbsp;·&nbsp; <strong style={{ color: '#F5D56E' }}>Satış</strong> = piyasa satış + SAT marjı. Marj 0 ise üyeler ham piyasa değerini görür. Ters yöne kaydırmak için negatif değer girebilirsiniz.
+                        Canlı API yalnızca <strong style={{ color: '#34D399' }}>HAS ALTIN</strong> ve <strong style={{ color: '#34D399' }}>ONS</strong> verilerini Kapalıçarşı &amp; XAU/USD akışından her 3 saniyede bir <strong style={{ color: '#F5D56E' }}>%0 marj</strong> ile anlık çeker. Diğer ürünler manuel yönetilir.
                     </div>
                 </div>
                 {!settings.isApiMode && (

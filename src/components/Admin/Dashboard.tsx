@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useExchange } from '../../hooks/useExchange';
-import type { TickerItem, HistoryLog, Rate, Member } from '../../context/ExchangeContext';
+import type { TickerItem, Rate, Member } from '../../context/ExchangeContext';
 import UserTracking from './UserTracking';
 import KarHesaplama from './KarHesaplama';
 import Announcements from './Announcements';
@@ -21,7 +21,7 @@ import DOMPurify from 'dompurify';
 import HistoryPanel from './HistoryPanel';
 import MemberManagement from './MemberManagement';
 import RateManagement from './RateManagement';
-import { validateRateList, parseTurkishPrice, detectSuspiciousPriceDrops } from '../../utils/priceGuard';
+import { validateRateList, parseTurkishPrice, detectSuspiciousPriceDrops, isEmptySellValue } from '../../utils/priceGuard';
 
 const Dashboard: React.FC = () => {
     const navigate = useNavigate();
@@ -64,6 +64,18 @@ const Dashboard: React.FC = () => {
     const [localIsApiMode, setLocalIsApiMode] = useState<boolean>(Boolean(settings.isApiMode));
     const [localMargin, setLocalMargin] = useState<string>(String(settings.margin ?? 0));
     const [localRates, setLocalRates] = useState(rates);
+    const [localChartItems, setLocalChartItems] = useState<string[]>(() => {
+        const eligibleNames = rates
+            .filter((r) => r.isVisible !== false && !isEmptySellValue(r.sell))
+            .map((r) => r.name.trim())
+            .filter(Boolean);
+        const eligibleSet = new Set(eligibleNames);
+        if (Array.isArray(settings.chartItems) && settings.chartItems.length > 0) {
+            const matched = settings.chartItems.map((n) => n.trim()).filter((n) => eligibleSet.has(n));
+            if (matched.length > 0) return matched;
+        }
+        return eligibleNames;
+    });
     const [localTickerItems, setLocalTickerItems] = useState(tickerItems);
     const [localMembers, setLocalMembers] = useState(members);
     const [settingsDirty, setSettingsDirty] = useState(false);
@@ -137,14 +149,6 @@ const Dashboard: React.FC = () => {
     const [memberSearch, setMemberSearch] = useState('');
     const [memberRoleFilter, setMemberRoleFilter] = useState('');
 
-    // History Filters & State
-    const [historySearch, setHistorySearch] = useState('');
-    const [historyTypeFilter, setHistoryTypeFilter] = useState('');
-    const [historySourceFilter, setHistorySourceFilter] = useState('');
-    const [historyDateFilter, setHistoryDateFilter] = useState('');
-    const [historyPage, setHistoryPage] = useState(0);
-    const [openHistoryGroups, setOpenHistoryGroups] = useState<string[]>([]);
-
     // Close dropdown when clicking outside (clear timeout to prevent leaked document listener)
     useEffect(() => {
         const handleClick = () => setDropdownOpen(false);
@@ -192,6 +196,8 @@ const Dashboard: React.FC = () => {
     useEffect(() => {
         if (activeTab === 'members') {
             refreshTables(['members']);
+        } else if (activeTab === 'history') {
+            refreshTables(['history_logs']);
         }
     }, [activeTab, refreshTables]);
 
@@ -214,6 +220,17 @@ const Dashboard: React.FC = () => {
             setLocalFontSize(settings.displayFontSize || 100);
             setLocalIsApiMode(Boolean(settings.isApiMode));
             setLocalMargin(String(settings.margin ?? 0));
+            const eligibleNames = rates
+                .filter((r) => r.isVisible !== false && !isEmptySellValue(r.sell))
+                .map((r) => r.name.trim())
+                .filter(Boolean);
+            const eligibleSet = new Set(eligibleNames);
+            if (Array.isArray(settings.chartItems) && settings.chartItems.length > 0) {
+                const matched = settings.chartItems.map((n) => n.trim()).filter((n) => eligibleSet.has(n));
+                setLocalChartItems(matched.length > 0 ? matched : eligibleNames);
+            } else {
+                setLocalChartItems(eligibleNames);
+            }
         }
     }
 
@@ -222,6 +239,19 @@ const Dashboard: React.FC = () => {
         setPrevRates(rates);
         if (!ratesDirty) {
             setLocalRates(rates);
+            if (!settingsDirty) {
+                const eligibleNames = rates
+                    .filter((r) => r.isVisible !== false && !isEmptySellValue(r.sell))
+                    .map((r) => r.name.trim())
+                    .filter(Boolean);
+                const eligibleSet = new Set(eligibleNames);
+                if (Array.isArray(settings.chartItems) && settings.chartItems.length > 0) {
+                    const matched = settings.chartItems.map((n) => n.trim()).filter((n) => eligibleSet.has(n));
+                    setLocalChartItems(matched.length > 0 ? matched : eligibleNames);
+                } else {
+                    setLocalChartItems(eligibleNames);
+                }
+            }
         }
     }
 
@@ -232,44 +262,6 @@ const Dashboard: React.FC = () => {
             setLocalTickerItems(tickerItems);
         }
     }
-
-
-    // Grouping and Filtering for History
-    const filteredAndGroupedHistory = useMemo(() => {
-        let filtered = historyLogs;
-
-        // Apply filters
-        if (historySearch) {
-            const searchLower = historySearch.toLowerCase();
-            filtered = filtered.filter(log =>
-                (log.item_name || '').toLowerCase().includes(searchLower) ||
-                (log.user_name && log.user_name.toLowerCase().includes(searchLower))
-            );
-        }
-        if (historyTypeFilter) {
-            filtered = filtered.filter(log => log.item_group === historyTypeFilter);
-        }
-        if (historySourceFilter) {
-            filtered = filtered.filter(log => log.source === historySourceFilter);
-        }
-        if (historyDateFilter) {
-            filtered = filtered.filter(log => (log.created_at || '').startsWith(historyDateFilter));
-        }
-
-        // Group by batch_id or timestamp
-        const groups: { [key: string]: HistoryLog[] } = {};
-        filtered.forEach(log => {
-            // Grouping key: batch_id if exists, otherwise exact second of created_at
-            const key = log.batch_id || log.created_at.substring(0, 19);
-            if (!groups[key]) groups[key] = [];
-            groups[key].push(log);
-        });
-
-        // Convert to array and sort by date descending
-        return Object.values(groups).sort((a, b) =>
-            new Date(b[0].created_at).getTime() - new Date(a[0].created_at).getTime()
-        );
-    }, [historyLogs, historySearch, historyTypeFilter, historySourceFilter, historyDateFilter]);
 
     const renderHome = () => {
         return (
@@ -282,20 +274,32 @@ const Dashboard: React.FC = () => {
 
 
 
-    const saveCalculatedRates = async (ratesToSave: Rate[]): Promise<boolean> => {
+    const saveCalculatedRates = async (ratesToSave: Rate[], source: 'manuel' | 'toplu' = 'manuel'): Promise<boolean> => {
         const calculatedRates = ratesToSave.map(newRate => {
             const oldRate = rates.find(r => r.id === newRate.id);
             let change = '0.00';
 
             if (oldRate) {
-                const oldSell = parsePrice(oldRate.sell);
-                const newSell = parsePrice(newRate.sell);
-
-                if (oldSell !== newSell && oldSell !== 0) {
-                    const diff = ((newSell - oldSell) / oldSell) * 100;
-                    change = diff.toFixed(2);
+                if (!isEmptySellValue(newRate.sell) && !isEmptySellValue(oldRate.sell)) {
+                    const oldSell = parsePrice(oldRate.sell);
+                    const newSell = parsePrice(newRate.sell);
+                    if (oldSell !== newSell && oldSell !== 0) {
+                        const diff = ((newSell - oldSell) / oldSell) * 100;
+                        change = diff.toFixed(2);
+                    } else {
+                        change = oldRate.change || '0.00';
+                    }
                 } else {
-                    change = oldRate.change || '0.00';
+                    const oldBuy = parsePrice(oldRate.buy);
+                    const newBuy = parsePrice(newRate.buy);
+                    if (oldBuy !== newBuy && oldBuy !== 0) {
+                        const diff = ((newBuy - oldBuy) / oldBuy) * 100;
+                        change = diff.toFixed(2);
+                    } else if (isEmptySellValue(newRate.sell) !== isEmptySellValue(oldRate.sell)) {
+                        change = '0.00';
+                    } else {
+                        change = oldRate.change || '0.00';
+                    }
                 }
             } else if (newRate.change) {
                 change = newRate.change;
@@ -321,7 +325,7 @@ const Dashboard: React.FC = () => {
         }
 
         setLocalRates(check.sanitized);
-        const ok = await updateRates(check.sanitized);
+        const ok = await updateRates(check.sanitized, source);
         if (ok) {
             setRatesDirty(false);
         }
@@ -335,7 +339,7 @@ const Dashboard: React.FC = () => {
             buy: (parsePrice(rate.buy) + amount).toFixed(2),
             isManual: true,
         }));
-        const ok = await saveCalculatedRates(newRates);
+        const ok = await saveCalculatedRates(newRates, 'toplu');
         if (!ok) return;
         setBulkBuyAmount(0);
         setBuyOverlayAnim(true);
@@ -344,12 +348,16 @@ const Dashboard: React.FC = () => {
 
     const handleSellSave = async () => {
         const amount = bulkSellAmount;
-        const newRates = localRates.map(rate => ({
-            ...rate,
-            sell: (parsePrice(rate.sell) + amount).toFixed(2),
-            isManual: true,
-        }));
-        const ok = await saveCalculatedRates(newRates);
+        const newRates = localRates.map(rate => (
+            isEmptySellValue(rate.sell)
+                ? rate
+                : {
+                    ...rate,
+                    sell: (parsePrice(rate.sell) + amount).toFixed(2),
+                    isManual: true,
+                }
+        ));
+        const ok = await saveCalculatedRates(newRates, 'toplu');
         if (!ok) return;
         setBulkSellAmount(0);
         setSellOverlayAnim(true);
@@ -376,7 +384,8 @@ const Dashboard: React.FC = () => {
             };
 
             const currentBuy = parsePrice(rate.buy);
-            const currentSell = parsePrice(rate.sell);
+            const hasSell = !isEmptySellValue(rate.sell);
+            const currentSell = hasSell ? parsePrice(rate.sell) : 0;
 
             let newBuy = currentBuy;
             let newSell = currentSell;
@@ -385,21 +394,21 @@ const Dashboard: React.FC = () => {
 
             if (operation === 'increase') {
                 newBuy += currentBuy * factor;
-                newSell += currentSell * factor;
+                if (hasSell) newSell += currentSell * factor;
             } else {
                 newBuy -= currentBuy * factor;
-                newSell -= currentSell * factor;
+                if (hasSell) newSell -= currentSell * factor;
             }
 
             return {
                 ...rate,
                 buy: formatPrice(newBuy),
-                sell: formatPrice(newSell),
+                sell: hasSell ? formatPrice(newSell) : '',
                 isManual: true,
             };
         });
 
-        const ok = await saveCalculatedRates(newRates);
+        const ok = await saveCalculatedRates(newRates, 'toplu');
         if (!ok) return;
         setUpdateOverlayAnim(true);
         refreshTimersRef.current.push(setTimeout(() => setUpdateOverlayAnim(false), 1500));
@@ -416,6 +425,20 @@ const Dashboard: React.FC = () => {
         const ratesOk = await saveCalculatedRates(localRates);
         if (!ratesOk) return;
 
+        // Yalnızca Fiyat Yönetimi tablosunda gerçekten mevcut ve satış fiyatı olan ürünlerin grafik barına kaydedilmesine izin ver
+        const validFiyatYonetimiSet = new Set(
+            localRates
+                .filter((r) => r.isVisible !== false && !isEmptySellValue(r.sell))
+                .map((r) => r.name.trim())
+                .filter(Boolean)
+        );
+        const sanitizedChartItems = localChartItems
+            .map((n) => n.trim())
+            .filter((n) => validFiyatYonetimiSet.has(n));
+        const effectiveChartItemsToSave = sanitizedChartItems.length > 0
+            ? sanitizedChartItems
+            : Array.from(validFiyatYonetimiSet);
+
         // 2. Merkez ayarları kaydet ve sonucu bekle
         const settingsOk = await updateSettings({
             ...settings,
@@ -425,6 +448,7 @@ const Dashboard: React.FC = () => {
             displayFontSize: localFontSize,
             isApiMode: localIsApiMode,
             margin: parsedMargin,
+            chartItems: effectiveChartItemsToSave,
         });
         if (!settingsOk) {
             alert('Genel ayarlar veritabanına kaydedilemedi.');
@@ -479,7 +503,48 @@ const Dashboard: React.FC = () => {
 
 
 
+    const handleSaveChartItemsOnly = async () => {
+        const eligibleSet = new Set(
+            localRates
+                .filter((r) => r.isVisible !== false && !isEmptySellValue(r.sell))
+                .map((r) => r.name.trim())
+                .filter(Boolean)
+        );
+        const validSelected = localChartItems.map((n) => n.trim()).filter((n) => eligibleSet.has(n));
+        if (validSelected.length === 0) {
+            alert('Lütfen sağ grafik alanında gösterilecek (görünür ve satış fiyatı girilmiş) en az 1 Fiyat Yönetimi ürünü seçin.');
+            return;
+        }
+        const ok = await updateSettings({
+            ...settings,
+            chartItems: validSelected,
+        });
+        if (!ok) {
+            alert('Grafik barı seçimi veritabanına kaydedilemedi.');
+            return;
+        }
+        setLocalChartItems(validSelected);
+        setSettingsDirty(false);
+        setSavePopupSummary(
+            `<div style="display:flex;justify-content:space-between">
+                <span>📊 Sağ Grafik Barı</span>
+                <strong style="color:#4ADE80">${validSelected.length === 1 ? `${DOMPurify.sanitize(validSelected[0])} sabitlendi` : `${validSelected.length} ürün seçildi`}</strong>
+             </div>`
+        );
+        setShowSavePopup(true);
+    };
+
+    const handleToggleChartItem = (productName: string) => {
+        const clean = productName.trim();
+        if (!clean) return;
+        setLocalChartItems((prev) =>
+            prev.includes(clean) ? prev.filter((n) => n !== clean) : [...prev, clean]
+        );
+        setSettingsDirty(true);
+    };
+
     const handleRateChange = (index: number, field: 'buy' | 'sell' | 'name', value: string) => {
+        const oldName = localRates[index]?.name?.trim();
         const newRates = [...localRates];
         newRates[index] = {
             ...newRates[index],
@@ -488,6 +553,10 @@ const Dashboard: React.FC = () => {
             ...(field === 'buy' || field === 'sell' ? { isManual: true } : {}),
         };
         setLocalRates(newRates);
+        if (field === 'name' && oldName && value.trim() && oldName !== value.trim()) {
+            setLocalChartItems((prev) => prev.map((n) => (n === oldName ? value.trim() : n)));
+            setSettingsDirty(true);
+        }
         setRatesDirty(true);
     };
 
@@ -562,8 +631,13 @@ const Dashboard: React.FC = () => {
 
     const handleDeleteRate = (index: number) => {
         if (window.confirm('Bu ürünü silmek istediğinize emin misiniz?')) {
+            const removedName = localRates[index]?.name?.trim();
             const newRates = localRates.filter((_, i) => i !== index);
             setLocalRates(newRates);
+            if (removedName) {
+                setLocalChartItems((prev) => prev.filter((n) => n !== removedName));
+                setSettingsDirty(true);
+            }
             setRatesDirty(true);
         }
     };
@@ -755,6 +829,13 @@ const Dashboard: React.FC = () => {
             handleToggleTickerItemVisibility={handleToggleTickerItemVisibility}
             moveTicker={moveTicker}
             handleSaveTickerOnly={handleSaveTickerOnly}
+            localChartItems={localChartItems}
+            setLocalChartItems={(items) => {
+                setLocalChartItems(items);
+                setSettingsDirty(true);
+            }}
+            handleToggleChartItem={handleToggleChartItem}
+            handleSaveChartItemsOnly={handleSaveChartItemsOnly}
         />
     );
 
@@ -1238,20 +1319,9 @@ const Dashboard: React.FC = () => {
                     {activeTab === 'history' && (
                         <HistoryPanel
                             historyLogs={historyLogs}
-                            filteredAndGroupedHistory={filteredAndGroupedHistory}
-                            historySearch={historySearch}
-                            setHistorySearch={setHistorySearch}
-                            historyTypeFilter={historyTypeFilter}
-                            setHistoryTypeFilter={setHistoryTypeFilter}
-                            historySourceFilter={historySourceFilter}
-                            setHistorySourceFilter={setHistorySourceFilter}
-                            historyDateFilter={historyDateFilter}
-                            setHistoryDateFilter={setHistoryDateFilter}
-                            historyPage={historyPage}
-                            setHistoryPage={setHistoryPage}
-                            openHistoryGroups={openHistoryGroups}
-                            setOpenHistoryGroups={setOpenHistoryGroups}
+                            canClear={true}
                             clearHistory={clearHistory}
+                            onRefresh={() => refreshTables(['history_logs'])}
                         />
                     )}
                 </div>

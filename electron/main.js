@@ -3,6 +3,9 @@ const path = require('path');
 const { pathToFileURL } = require('url');
 const log = require('electron-log');
 
+// Kiosk ve vitrin ekranlarında kur güncelleme zil sesinin kullanıcı tıklaması beklemeden çalabilmesini sağla
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+
 // ─── TEK ÖRNEK KİLİDİ (İkinci örnek açılırsa log/IPC başlatmadan anında çık) ───
 const gotTheLock = app.requestSingleInstanceLock();
 if (!gotTheLock) {

@@ -1,0 +1,17 @@
+{
+  "name": "kurmatik-local-server",
+  "version": "1.4.0",
+  "description": "Kurmatik Exchange — Tamamen İzole Yerel Windows VDS PostgreSQL + REST + WebSocket Sunucusu",
+  "private": true,
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "dotenv": "^17.3.1",
+    "pg": "^8.16.0",
+    "ws": "^8.20.0"
+  }
+}

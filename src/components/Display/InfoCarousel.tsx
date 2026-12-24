@@ -1,6 +1,11 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useExchange } from '../../hooks/useExchange';
-import { parseTurkishPrice } from '../../utils/priceGuard';
+import { parseTurkishPrice, isEmptySellValue } from '../../utils/priceGuard';
+
+interface HistoryPoint {
+    price: number;
+    label: string;
+}
 
 interface ChartSlide {
     title: string;
@@ -9,258 +14,329 @@ interface ChartSlide {
     currentPrice: string;
     spreadPct: string;
     change: string;
+    changeVal: number;
     isUp: boolean;
-    data: number[];
-    hasRealHistory: boolean;
+    points: HistoryPoint[];
+    subtitle: string;
+}
+
+const RING_STORAGE_KEY = 'kurmatik_tv_chart_ring_v1';
+
+function loadPersistedRing(): Record<string, HistoryPoint[]> {
+    if (typeof window === 'undefined') return {};
+    try {
+        const raw = localStorage.getItem(RING_STORAGE_KEY);
+        if (!raw) return {};
+        const parsed = JSON.parse(raw) as Record<string, HistoryPoint[]>;
+        return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+        return {};
+    }
+}
+
+function formatTrShortTime(epochOrIso?: string | number): string {
+    const ms = typeof epochOrIso === 'number'
+        ? epochOrIso
+        : (epochOrIso ? Date.parse(epochOrIso) : NaN);
+    if (!Number.isFinite(ms) || ms <= 0) return 'Canlı';
+    // Türkiye sabit UTC+3
+    const tr = new Date(ms + 3 * 3600_000);
+    const hh = String(tr.getUTCHours()).padStart(2, '0');
+    const mm = String(tr.getUTCMinutes()).padStart(2, '0');
+    return `${hh}:${mm}`;
+}
+
+function resolveProductIcon(name: string, type: 'gold' | 'currency'): string {
+    const lower = name.toLocaleLowerCase('tr-TR');
+    if (lower.includes('bilezik') || lower.includes('22')) return '💍';
+    if (lower.includes('24') || lower.includes('has') || lower.includes('gram') || lower.includes('külçe')) return '🥇';
+    if (lower.includes('gümüş') || lower.includes('ag')) return '🥈';
+    if (lower.includes('dolar') || lower.includes('usd')) return '💵';
+    if (lower.includes('euro') || lower.includes('eur')) return '💶';
+    if (lower.includes('sterlin') || lower.includes('gbp')) return '💷';
+    if (type === 'currency') return '💱';
+    return '🪙';
 }
 
 const InfoCarousel: React.FC = () => {
-    const { displayRates, historyLogs } = useExchange();
+    const { displayRates, displaySettings, historyLogs, lastUpdated } = useExchange();
+    const chartItemsConfig = displaySettings?.chartItems;
     const [currentSlide, setCurrentSlide] = useState(0);
-    const [isAnimating, setIsAnimating] = useState(false);
-    const [slideDirection, setSlideDirection] = useState<'left' | 'right'>('left');
-    const [liveRingBuffer, setLiveRingBuffer] = useState<Record<string, number[]>>({});
+    const [liveRingBuffer, setLiveRingBuffer] = useState<Record<string, HistoryPoint[]>>(loadPersistedRing);
     const [prevDisplayRates, setPrevDisplayRates] = useState(displayRates);
-    const animTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-    const isAnimatingRef = React.useRef(false);
 
-    // STRESS-12: Oturumsuz TV vitrinlerinde gelen gerçek canlı fiyatları bellek içi 28 noktalık halkada biriktir (sentetik veri üretmez)
+    // Oturumsuz TV vitrinlerinde dahi gelen gerçek kur değişimlerini kalıcı 24 noktalık halkada biriktir
     if (prevDisplayRates !== displayRates) {
         setPrevDisplayRates(displayRates);
         let changed = false;
-        const nextRing: Record<string, number[]> = { ...liveRingBuffer };
+        const stampMs = lastUpdated instanceof Date ? lastUpdated.getTime() : 0;
+        const nowLabel = stampMs > 0 ? formatTrShortTime(stampMs) : 'Canlı';
+        const nextRing: Record<string, HistoryPoint[]> = { ...liveRingBuffer };
+
         for (const r of displayRates) {
-            if (!r.name || r.isVisible === false) continue;
+            if (!r.name || r.isVisible === false || isEmptySellValue(r.sell)) continue;
             const sellVal = parseTurkishPrice(r.sell) ?? 0;
             if (sellVal <= 0) continue;
             const existing = nextRing[r.name] ?? [];
-            if (existing.length === 0 || existing[existing.length - 1] !== sellVal) {
-                nextRing[r.name] = [...existing, sellVal].slice(-28);
+            if (existing.length === 0 || existing[existing.length - 1].price !== sellVal) {
+                nextRing[r.name] = [...existing, { price: sellVal, label: nowLabel }].slice(-24);
                 changed = true;
             }
         }
+
         if (changed) {
             setLiveRingBuffer(nextRing);
         }
     }
 
     useEffect(() => {
-        return () => {
-            if (animTimerRef.current) clearTimeout(animTimerRef.current);
-        };
-    }, []);
+        if (typeof window === 'undefined' || Object.keys(liveRingBuffer).length === 0) return;
+        try {
+            localStorage.setItem(RING_STORAGE_KEY, JSON.stringify(liveRingBuffer));
+        } catch {
+            // ignore quota errors
+        }
+    }, [liveRingBuffer]);
 
+    // Yalnızca Fiyat Yönetimi listesindeki aktif ve satış fiyatı girilmiş ürünleri (ve seçilmişse Admin'in belirlediği ürünleri) slayt yap
     const slides: ChartSlide[] = useMemo(() => {
-        const targetRates = [
-            { name: 'Gram Altın', icon: '🥇' },
-            { name: '22 Ayar Bilezik', icon: '💍' },
-            { name: 'Çeyrek Altın', icon: '🪙' },
-            { name: 'Amerikan Doları', icon: '💵' },
-            { name: 'Euro', icon: '💶' },
-            { name: 'Gümüş (Gram)', icon: '🥈' },
-        ];
+        const eligibleRates = displayRates.filter(
+            (rate) => rate.isVisible !== false && !isEmptySellValue(rate.sell)
+        );
+        const configuredNames = Array.isArray(chartItemsConfig)
+            ? chartItemsConfig.map((n) => n.trim()).filter(Boolean)
+            : null;
 
-        return targetRates.map((target) => {
-            const rate = displayRates.find(r => r.name === target.name);
-            if (!rate || rate.isVisible === false) return null;
-
-            const sellNum = parseTurkishPrice(rate.sell) ?? 0;
-            const buyNum = parseTurkishPrice(rate.buy) ?? 0;
-            if (sellNum <= 0) return null;
-
-            const normalizedChange = String(rate.change ?? '0').replace('%', '').replace(',', '.');
-            const changeVal = parseFloat(normalizedChange);
-            const safeChange = Number.isFinite(changeVal) ? changeVal : 0;
-            const isUp = safeChange >= 0;
-            const spreadPct = buyNum > 0 ? (((sellNum - buyNum) / buyNum) * 100).toFixed(2) : '0.00';
-
-            // Yalnızca gerçek history_logs verisi (>= 2 kayıt) varsa grafik çiz; sentetik dalga üretme (BUG-09)
-            const historyPoints = historyLogs
-                .filter((log) => log.item_name === target.name)
-                .slice(0, 28)
-                .reverse()
-                .map((log) => parseTurkishPrice(log.new_sell || log.new_buy || '') ?? 0)
-                .filter((v) => v > 0);
-
-            if (historyPoints.length >= 1 && historyPoints[historyPoints.length - 1] !== sellNum) {
-                historyPoints.push(sellNum);
+        let targetRates = eligibleRates;
+        if (configuredNames && configuredNames.length > 0) {
+            const allowedSet = new Set(configuredNames);
+            const matched = eligibleRates.filter((r) => allowedSet.has(r.name.trim()));
+            if (matched.length > 0) {
+                targetRates = matched;
             }
+        }
 
-            const ringPoints = liveRingBuffer[target.name] ?? [];
-            const effectivePoints = historyPoints.length >= 2 ? historyPoints : ringPoints;
-            const hasRealHistory = effectivePoints.length >= 2;
+        return targetRates
+            .map((rate) => {
+                const sellNum = parseTurkishPrice(rate.sell) ?? 0;
+                const buyNum = parseTurkishPrice(rate.buy) ?? 0;
+                if (sellNum <= 0 || buyNum <= 0) return null;
 
-            return {
-                title: target.name,
-                icon: target.icon,
-                buyPrice: rate.buy,
-                currentPrice: rate.sell,
-                spreadPct,
-                change: `${isUp ? '+' : ''}${safeChange.toFixed(2)}%`,
-                isUp,
-                data: hasRealHistory ? effectivePoints : [],
-                hasRealHistory,
-            };
-        }).filter((s): s is ChartSlide => s !== null);
-    }, [displayRates, historyLogs, liveRingBuffer]);
+                const normalizedChange = String(rate.change ?? '0').replace('%', '').replace(',', '.');
+                const parsedChange = parseFloat(normalizedChange);
+                const safeChange = Number.isFinite(parsedChange) && Math.abs(parsedChange) < 95 ? parsedChange : 0;
+                const isUp = safeChange >= 0;
+                const spreadPct = (((sellNum - buyNum) / buyNum) * 100).toFixed(2);
 
-    const nextSlide = useCallback(() => {
-        if (slides.length <= 1 || isAnimatingRef.current) return;
-        isAnimatingRef.current = true;
-        setSlideDirection('left');
-        setIsAnimating(true);
-        if (animTimerRef.current) clearTimeout(animTimerRef.current);
-        animTimerRef.current = setTimeout(() => {
-            setCurrentSlide((prev) => (prev + 1) % slides.length);
-            isAnimatingRef.current = false;
-            setIsAnimating(false);
-        }, 500);
-    }, [slides.length]);
+                // 1. Öncelik: Veritabanı history_logs gerçek fiyat geçmişi
+                const dbPoints: HistoryPoint[] = historyLogs
+                    .filter((log) => log.item_name === rate.name)
+                    .slice(0, 24)
+                    .reverse()
+                    .map((log) => ({
+                        price: parseTurkishPrice(log.new_sell || '') ?? 0,
+                        label: formatTrShortTime(log.created_at),
+                    }))
+                    .filter((pt) => pt.price > 0);
+
+                if (dbPoints.length >= 1 && dbPoints[dbPoints.length - 1].price !== sellNum) {
+                    dbPoints.push({ price: sellNum, label: 'Güncel' });
+                }
+
+                // 2. Öncelik: Cihazda biriken gerçek canlı kur halkası
+                const ringPoints = (liveRingBuffer[rate.name] ?? []).filter((pt) => pt.price > 0);
+
+                let points: HistoryPoint[] = [];
+                let subtitle = 'Canlı Fiyat Grafiği';
+
+                if (dbPoints.length >= 2) {
+                    points = dbPoints;
+                    subtitle = `Son ${dbPoints.length} Fiyat Hareketi`;
+                } else if (ringPoints.length >= 2) {
+                    points = ringPoints[ringPoints.length - 1].price === sellNum
+                        ? ringPoints
+                        : [...ringPoints, { price: sellNum, label: 'Güncel' }];
+                    subtitle = 'Gün İçi Canlı Trend';
+                } else if (Math.abs(safeChange) >= 0.01) {
+                    // 3. Öncelik: Ürünün gerçek değişim yüzdesinden önceki kapanış -> güncel satış trendi
+                    const prevRef = Number((sellNum / (1 + safeChange / 100)).toFixed(2));
+                    if (Number.isFinite(prevRef) && prevRef > 0) {
+                        const midPrice = Number(((prevRef + sellNum) / 2).toFixed(2));
+                        points = [
+                            { price: prevRef, label: 'Önceki' },
+                            { price: midPrice, label: '' },
+                            { price: sellNum, label: 'Güncel' },
+                        ];
+                        subtitle = 'Önceki Kapanış → Güncel';
+                    }
+                }
+
+                if (points.length < 2) {
+                    points = [
+                        { price: buyNum, label: 'Alış' },
+                        { price: Number(((buyNum + sellNum) / 2).toFixed(2)), label: '' },
+                        { price: sellNum, label: 'Satış' },
+                    ];
+                    subtitle = 'Alış → Satış Makas Grafiği';
+                }
+
+                return {
+                    title: rate.name,
+                    icon: resolveProductIcon(rate.name, rate.type),
+                    buyPrice: rate.buy,
+                    currentPrice: rate.sell,
+                    spreadPct,
+                    change: `${isUp ? '+' : ''}${safeChange.toFixed(2)}%`,
+                    changeVal: safeChange,
+                    isUp,
+                    points,
+                    subtitle,
+                };
+            })
+            .filter((s): s is ChartSlide => s !== null);
+    }, [displayRates, chartItemsConfig, historyLogs, liveRingBuffer]);
 
     useEffect(() => {
-        // Only run interval if we have more than 1 slide
         if (slides.length <= 1) return;
-
-        const interval = setInterval(nextSlide, 10000);
+        const interval = setInterval(() => {
+            setCurrentSlide((prev) => (prev + 1) % slides.length);
+        }, 7000);
         return () => clearInterval(interval);
-    }, [nextSlide, slides.length]);
+    }, [slides.length]);
 
     if (slides.length === 0) return null;
 
-    const renderChart = (data: number[], isUp: boolean, slideIdx: number = currentSlide) => {
-        const width = 270;
-        const height = 130;
-        const padding = { top: 10, right: 10, bottom: 20, left: 40 };
-        const gradId = `chartGrad-${slideIdx}-${isUp ? 'up' : 'down'}`;
-        const chartW = width - padding.left - padding.right;
-        const chartH = height - padding.top - padding.bottom;
+    const safeSlideIndex = currentSlide % slides.length;
+    const slide = slides[safeSlideIndex];
+    if (!slide) return null;
 
-        const minVal = Math.min(...data);
-        const maxVal = Math.max(...data);
+    const renderChart = (pts: HistoryPoint[], changeVal: number, slideIdx: number) => {
+        const width = 260;
+        const height = 104;
+        const pad = { top: 10, right: 12, bottom: 18, left: 46 };
+        const chartW = width - pad.left - pad.right;
+        const chartH = height - pad.top - pad.bottom;
+
+        const values = pts.map((p) => p.price);
+        const rawMin = Math.min(...values);
+        const rawMax = Math.max(...values);
+        const padRange = rawMax === rawMin ? Math.max(rawMax * 0.005, 1) : (rawMax - rawMin) * 0.12;
+        const minVal = Math.max(0, rawMin - padRange);
+        const maxVal = rawMax + padRange;
         const range = maxVal - minVal || 1;
 
-        const points = data.map((val, i) => {
-            const x = padding.left + (i / (data.length - 1)) * chartW;
-            const y = padding.top + chartH - ((val - minVal) / range) * chartH;
-            return { x, y };
-        });
+        const coords = pts.map((pt, i) => ({
+            x: pad.left + (i / Math.max(1, pts.length - 1)) * chartW,
+            y: pad.top + chartH - ((pt.price - minVal) / range) * chartH,
+        }));
 
-        const pathD = points.map((p, i) => {
-            if (i === 0) return `M ${p.x} ${p.y}`;
-            const prev = points[i - 1];
-            const cpx1 = prev.x + (p.x - prev.x) * 0.4;
-            const cpx2 = prev.x + (p.x - prev.x) * 0.6;
-            return `C ${cpx1} ${prev.y} ${cpx2} ${p.y} ${p.x} ${p.y}`;
+        const pathD = coords.map((p, i) => {
+            if (i === 0) return `M ${p.x.toFixed(1)} ${p.y.toFixed(1)}`;
+            const prev = coords[i - 1];
+            const cpx1 = (prev.x + (p.x - prev.x) * 0.4).toFixed(1);
+            const cpx2 = (prev.x + (p.x - prev.x) * 0.6).toFixed(1);
+            return `C ${cpx1} ${prev.y.toFixed(1)} ${cpx2} ${p.y.toFixed(1)} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`;
         }).join(' ');
 
-        // Gradient fill path
-        const lastPoint = points[points.length - 1];
-        const firstPoint = points[0];
-        const fillD = `${pathD} L ${lastPoint.x} ${padding.top + chartH} L ${firstPoint.x} ${padding.top + chartH} Z`;
+        const firstPt = coords[0];
+        const lastPt = coords[coords.length - 1];
+        const fillD = `${pathD} L ${lastPt.x.toFixed(1)} ${(pad.top + chartH).toFixed(1)} L ${firstPt.x.toFixed(1)} ${(pad.top + chartH).toFixed(1)} Z`;
 
-        // Y-axis labels (4 ticks)
-        const yLabels = [];
-        for (let i = 0; i <= 3; i++) {
-            const val = minVal + (range * i) / 3;
-            const y = padding.top + chartH - (i / 3) * chartH;
-            yLabels.push({ val, y });
-        }
+        const lineColor = changeVal > 0 ? '#22C55E' : changeVal < 0 ? '#F87171' : '#F5D56E';
+        const gradId = `tvChartGrad-${slideIdx}`;
 
-        // X-axis labels (days)
-        const days = ['Pzt', 'Sal', 'Çar', 'Per', 'Cum', 'Cmt', 'Paz'];
-        const today = new Date().getDay();
-        const orderedDays = [];
-        for (let i = 6; i >= 0; i--) {
-            orderedDays.push(days[(today - i + 7) % 7]);
-        }
+        const yTicks = [0, 0.5, 1].map((t) => ({
+            val: minVal + range * t,
+            y: pad.top + chartH - t * chartH,
+        }));
 
-        const lineColor = '#D4A731';
+        const firstLabel = pts[0]?.label || '';
+        const lastLabel = pts[pts.length - 1]?.label || 'Güncel';
 
         return (
-            <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} style={{ overflow: 'visible' }}>
+            <svg
+                viewBox={`0 0 ${width} ${height}`}
+                preserveAspectRatio="xMidYMid meet"
+                style={{ width: '100%', height: '100%', maxHeight: '115px', display: 'block' }}
+            >
                 <defs>
                     <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor={lineColor} stopOpacity="0.25" />
-                        <stop offset="100%" stopColor={lineColor} stopOpacity="0" />
+                        <stop offset="0%" stopColor={lineColor} stopOpacity="0.32" />
+                        <stop offset="100%" stopColor={lineColor} stopOpacity="0.02" />
                     </linearGradient>
-                    <filter id="glow">
-                        <feGaussianBlur stdDeviation="2" result="coloredBlur" />
-                        <feMerge>
-                            <feMergeNode in="coloredBlur" />
-                            <feMergeNode in="SourceGraphic" />
-                        </feMerge>
-                    </filter>
                 </defs>
 
-                {/* Grid lines */}
-                {yLabels.map((label, i) => (
+                {yTicks.map((tick, i) => (
                     <g key={i}>
                         <line
-                            x1={padding.left} y1={label.y}
-                            x2={padding.left + chartW} y2={label.y}
-                            stroke="rgba(255,255,255,0.06)" strokeWidth="1"
+                            x1={pad.left}
+                            y1={tick.y}
+                            x2={pad.left + chartW}
+                            y2={tick.y}
+                            stroke="rgba(255,255,255,0.08)"
+                            strokeDasharray={i === 1 ? '3 3' : undefined}
+                            strokeWidth="1"
                         />
                         <text
-                            x={padding.left - 4} y={label.y + 3}
-                            fill="#5A6480" fontSize="8" textAnchor="end"
+                            x={pad.left - 5}
+                            y={tick.y + 3}
+                            fill="#94A3B8"
+                            fontSize="8.5"
+                            fontWeight="600"
+                            textAnchor="end"
                             fontFamily="'JetBrains Mono', monospace"
                         >
-                            {label.val >= 100 ? Math.round(label.val).toLocaleString('tr-TR') : label.val.toFixed(2)}
+                            {tick.val >= 100 ? Math.round(tick.val).toLocaleString('tr-TR') : tick.val.toFixed(2)}
                         </text>
                     </g>
                 ))}
 
-                {/* X-axis day labels */}
-                {orderedDays.map((day, i) => (
+                {firstLabel && (
                     <text
-                        key={i}
-                        x={padding.left + (i / 6) * chartW}
-                        y={height - 4}
-                        fill="#5A6480" fontSize="8" textAnchor="middle"
+                        x={pad.left}
+                        y={height - 3}
+                        fill="#64748B"
+                        fontSize="8"
+                        textAnchor="start"
                         fontFamily="'JetBrains Mono', monospace"
                     >
-                        {day}
+                        {firstLabel}
                     </text>
-                ))}
+                )}
+                {lastLabel && (
+                    <text
+                        x={pad.left + chartW}
+                        y={height - 3}
+                        fill="#94A3B8"
+                        fontSize="8"
+                        fontWeight="700"
+                        textAnchor="end"
+                        fontFamily="'JetBrains Mono', monospace"
+                    >
+                        {lastLabel}
+                    </text>
+                )}
 
-                {/* Area fill */}
                 <path d={fillD} fill={`url(#${gradId})`} />
-
-                {/* Main line */}
                 <path
                     d={pathD}
                     fill="none"
                     stroke={lineColor}
-                    strokeWidth="2"
+                    strokeWidth="2.2"
                     strokeLinecap="round"
                     strokeLinejoin="round"
-                    filter="url(#glow)"
                 />
-
-                {/* End dot */}
-                <circle
-                    cx={lastPoint.x} cy={lastPoint.y}
-                    r="3" fill={lineColor}
-                    filter="url(#glow)"
-                />
-                <circle
-                    cx={lastPoint.x} cy={lastPoint.y}
-                    r="6" fill="none" stroke={lineColor}
-                    strokeWidth="1" opacity="0.4"
-                />
+                <circle cx={lastPt.x} cy={lastPt.y} r="3.5" fill={lineColor} />
+                <circle cx={lastPt.x} cy={lastPt.y} r="6.5" fill="none" stroke={lineColor} strokeWidth="1.2" opacity="0.45" />
             </svg>
         );
     };
 
-    const safeSlideIndex = slides.length > 0 ? currentSlide % slides.length : 0;
-    const slide = slides[safeSlideIndex];
-    if (!slide) return null;
-
     return (
         <div style={{
-            background: 'linear-gradient(145deg, rgba(20, 28, 50, 0.8), rgba(15, 20, 40, 0.9))',
-            borderRadius: '12px',
-            border: '1px solid rgba(212, 167, 49, 0.12)',
+            background: 'linear-gradient(145deg, rgba(20, 28, 50, 0.88), rgba(13, 18, 36, 0.96))',
+            borderRadius: '10px',
+            border: '1px solid rgba(212, 167, 49, 0.22)',
             overflow: 'hidden',
             width: '100%',
             height: '100%',
@@ -269,20 +345,20 @@ const InfoCarousel: React.FC = () => {
             justifyContent: 'space-between',
             position: 'relative',
         }}>
-            {/* Slide content */}
+            {/* Slayt içeriği — JS opacity:0 zamanlayıcısı yerine saf CSS yumuşak geçiş (asla kararmış takılı kalmaz!) */}
             <div
+                key={`${safeSlideIndex}-${slide.title}`}
+                className="carousel-slide-body"
                 style={{
-                    padding: '16px',
-                    height: '100%',
+                    padding: 'clamp(8px, 1.2vh, 13px)',
+                    flex: 1,
+                    minHeight: 0,
                     display: 'flex',
                     flexDirection: 'column',
                     justifyContent: 'space-between',
+                    gap: '6px',
                     boxSizing: 'border-box',
-                    transition: 'all 0.5s cubic-bezier(0.4, 0, 0.2, 1)',
-                    opacity: isAnimating ? 0 : 1,
-                    transform: isAnimating
-                        ? `translateX(${slideDirection === 'left' ? '-30px' : '30px'})`
-                        : 'translateX(0)',
+                    animation: 'kurmatikSlideIn 0.26s ease-out',
                 }}
             >
                 {/* Header */}
@@ -290,72 +366,97 @@ const InfoCarousel: React.FC = () => {
                     display: 'flex',
                     justifyContent: 'space-between',
                     alignItems: 'center',
-                    marginBottom: '8px',
+                    gap: '6px',
+                    flexShrink: 0,
                 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <span style={{ fontSize: '20px' }}>{slide.icon}</span>
-                        <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0, flex: 1 }}>
+                        <span style={{ fontSize: '18px', flexShrink: 0 }}>{slide.icon}</span>
+                        <div style={{ minWidth: 0 }}>
                             <div style={{
-                                fontFamily: "'Playfair Display', serif",
-                                fontSize: '14px',
-                                fontWeight: 700,
+                                fontFamily: "'Playfair Display', Georgia, serif",
+                                fontSize: '13.5px',
+                                fontWeight: 800,
                                 color: '#F5D56E',
+                                whiteSpace: 'nowrap',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
                             }}>{slide.title}</div>
                             <div style={{
-                                fontSize: '10px',
-                                color: '#5A6480',
+                                fontSize: '9px',
+                                color: '#94A3B8',
                                 fontFamily: 'var(--font-mono)',
-                            }}>{slide.hasRealHistory ? 'Gerçek Fiyat Geçmişi' : 'Güncel Vitrin Özeti'}</div>
+                                whiteSpace: 'nowrap',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                            }}>{slide.subtitle}</div>
                         </div>
                     </div>
-                    <div style={{ textAlign: 'right' }}>
+                    <div style={{ textAlign: 'right', flexShrink: 0 }}>
                         <div style={{
                             fontFamily: 'var(--font-mono)',
-                            fontSize: '16px',
-                            fontWeight: 700,
-                            color: '#C8D4E8',
+                            fontSize: 'clamp(13px, 1.3vw, 15.5px)',
+                            fontWeight: 800,
+                            color: '#F8FAFC',
+                            whiteSpace: 'nowrap',
                         }}>₺{slide.currentPrice}</div>
                         <div style={{
                             fontFamily: 'var(--font-mono)',
-                            fontSize: '12px',
+                            fontSize: '11px',
                             fontWeight: 700,
-                            color: slide.isUp ? '#22C55E' : '#EF4444',
+                            color: slide.changeVal > 0 ? '#22C55E' : slide.changeVal < 0 ? '#F87171' : '#94A3B8',
+                            whiteSpace: 'nowrap',
                         }}>
-                            {slide.isUp ? '▲' : '▼'} {slide.change}
+                            {slide.changeVal > 0 ? '▲' : slide.changeVal < 0 ? '▼' : '•'} {slide.change}
                         </div>
                     </div>
                 </div>
 
-                {/* Chart or Honest Live Summary */}
-                <div style={{
+                {/* Responsive SVG Trend Chart */}
+                <div className="carousel-chart-box" style={{
                     flex: 1,
-                    background: 'rgba(10, 14, 26, 0.6)',
-                    borderRadius: '10px',
-                    border: '1px solid rgba(212, 167, 49, 0.08)',
-                    padding: slide.hasRealHistory ? '8px 4px 0' : '12px 14px',
+                    minHeight: 0,
+                    background: 'rgba(9, 13, 24, 0.72)',
+                    borderRadius: '8px',
+                    border: '1px solid rgba(212, 167, 49, 0.14)',
+                    padding: '4px 6px 2px 2px',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    minHeight: '140px'
                 }}>
-                    {slide.hasRealHistory ? (
-                        renderChart(slide.data, slide.isUp, safeSlideIndex)
-                    ) : (
-                        <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 12px', borderRadius: '8px', background: 'rgba(59, 130, 246, 0.08)', border: '1px solid rgba(59, 130, 246, 0.18)' }}>
-                                <span style={{ fontSize: '11px', fontWeight: 700, color: '#8B97B8', letterSpacing: '0.8px' }}>ALIŞ</span>
-                                <span style={{ fontFamily: 'var(--font-mono)', fontSize: '15px', fontWeight: 700, color: '#7EB8FF' }}>₺{slide.buyPrice}</span>
-                            </div>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 12px', borderRadius: '8px', background: 'rgba(245, 213, 110, 0.08)', border: '1px solid rgba(245, 213, 110, 0.2)' }}>
-                                <span style={{ fontSize: '11px', fontWeight: 700, color: '#8B97B8', letterSpacing: '0.8px' }}>SATIŞ</span>
-                                <span style={{ fontFamily: 'var(--font-mono)', fontSize: '15px', fontWeight: 700, color: '#F5D56E' }}>₺{slide.currentPrice}</span>
-                            </div>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0 4px', fontSize: '11px', color: '#5A6480' }}>
-                                <span>Alış / Satış Makası</span>
-                                <span style={{ fontFamily: 'var(--font-mono)', color: '#C8D4E8', fontWeight: 600 }}>%{slide.spreadPct}</span>
-                            </div>
-                        </div>
-                    )}
+                    {renderChart(slide.points, slide.changeVal, safeSlideIndex)}
+                </div>
+
+                {/* Alt Kompakt Alış / Satış / Makas Özeti */}
+                <div style={{
+                    display: 'grid',
+                    gridTemplateColumns: '1fr 1fr',
+                    gap: '6px',
+                    flexShrink: 0,
+                }}>
+                    <div style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        padding: '4px 8px',
+                        borderRadius: '6px',
+                        background: 'rgba(59, 130, 246, 0.1)',
+                        border: '1px solid rgba(59, 130, 246, 0.22)',
+                    }}>
+                        <span style={{ fontSize: '9.5px', fontWeight: 700, color: '#93C5FD' }}>ALIŞ</span>
+                        <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11.5px', fontWeight: 700, color: '#E2E8F0' }}>{slide.buyPrice}</span>
+                    </div>
+                    <div style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        padding: '4px 8px',
+                        borderRadius: '6px',
+                        background: 'rgba(245, 213, 110, 0.1)',
+                        border: '1px solid rgba(245, 213, 110, 0.24)',
+                    }}>
+                        <span style={{ fontSize: '9.5px', fontWeight: 700, color: '#F5D56E' }}>MAKAS</span>
+                        <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11.5px', fontWeight: 700, color: '#F5D56E' }}>%{slide.spreadPct}</span>
+                    </div>
                 </div>
             </div>
 
@@ -363,41 +464,41 @@ const InfoCarousel: React.FC = () => {
             <div style={{
                 display: 'flex',
                 justifyContent: 'center',
-                gap: '5px',
-                paddingBottom: '10px',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '4px',
+                padding: '2px 8px clamp(5px, 0.8vh, 8px)',
+                flexShrink: 0,
             }}>
                 {slides.map((s, i) => (
                     <button
                         key={s.title}
+                        type="button"
                         tabIndex={-1}
                         aria-label={`${s.title} grafiği`}
-                        onClick={() => {
-                            if (i === safeSlideIndex || isAnimatingRef.current) return;
-                            isAnimatingRef.current = true;
-                            setSlideDirection(i > safeSlideIndex ? 'left' : 'right');
-                            setIsAnimating(true);
-                            if (animTimerRef.current) clearTimeout(animTimerRef.current);
-                            animTimerRef.current = setTimeout(() => {
-                                setCurrentSlide(i);
-                                isAnimatingRef.current = false;
-                                setIsAnimating(false);
-                            }, 500);
-                        }}
+                        onClick={() => setCurrentSlide(i)}
                         style={{
-                            width: i === safeSlideIndex ? '20px' : '6px',
-                            height: '6px',
+                            width: i === safeSlideIndex ? '16px' : '5px',
+                            height: '5px',
                             borderRadius: '3px',
                             border: 'none',
                             background: i === safeSlideIndex
                                 ? 'linear-gradient(90deg, #D4A731, #F5D56E)'
-                                : 'rgba(139, 151, 184, 0.3)',
+                                : 'rgba(148, 163, 184, 0.32)',
                             cursor: 'pointer',
                             padding: 0,
-                            transition: 'all 0.3s ease',
+                            transition: 'all 0.25s ease',
                         }}
                     />
                 ))}
             </div>
+
+            <style>{`
+                @keyframes kurmatikSlideIn {
+                    from { opacity: 0.6; transform: translateY(3px); }
+                    to   { opacity: 1; transform: translateY(0); }
+                }
+            `}</style>
         </div>
     );
 };

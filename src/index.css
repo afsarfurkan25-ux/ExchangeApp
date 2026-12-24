@@ -118,12 +118,24 @@ body {
   background: #D4A731;
 }
 
-/* --- MOBILE SPECIFIC OVERRIDES --- */
+/* --- COMPACT LANDSCAPE TV OVERRIDES (e.g. 1080p Android TV @ 320 DPI -> 960x540 CSS px) --- */
+@media (min-width: 881px) and (max-height: 650px) {
+  .clock-card {
+    min-height: 155px !important;
+    padding: 6px !important;
+  }
+
+  .clock-inner-scale {
+    zoom: 0.72;
+  }
+}
+
+/* --- MOBILE & PORTRAIT TABLET SPECIFIC OVERRIDES (960x540 16:9 Android TV'leri hariç tutar!) --- */
 .info-panel-overlay {
   display: none;
 }
 
-@media (max-width: 1024px) {
+@media (max-width: 880px), (max-width: 1024px) and (orientation: portrait) {
   html,
   body,
   #root {
@@ -255,7 +267,7 @@ body {
 
   /* Header scaling */
   .display-header {
-    padding: 10px 12px !important;
+    padding: 5px 10px !important;
   }
 
   .header-logo-btn {
@@ -263,15 +275,11 @@ body {
   }
 
   .header-logo {
-    height: 38px !important;
+    height: 32px !important;
   }
 
   .header-title {
-    font-size: 19px !important;
-    padding: 0 36px 0 48px !important;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    font-size: 21px !important;
   }
 
   .header-subtitle {
@@ -280,19 +288,18 @@ body {
   }
 
   .header-star {
-    right: 12px !important;
-    font-size: 15px !important;
+    right: 10px !important;
+    font-size: 13px !important;
   }
 
   .header-offline-badge {
     position: static !important;
     transform: none !important;
-    margin: 6px auto 0 !important;
-    width: fit-content !important;
+    margin-top: 4px !important;
     flex-direction: row !important;
     gap: 6px !important;
-    padding: 3px 8px !important;
-    font-size: 10px !important;
+    padding: 2px 6px !important;
+    font-size: 9.5px !important;
   }
 
   /* Hide Footer TV Mod on mobile to make room for info toggle */
@@ -300,24 +307,14 @@ body {
     display: none !important;
   }
 
-  .display-footer {
-    justify-content: space-between !important;
-    padding: 6px 12px !important;
-    gap: 8px;
-  }
-
-  /* Footer info text shift for mobile without overflowing */
   .footer-info-text {
-    font-size: 9px !important;
-    letter-spacing: 1px !important;
-    margin-left: 0 !important;
-    padding: 4px 0 !important;
-    text-align: right;
+    font-size: 8.5px !important;
+    letter-spacing: 0.8px !important;
   }
 
   /* BottomBar adjustments */
   .bottom-bar-wrapper {
-    padding: 6px 10px !important;
+    padding: 4px 10px !important;
     gap: 8px !important;
   }
 
@@ -393,20 +390,24 @@ body {
   }
 
   .bottom-bar-wrapper {
-    flex-direction: column !important;
-    align-items: stretch !important;
-    padding: 5px 10px !important;
-    gap: 4px !important;
+    flex-wrap: wrap !important;
+    justify-content: space-between !important;
+    padding: 4px 8px !important;
+    gap: 4px 8px !important;
   }
 
   .bottom-bar-live-data {
-    justify-content: center !important;
-    width: 100% !important;
-    gap: 12px !important;
+    gap: 10px !important;
   }
 
   .bottom-bar-ticker-slot {
+    order: 3;
+    flex-basis: 100% !important;
     width: 100% !important;
+  }
+
+  .footer-info-text {
+    display: none !important;
   }
 
   /* Auth (Login & Register) */

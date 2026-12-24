@@ -34,6 +34,8 @@ interface ProductInfo {
     key: string;
     name: string;
     cat: string;
+    unit: '₺' | '$';
+    bid: number;
     current: number;
     prev: number | null;
     change: number;
@@ -86,7 +88,7 @@ const PriceAlerts: React.FC<PriceAlertsProps> = ({ liveRates, lastUpdate, error 
     });
     const [alarmLog, setAlarmLog] = useState<AlarmLogItem[]>([]);
     const [totalTriggered, setTotalTriggered] = useState(0);
-    const [countdownVal, setCountdownVal] = useState(30);
+    const [countdownVal, setCountdownVal] = useState(3);
     const [popupQueue, setPopupQueue] = useState<PopupAlarmItem[]>([]);
     const currentPopup = popupQueue[0] ?? null;
     const isPopupShowing = Boolean(currentPopup);
@@ -232,50 +234,61 @@ const PriceAlerts: React.FC<PriceAlertsProps> = ({ liveRates, lastUpdate, error 
         firedList.forEach(({ alarm, pr, direction }) => fireAlarm(alarm, pr, direction));
     }, [fireAlarm]);
 
-    // Process Market Data
+    // Process Market Data (YALNIZCA HAS ALTIN ve ONS — %0 Marj Anlık Akış)
     useEffect(() => {
         if (liveRates.length === 0) return;
 
         const bySymbol = new Map(liveRates.map(l => [l.symbol, l]));
-        const px = (symbol: string): number | null => {
-            const q = bySymbol.get(symbol);
-            const askNum = q ? Number(q.ask) : NaN;
-            return Number.isFinite(askNum) ? askNum : null;
-        };
+        const hasQuote = bySymbol.get('HAS');
+        const onsQuote = bySymbol.get('ONS');
 
-        const hasGram = px('HAS');
-
-        const staleOf = (symbol: string): boolean => Boolean(bySymbol.get(symbol)?.is_stale);
-
-        const definitions: { key: string; name: string; cat: string; val: number | null; stale: boolean }[] = [
-            { key: 'HAS_GRAM',   name: '24 Ayar (Has) Gram', cat: 'Altın', val: hasGram, stale: staleOf('HAS') },
-            { key: '22_AYAR',    name: '22 Ayar Bilezik',    cat: 'Altın', val: px('AYAR22'), stale: staleOf('AYAR22') },
-            { key: '18_AYAR',    name: '18 Ayar',            cat: 'Altın', val: hasGram === null ? null : hasGram * 0.750, stale: staleOf('HAS') },
-            { key: '14_AYAR',    name: '14 Ayar',            cat: 'Altın', val: px('AYAR14'), stale: staleOf('AYAR14') },
-            { key: 'GRAM_ALTIN', name: 'Gram Altın',         cat: 'Altın', val: hasGram, stale: staleOf('HAS') },
-            { key: 'CEYREK',     name: 'Çeyrek Altın',       cat: 'Altın', val: px('CEYREK'), stale: staleOf('CEYREK') },
-            { key: 'YARIM',      name: 'Yarım Altın',        cat: 'Altın', val: px('YARIM'), stale: staleOf('YARIM') },
-            { key: 'TAM',        name: 'Tam Altın',          cat: 'Altın', val: px('TAM'), stale: staleOf('TAM') },
-            { key: 'CUMHURIYET', name: 'Cumhuriyet Altını',  cat: 'Altın', val: px('ATA'), stale: staleOf('ATA') },
-            { key: 'ATA',        name: 'Ata Altın',          cat: 'Altın', val: px('ATA'), stale: staleOf('ATA') },
-            { key: 'GREMSE',     name: 'Gremse (2.5)',       cat: 'Altın', val: px('GREMSE'), stale: staleOf('GREMSE') },
-            { key: 'GUMUS',      name: 'Gümüş (Gram)',       cat: 'Gümüş', val: px('GUMUS'), stale: staleOf('GUMUS') },
-            { key: 'USD',        name: 'Amerikan Doları',    cat: 'Döviz', val: px('USD'), stale: staleOf('USD') },
-            { key: 'EUR',        name: 'Euro',               cat: 'Döviz', val: px('EUR'), stale: staleOf('EUR') },
-            { key: 'GBP',        name: 'İngiliz Sterlini',   cat: 'Döviz', val: px('GBP'), stale: staleOf('GBP') },
+        const definitions: {
+            key: string;
+            name: string;
+            cat: string;
+            unit: '₺' | '$';
+            bid: number | null;
+            val: number | null;
+            pct: number | null;
+            stale: boolean;
+        }[] = [
+            {
+                key: 'HAS_ALTIN',
+                name: 'HAS ALTIN',
+                cat: 'Kapalıçarşı Anlık · %0 Marj',
+                unit: '₺' as const,
+                bid: hasQuote && Number.isFinite(Number(hasQuote.bid)) ? Number(hasQuote.bid) : null,
+                val: hasQuote && Number.isFinite(Number(hasQuote.ask)) ? Number(hasQuote.ask) : null,
+                pct: hasQuote && hasQuote.change_pct !== null && Number.isFinite(Number(hasQuote.change_pct)) ? Number(hasQuote.change_pct) : null,
+                stale: Boolean(hasQuote?.is_stale),
+            },
+            {
+                key: 'ONS',
+                name: 'ONS',
+                cat: 'XAU/USD Anlık · %0 Marj',
+                unit: '$' as const,
+                bid: onsQuote && Number.isFinite(Number(onsQuote.bid)) ? Number(onsQuote.bid) : null,
+                val: onsQuote && Number.isFinite(Number(onsQuote.ask)) ? Number(onsQuote.ask) : null,
+                pct: onsQuote && onsQuote.change_pct !== null && Number.isFinite(Number(onsQuote.change_pct)) ? Number(onsQuote.change_pct) : null,
+                stale: Boolean(onsQuote?.is_stale),
+            },
         ].filter(d => d.val !== null);
 
         const newPrices: { [key: string]: ProductInfo } = {};
         definitions.forEach(d => {
             const prev = prevPricesRef.current[d.key] ?? null;
             const val = d.val as number;
+            const bidVal = d.bid !== null ? d.bid : val;
+            const tickChange = prev !== null && prev !== 0 ? ((val - prev) / prev) * 100 : 0;
             newPrices[d.key] = {
                 key: d.key,
                 name: d.name,
                 cat: d.cat,
+                unit: d.unit,
+                bid: bidVal,
                 current: val,
                 prev: prev,
-                change: prev !== null && prev !== 0 ? ((val - prev) / prev) * 100 : 0,
+                change: d.pct !== null ? d.pct : tickChange,
                 isStale: d.stale,
             };
             prevPricesRef.current[d.key] = val;
@@ -287,7 +300,7 @@ const PriceAlerts: React.FC<PriceAlertsProps> = ({ liveRates, lastUpdate, error 
                 checkAlarms(newPrices);
             }
             initialLoadDone.current = true;
-            setCountdownVal(30);
+            setCountdownVal(3);
         }, 0);
         return () => clearTimeout(syncTimer);
     }, [liveRates, checkAlarms]);
@@ -295,7 +308,7 @@ const PriceAlerts: React.FC<PriceAlertsProps> = ({ liveRates, lastUpdate, error 
     // Countdown Timer
     useEffect(() => {
         countdownTimer.current = setInterval(() => {
-            setCountdownVal(prev => prev > 0 ? prev - 1 : 30);
+            setCountdownVal(prev => prev > 1 ? prev - 1 : 3);
         }, 1000);
         return () => {
             if (countdownTimer.current) clearInterval(countdownTimer.current);
@@ -523,8 +536,8 @@ const PriceAlerts: React.FC<PriceAlertsProps> = ({ liveRates, lastUpdate, error 
                         <div className="pa-card">
                             <div className="pa-card-head">
                                 <div>
-                                    <div className="pa-card-title">Canlı Fiyatlar</div>
-                                    <div className="pa-card-sub">Kurmatik API · Her 30 saniyede güncellenir</div>
+                                    <div className="pa-card-title">Canlı Fiyatlar (HAS ALTIN & ONS)</div>
+                                    <div className="pa-card-sub">Kapalıçarşı & XAU/USD Anlık API · Her 3 saniyede güncellenir · %0 Marj</div>
                                 </div>
                                 <div className="pa-update-time">
                                     <span className="pa-update-dot"></span>
@@ -533,7 +546,7 @@ const PriceAlerts: React.FC<PriceAlertsProps> = ({ liveRates, lastUpdate, error 
                             </div>
                             <div className="pa-pt-head">
                                 <div className="pa-pt-th">Ürün</div>
-                                <div className="pa-pt-th r">Fiyat (TRY)</div>
+                                <div className="pa-pt-th r">Alış / Satış</div>
                                 <div className="pa-pt-th r">Değişim</div>
                                 <div className="pa-pt-th c">Alarm</div>
                                 <div className="pa-pt-th c">Durum</div>
@@ -554,7 +567,9 @@ const PriceAlerts: React.FC<PriceAlertsProps> = ({ liveRates, lastUpdate, error 
                                                 <div className="pa-pt-name">{p.name}</div>
                                                 <div className="pa-pt-cat">{p.cat}</div>
                                             </div>
-                                            <div className="pa-pt-price">₺{p.current.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+                                            <div className="pa-pt-price">
+                                                {p.unit}{p.bid.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} / {p.unit}{p.current.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                            </div>
                                             <div className="pa-pt-change">
                                                 <span className={`pa-change-badge ${p.change > 0.01 ? 'pa-change-up' : p.change < -0.01 ? 'pa-change-down' : 'pa-change-flat'}`}>
                                                     {(p.change >= 0 ? '+' : '')}{p.change.toFixed(2)}%

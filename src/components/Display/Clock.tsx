@@ -1,10 +1,28 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { useExchange } from '../../hooks/useExchange';
 
 const DAYS_TR = ['Pazar', 'Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi'];
+const MONTHS_TR = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık'];
 
-// 08:00-20:00 (43.200 sn) boyunca her saniye 60 DOM düğümü yeniden tahsis edilmesini (2.59M VNode/gün) önler
+// Türkiye 2016'dan beri yıl boyu kalıcı olarak UTC+3 (Europe/Istanbul) saat dilimindedir.
+// Android TV emülatörü veya ayarlanmamış TV Box cihazları UTC+0'da kalsa bile her zaman gerçek Türkiye saatini üretir.
+const TURKEY_UTC_OFFSET_MS = 3 * 60 * 60 * 1000;
+
+function getTurkeyTimeParts(epochMs: number) {
+    const tr = new Date(epochMs + TURKEY_UTC_OFFSET_MS);
+    return {
+        hours: tr.getUTCHours(),
+        minutes: tr.getUTCMinutes(),
+        seconds: tr.getUTCSeconds(),
+        dayOfWeek: tr.getUTCDay(),
+        dayOfMonth: tr.getUTCDate(),
+        month: tr.getUTCMonth(),
+        year: tr.getUTCFullYear(),
+    };
+}
+
+// 08:00-20:00 (43.200 sn) boyunca her saniye 60 DOM düğümü yeniden tahsis edilmesini önler
 const CLOCK_MARKERS = Array.from({ length: 60 }, (_, i) => (
     <div
         key={i}
@@ -15,7 +33,7 @@ const CLOCK_MARKERS = Array.from({ length: 60 }, (_, i) => (
             transformOrigin: '0 67px',
             width: i % 5 === 0 ? '3px' : '2px',
             height: i % 5 === 0 ? '14px' : '10px',
-            background: i % 5 === 0 ? 'rgba(212, 167, 49, 0.7)' : 'rgba(212, 167, 49, 0.4)',
+            background: i % 5 === 0 ? 'rgba(212, 167, 49, 0.75)' : 'rgba(212, 167, 49, 0.38)',
             marginLeft: i % 5 === 0 ? '-1.5px' : '-1px',
             transform: `rotate(${i * 6}deg)`
         }}
@@ -24,17 +42,56 @@ const CLOCK_MARKERS = Array.from({ length: 60 }, (_, i) => (
 
 const Clock: React.FC = () => {
     const { displaySettings } = useExchange();
-    const [time, setTime] = useState(new Date());
+    const serverOffsetMsRef = useRef<number>(0);
+    const [nowMs, setNowMs] = useState<number>(() => Date.now());
     const [showingClock, setShowingClock] = useState(true);
 
-    // Yalnızca geçerli http:// veya https:// QR adresi tanımlanmışsa saat <-> QR dönüşümü yap (4.4 / SEC-09)
+    // Yalnızca geçerli http:// veya https:// QR adresi tanımlanmışsa saat <-> QR dönüşümü yap (SEC-09)
     const rawQr = displaySettings?.qrUrl?.trim() || '';
     const hasValidQr = /^https?:\/\/[^\s]+$/i.test(rawQr);
     const qrUrlToDisplay = rawQr.length > 500 ? rawQr.slice(0, 500) : rawQr;
     const effectiveShowClock = !hasValidQr || showingClock;
 
+    // Cihazın kendi sistem saati yanlış ayarlanmış olsa bile sunucu HTTP Date başlığından gerçek zaman farkını senkronize et
     useEffect(() => {
-        const timer = setInterval(() => setTime(new Date()), 1000);
+        const isTestMode = Boolean(import.meta.env.VITEST || import.meta.env.MODE === 'test');
+        if (isTestMode || typeof fetch !== 'function') return;
+
+        let cancelled = false;
+        const syncServerClock = async () => {
+            try {
+                const probeUrl = `https://kurmatik.net/indir/android-latest.json?clock=${Date.now()}`;
+                const t0 = Date.now();
+                const res = await fetch(probeUrl, { method: 'HEAD', cache: 'no-store' });
+                const t1 = Date.now();
+                const dateHeader = res.headers.get('Date') || res.headers.get('date');
+                if (!dateHeader || cancelled) return;
+
+                const serverEpoch = Date.parse(dateHeader);
+                if (!Number.isFinite(serverEpoch)) return;
+
+                const midpointLocal = (t0 + t1) / 2;
+                const drift = serverEpoch - midpointLocal;
+                // Yalnızca cihaz saati > 10 saniye kaymışsa düzelt (HTTP Date saniye çözünürlüğündedir)
+                serverOffsetMsRef.current = Math.abs(drift) > 10_000 ? drift : 0;
+                setNowMs(Date.now() + serverOffsetMsRef.current);
+            } catch {
+                // Çevrimdışıysa yerel saat + Türkiye UTC+3 dilimiyle kesintisiz çalışmaya devam et
+            }
+        };
+
+        syncServerClock();
+        const syncInterval = setInterval(syncServerClock, 15 * 60_000);
+        return () => {
+            cancelled = true;
+            clearInterval(syncInterval);
+        };
+    }, []);
+
+    useEffect(() => {
+        const timer = setInterval(() => {
+            setNowMs(Date.now() + serverOffsetMsRef.current);
+        }, 1000);
         return () => clearInterval(timer);
     }, []);
 
@@ -42,24 +99,22 @@ const Clock: React.FC = () => {
         if (!hasValidQr) return;
         const viewTimer = setInterval(() => {
             setShowingClock(prev => !prev);
-        }, 30000); // Toggle every 30 seconds
+        }, 30000);
         return () => clearInterval(viewTimer);
     }, [hasValidQr]);
 
-    const seconds = time.getSeconds();
-    const minutes = time.getMinutes();
-    const hours = time.getHours();
+    const { hours, minutes, seconds, dayOfWeek, dayOfMonth, month } = getTurkeyTimeParts(nowMs);
 
     const secondDeg = (seconds / 60) * 360;
     const minuteDeg = ((minutes + seconds / 60) / 60) * 360;
     const hourDeg = ((hours % 12 + minutes / 60) / 12) * 360;
 
     return (
-        <div style={{
-            background: 'linear-gradient(145deg, rgba(20, 28, 50, 0.8), rgba(15, 20, 40, 0.9))',
-            borderRadius: '12px',
-            border: '1px solid rgba(212, 167, 49, 0.12)',
-            padding: '20px',
+        <div className="clock-card" style={{
+            background: 'linear-gradient(145deg, rgba(20, 28, 50, 0.86), rgba(13, 18, 36, 0.95))',
+            borderRadius: '10px',
+            border: '1px solid rgba(212, 167, 49, 0.22)',
+            padding: 'clamp(10px, 1.6vh, 18px)',
             display: 'flex',
             flexDirection: 'column',
             alignItems: 'center',
@@ -67,11 +122,11 @@ const Clock: React.FC = () => {
             flex: 1,
             position: 'relative',
             overflow: 'hidden',
-            minHeight: '250px'
+            minHeight: 'clamp(175px, 27vh, 240px)'
         }}>
             {/* Clock View */}
-            <div style={{
-                transition: 'opacity 0.6s ease-in-out, transform 0.6s ease-in-out',
+            <div className="clock-inner-scale" style={{
+                transition: 'opacity 0.5s ease-in-out, transform 0.5s ease-in-out',
                 opacity: effectiveShowClock ? 1 : 0,
                 transform: effectiveShowClock ? 'scale(1)' : 'scale(0.95)',
                 position: effectiveShowClock ? 'relative' : 'absolute',
@@ -86,11 +141,10 @@ const Clock: React.FC = () => {
                     height: '150px',
                     borderRadius: '50%',
                     background: 'radial-gradient(circle at 40% 35%, #1E2645, #0F1428)',
-                    border: '3px solid rgba(212, 167, 49, 0.3)',
+                    border: '3px solid rgba(212, 167, 49, 0.35)',
                     position: 'relative',
                     boxShadow: '0 0 30px rgba(212, 167, 49, 0.08), inset 0 0 20px rgba(0,0,0,0.3)'
                 }}>
-                    {/* Clock markers */}
                     <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}>
                         {CLOCK_MARKERS}
                     </div>
@@ -151,33 +205,36 @@ const Clock: React.FC = () => {
                     }} />
                 </div>
 
-                {/* Digital time */}
-                <div style={{
-                    marginTop: '14px',
+                {/* Digital time (Türkiye UTC+3) */}
+                <div className="clock-digital-time" style={{
+                    marginTop: 'clamp(6px, 1.1vh, 12px)',
                     fontFamily: "'JetBrains Mono', monospace",
-                    fontSize: '26px',
-                    fontWeight: 600,
+                    fontSize: 'clamp(20px, 2.6vh, 26px)',
+                    fontWeight: 700,
                     color: '#F5D56E',
-                    letterSpacing: '2px'
+                    letterSpacing: '2px',
+                    lineHeight: 1.15,
                 }}>
                     {[hours, minutes, seconds].map(v => String(v).padStart(2, '0')).join(':')}
                 </div>
 
-                {/* Digital date */}
+                {/* Digital date & day */}
                 <div style={{
-                    fontFamily: "'JetBrains Mono', monospace",
+                    fontFamily: "'DM Sans', sans-serif",
                     fontSize: '12px',
-                    color: '#8B97B8',
-                    marginTop: '4px'
+                    fontWeight: 600,
+                    color: '#94A3B8',
+                    marginTop: '3px',
+                    letterSpacing: '0.4px',
                 }}>
-                    {DAYS_TR[time.getDay()]}
+                    {dayOfMonth} {MONTHS_TR[month]} {DAYS_TR[dayOfWeek]}
                 </div>
             </div>
 
             {/* QR Code View (yalnızca geçerli dükkan QR linki girilmişse render edilir) */}
             {hasValidQr && (
                 <div style={{
-                    transition: 'opacity 0.6s ease-in-out, transform 0.6s ease-in-out',
+                    transition: 'opacity 0.5s ease-in-out, transform 0.5s ease-in-out',
                     opacity: effectiveShowClock ? 0 : 1,
                     transform: effectiveShowClock ? 'scale(0.95)' : 'scale(1)',
                     position: effectiveShowClock ? 'absolute' : 'relative',
@@ -192,22 +249,22 @@ const Clock: React.FC = () => {
                         background: '#fff',
                         padding: '8px',
                         borderRadius: '8px',
-                        marginBottom: '15px',
+                        marginBottom: '12px',
                         boxShadow: '0 4px 15px rgba(0,0,0,0.3)'
                     }}>
                         <QRCodeSVG
                             value={qrUrlToDisplay}
-                            size={130}
+                            size={128}
                             level="M"
                             includeMargin={false}
                         />
                     </div>
                     <div style={{
-                        fontSize: '15px',
+                        fontSize: '14px',
                         color: '#F5D56E',
-                        fontWeight: 600,
+                        fontWeight: 700,
                         textAlign: 'center',
-                        lineHeight: '1.4',
+                        lineHeight: '1.35',
                         letterSpacing: '0.5px',
                         textTransform: 'uppercase'
                     }}>

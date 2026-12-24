@@ -4,12 +4,24 @@ import { log } from './logger.js';
 import { Registry } from './registry.js';
 import { createWriter } from './writer.js';
 import { createRateSync } from './rateSync.js';
+import { createKapalicarsiHasOnsSource } from './sources/kapalicarsiHasOns.js';
 import { createSocketSource } from './sources/altinapiSocket.js';
 import { createRestSource } from './sources/altinapiRest.js';
 
+const ALLOWED_SYMBOLS = new Set(config.onlySymbols || ['HAS', 'ONS']);
+const ALLOWED_CORS_ORIGINS = new Set([
+    'https://kurmatik.net',
+    'https://www.kurmatik.net',
+    'https://localhost',
+    'capacitor://localhost',
+    'http://localhost:5173',
+    'http://127.0.0.1:5173',
+    'null',
+]);
+
 const registry = new Registry();
-const writer = createWriter(registry);       // live_rates: ham piyasa kotaları
-const rateSync = createRateSync(registry);   // rates + ticker_items: marj uygulanmış vitrin fiyatları
+const writer = createWriter(registry);
+const rateSync = createRateSync(registry);
 
 const startedAt = Date.now();
 let lastSocketPayloadAt = Date.now();
@@ -25,9 +37,11 @@ const sendHeartbeat = () => {
     }
 };
 
+// YALNIZCA HAS ALTIN (HAS) ve ONS sembollerini kabul et (%0 marj)
 const ingest = (quotes) => {
     let accepted = 0;
     for (const q of quotes) {
+        if (!ALLOWED_SYMBOLS.has(q.symbol)) continue;
         if (registry.accept(q)) accepted += 1;
     }
     if (accepted > 0) {
@@ -36,41 +50,46 @@ const ingest = (quotes) => {
     return accepted;
 };
 
-// ─── Birincil: Socket.IO ─────────────────────────────────────────────────────
-const socketSource = createSocketSource({
-    onQuotes: (quotes) => {
-        lastSocketPayloadAt = Date.now();
-        return ingest(quotes);
-    },
-    onSuccess: () => registry.reportSuccess('altinapi-socket'),
-    onFailure: (err) => registry.reportFailure('altinapi-socket', err),
-});
-
-// ─── Yedek: REST ─────────────────────────────────────────────────────────────
-const restSource = createRestSource({
+// ─── Birincil Canlı Kaynak: Kapalıçarşı HAS ALTIN + Bankalararası ONS (3 sn) ─
+const kapalicarsiSource = createKapalicarsiHasOnsSource({
     onQuotes: ingest,
-    onSuccess: () => registry.reportSuccess('altinapi-rest'),
-    onFailure: (err) => registry.reportFailure('altinapi-rest', err),
-    shouldPoll: () =>
-        !socketSource.isConnected() ||
-        registry.isCircuitOpen('altinapi-socket') ||
-        Date.now() - lastSocketPayloadAt > config.staleMs,
+    onSuccess: () => registry.reportSuccess('kapalicarsi-live'),
+    onFailure: (err) => registry.reportFailure('kapalicarsi-live', err),
 });
 
-const sources = [socketSource, restSource];
+const sources = [kapalicarsiSource];
+let socketSource = null;
+
+// Opsiyonel: ALTINAPI_KEY girilmişse yalnızca HAS ve ONS için ek kaynak olarak bağla
+if (config.altinapi.key) {
+    socketSource = createSocketSource({
+        onQuotes: (quotes) => {
+            lastSocketPayloadAt = Date.now();
+            return ingest(quotes);
+        },
+        onSuccess: () => registry.reportSuccess('altinapi-socket'),
+        onFailure: (err) => registry.reportFailure('altinapi-socket', err),
+    });
+    const restSource = createRestSource({
+        onQuotes: ingest,
+        onSuccess: () => registry.reportSuccess('altinapi-rest'),
+        onFailure: (err) => registry.reportFailure('altinapi-rest', err),
+        shouldPoll: () =>
+            !socketSource.isConnected() ||
+            registry.isCircuitOpen('altinapi-socket') ||
+            Date.now() - lastSocketPayloadAt > config.staleMs,
+    });
+    socketSource.priority = 0;
+    restSource.priority = 2;
+    sources.unshift(socketSource);
+    sources.push(restSource);
+}
+
 for (const s of sources) registry.register(s.name, s.priority);
 
-log.info('Ingestion servisi başlıyor...');
+log.info('Ingestion servisi başlıyor (Yalnızca HAS ALTIN & ONS — %0 Marj)...');
 log.info(`Kaynaklar: ${sources.map((s) => `${s.name}(öncelik ${s.priority})`).join(', ')}`);
-log.info(`Eşikler: bayat ${config.staleMs}ms, makas %${config.maxSpreadPct}, sıçrama %${config.maxJumpPct}`);
 
-const sure = (ms) => (ms >= 3600000 ? `${ms / 3600000} sa` : ms >= 60000 ? `${ms / 60000} dk` : `${ms / 1000} sn`);
-log.info(
-    `Aralıklar: REST yoklama ${sure(config.restPollMs)} | live_rates yazma ${sure(config.writeIntervalMs)} | ` +
-    `rates yazma ${sure(config.rateSyncMs)} | ayar tazeleme ${sure(config.configRefreshMs)}`
-);
-
-// Yavaş ağ başlangıcında rateSync.start() beklenirken Watchdog'un işçiyi öldürmemesi için kalp atışını hemen başlat
 sendHeartbeat();
 const heartbeatTimer = setInterval(() => {
     const newlyStale = registry.markAgedQuotesStale();
@@ -78,8 +97,8 @@ const heartbeatTimer = setInterval(() => {
         log.warn(`${newlyStale} sembol bayatlık eşiğini (${config.staleMs}ms) aştığı için is_stale=true işaretlendi.`);
     }
 
-    if (socketSource.isConnected() && Date.now() - lastSocketPayloadAt > config.staleMs * 2) {
-        log.warn('Socket zombi durumda (veri akışı kesildi); otomatik yeniden bağlanılıyor...');
+    if (socketSource && socketSource.isConnected() && Date.now() - lastSocketPayloadAt > config.staleMs * 2) {
+        log.warn('Socket zombi durumda; otomatik yeniden bağlanılıyor...');
         lastSocketPayloadAt = Date.now();
         socketSource.stop();
         socketSource.start();
@@ -92,18 +111,65 @@ for (const s of sources) s.start();
 writer.start();
 await rateSync.start();
 
-// ─── Yerel / Docker / Uptime Kuma Sağlık Kontrolü (/healthz — OPS-06) ─────────
+// ─── Yerel HTTP Sunucusu: /healthz ve /api/live-quotes (HAS + ONS, %0 Marj) ─
 const healthPort = process.env.HEALTH_PORT !== undefined ? Number(process.env.HEALTH_PORT) : 9090;
 const healthHost = process.env.HEALTH_HOST || '127.0.0.1';
 let healthServer = null;
 
+function applyCorsHeaders(req, res) {
+    const origin = req.headers.origin;
+    if (origin && ALLOWED_CORS_ORIGINS.has(origin)) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+    } else if (!origin) {
+        res.setHeader('Access-Control-Allow-Origin', 'https://kurmatik.net');
+    }
+    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+}
+
 if (Number.isFinite(healthPort) && healthPort > 0) {
     healthServer = http.createServer((req, res) => {
-        if (req.url !== '/healthz' && req.url !== '/health') {
+        applyCorsHeaders(req, res);
+
+        if (req.method === 'OPTIONS') {
+            res.writeHead(204);
+            res.end();
+            return;
+        }
+
+        const pathname = (req.url || '/').split('?')[0];
+
+        if (pathname === '/api/live-quotes') {
+            const quotes = [];
+            for (const sym of ['HAS', 'ONS']) {
+                const q = registry.latest.get(sym);
+                if (q) {
+                    const { received_at, ...cleanQuote } = q;
+                    quotes.push({
+                        ...cleanQuote,
+                        updated_at: received_at || cleanQuote.fetched_at || new Date().toISOString(),
+                    });
+                }
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({
+                ok: true,
+                marginApplied: 0,
+                onlySymbols: ['HAS', 'ONS'],
+                updatedAt: lastAnyQuoteAt > 0 ? new Date(lastAnyQuoteAt).toISOString() : new Date().toISOString(),
+                quotes,
+            }));
+            return;
+        }
+
+        if (pathname !== '/healthz' && pathname !== '/health') {
             res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
             res.end(JSON.stringify({ ok: false, error: 'not_found' }));
             return;
         }
+
         const now = Date.now();
         const quotes = Array.from(registry.latest.values());
         const freshCount = quotes.filter((q) => !q.is_stale).length;
@@ -118,15 +184,14 @@ if (Number.isFinite(healthPort) && healthPort > 0) {
             symbolsTotal: quotes.length,
             symbolsFresh: freshCount,
             lastQuoteAgoMs: lastAnyQuoteAt > 0 ? now - lastAnyQuoteAt : null,
-            socketConnected: socketSource.isConnected(),
             rssMb: Number((process.memoryUsage().rss / (1024 * 1024)).toFixed(1)),
         }));
     });
     healthServer.on('error', (err) => {
-        log.warn(`Healthz sunucusu (${healthHost}:${healthPort}) başlatılamadı:`, err.message);
+        log.warn(`Healthz/LiveQuotes sunucusu (${healthHost}:${healthPort}) başlatılamadı:`, err.message);
     });
     healthServer.listen(healthPort, healthHost, () => {
-        log.info(`Healthz uç noktası aktif: http://${healthHost}:${healthPort}/healthz`);
+        log.info(`Canlı HAS/ONS API aktif: http://${healthHost}:${healthPort}/api/live-quotes`);
     });
 }
 
@@ -134,7 +199,6 @@ const statusTimer = setInterval(() => {
     log.info('Durum:', JSON.stringify(registry.summary()));
 }, config.statusLogMs);
 
-// STRESS-14: Her 15 dakikada bir yetim oturumları ve 90 günü aşan logları service_role üzerinden temizle
 writer.runMaintenanceCleanup();
 const cleanupTimer = setInterval(() => {
     writer.runMaintenanceCleanup();
