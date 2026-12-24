@@ -11,6 +11,7 @@ import Header from '../Display/Header';
 import Clock from '../Display/Clock';
 import BottomBar from '../Display/BottomBar';
 import Login from '../Admin/Login';
+import Register from '../Admin/Register';
 import UserPanel from '../User/UserPanel';
 import Dashboard from '../Admin/Dashboard';
 import HistoryPanel from '../Admin/HistoryPanel';
@@ -22,6 +23,8 @@ const mockRpc = vi.fn();
 const mockGetSession = vi.fn().mockResolvedValue({ data: { session: null }, error: null });
 const mockSignOut = vi.fn().mockResolvedValue({ error: null });
 const mockSignInWithPassword = vi.fn().mockResolvedValue({ data: { user: null, session: null }, error: null });
+const mockSignUp = vi.fn().mockResolvedValue({ data: { user: null }, error: null });
+const mockMembersInsert = vi.fn();
 const mockMemberLookupRow = { current: null as Record<string, unknown> | null };
 const mockMemberSettingsResult = { current: { data: [{ member_id: '1' }] as unknown[], error: null as { code?: string; message?: string } | null } };
 
@@ -47,7 +50,10 @@ vi.mock('../../supabaseClient', () => {
                 return Promise.resolve({ data: null, error: null });
             },
             single: () => Promise.resolve({ data: null, error: null }),
-            insert: () => ({ select: () => ({ single: () => Promise.resolve({ data: null, error: null }) }), then: (cb: (v: { error: null }) => void) => cb({ error: null }) }),
+            insert: (...args: unknown[]) => {
+                if (table === 'members') mockMembersInsert(...args);
+                return { select: () => ({ single: () => Promise.resolve({ data: null, error: null }) }), then: (cb: (v: { error: null }) => void) => cb({ error: null }) };
+            },
             update: () => chain,
             upsert: () => chain,
             delete: () => chain,
@@ -81,7 +87,7 @@ vi.mock('../../supabaseClient', () => {
                 getSession: (...args: unknown[]) => mockGetSession(...args),
                 onAuthStateChange: () => ({ data: { subscription: { unsubscribe: () => {} } } }),
                 signInWithPassword: (...args: unknown[]) => mockSignInWithPassword(...args),
-                signUp: () => Promise.resolve({ data: { user: null }, error: null }),
+                signUp: (...args: unknown[]) => mockSignUp(...args),
                 signOut: (...args: unknown[]) => mockSignOut(...args),
                 resetPasswordForEmail: () => Promise.resolve({ data: {}, error: null }),
                 updateUser: () => Promise.resolve({ data: {}, error: null }),
@@ -414,6 +420,52 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
         await waitFor(() => {
             expect(ctx.authenticateUser).toHaveBeenCalledWith('kuyumcu1', 'yanlis123', false);
             expect(screen.getByText(/Kullanıcı adı veya şifre hatalı/i)).toBeInTheDocument();
+        });
+    });
+
+    it('Register (Kayıt Ol) ekranında e-posta zorunlu değildir; boş bırakıldığında sentetik kimlikle kayıt tamamlanır, bozuk e-posta ise yine uyarılır', async () => {
+        mockSignUp.mockResolvedValueOnce({
+            data: { user: { id: 'new-member-uuid-1' }, session: { access_token: 'tok-1' } },
+            error: null,
+        });
+        mockMembersInsert.mockClear();
+
+        const ctx = createMockContext();
+        renderWithProviders(<Register />, ctx);
+
+        fireEvent.change(screen.getByPlaceholderText('Adınız'), { target: { value: 'Ahmet' } });
+        fireEvent.change(screen.getByPlaceholderText('Soyadınız'), { target: { value: 'Yılmaz' } });
+        fireEvent.change(screen.getByPlaceholderText('Kullanıcı adınız'), { target: { value: 'ahmet_kuyumcu' } });
+        fireEvent.change(screen.getByPlaceholderText('Mağazanızın adı'), { target: { value: 'Ahmet Sarrafiye' } });
+        const pwInputs = screen.getAllByPlaceholderText('••••••••');
+        fireEvent.change(pwInputs[0], { target: { value: 'GucluSifre123!' } });
+        fireEvent.change(pwInputs[1], { target: { value: 'GucluSifre123!' } });
+        fireEvent.click(screen.getByRole('checkbox'));
+
+        // Bozuk e-posta girilirse uyarır
+        const emailInput = screen.getByPlaceholderText(/isteğe bağlı/i);
+        fireEvent.change(emailInput, { target: { value: 'gecersiz-mail' } });
+        fireEvent.click(screen.getByRole('button', { name: /KAYIT OL/i }));
+        expect(screen.getByText(/isteğe bağlıdır; doldurursanız geçerli bir e-posta/i)).toBeInTheDocument();
+
+        // E-posta tamamen boş bırakıldığında kayıt sorunsuz tamamlanır
+        fireEvent.change(emailInput, { target: { value: '' } });
+        fireEvent.click(screen.getByRole('button', { name: /KAYIT OL/i }));
+
+        await waitFor(() => {
+            expect(mockSignUp).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    email: 'ahmet_kuyumcu@kurmatik.local',
+                })
+            );
+            expect(mockMembersInsert).toHaveBeenCalledWith([
+                expect.objectContaining({
+                    id: 'new-member-uuid-1',
+                    username: 'ahmet_kuyumcu',
+                    email: null,
+                }),
+            ]);
+            expect(screen.getByText(/Kayıt başarılı/i)).toBeInTheDocument();
         });
     });
 

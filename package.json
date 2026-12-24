@@ -3,7 +3,7 @@
   "description": "Kurmatik Exchange — Canlı Altın & Döviz Kiosk, Masaüstü ve Android TV Vitrin Sistemi",
   "author": "Kurmatik Exchange",
   "private": true,
-  "version": "1.3.30",
+  "version": "1.3.31",
   "main": "electron/main.js",
   "scripts": {
     "dev": "vite",

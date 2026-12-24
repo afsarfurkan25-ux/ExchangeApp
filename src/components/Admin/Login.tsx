@@ -196,7 +196,7 @@ const Login: React.FC = () => {
                                 onBlur={inputBlurStyle}
                                 value={username}
                                 onChange={(e) => setUsername(e.target.value)}
-                                placeholder="ornek@email.com"
+                                placeholder="Kullanıcı adınız veya e-posta"
                                 autoComplete="username"
                             />
                         </div>

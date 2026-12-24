@@ -43,8 +43,8 @@ const Register: React.FC = () => {
         setError('');
         setSuccessMsg('');
 
-        if (!firstName.trim() || !lastName.trim() || !username.trim() || !shopName.trim() || !email.trim() || !password || !passwordConfirm) {
-            setError('Lütfen tüm alanları doldurun.');
+        if (!firstName.trim() || !lastName.trim() || !username.trim() || !shopName.trim() || !password || !passwordConfirm) {
+            setError('Lütfen zorunlu alanları (Ad, Soyad, Kullanıcı Adı, Mağaza Adı ve Şifre) doldurun.');
             return;
         }
 
@@ -53,8 +53,9 @@ const Register: React.FC = () => {
             return;
         }
 
-        if (!validateEmail(email)) {
-            setError('Lütfen geçerli bir e-posta adresi girin.');
+        const trimmedEmail = email.trim();
+        if (trimmedEmail && !validateEmail(trimmedEmail)) {
+            setError('E-posta alanı isteğe bağlıdır; doldurursanız geçerli bir e-posta adresi girin veya boş bırakın.');
             return;
         }
 
@@ -76,7 +77,9 @@ const Register: React.FC = () => {
             const cleanLast = lastName.trim();
             const cleanUsername = username.trim();
             const cleanShopName = shopName.trim();
-            const cleanEmail = email.trim().toLowerCase();
+            const hasCustomEmail = Boolean(trimmedEmail);
+            const cleanEmail = hasCustomEmail ? trimmedEmail.toLowerCase() : null;
+            const effectiveAuthEmail = cleanEmail ?? `${cleanUsername.toLowerCase()}@kurmatik.local`;
             const fullName = `${cleanFirst} ${cleanLast}`;
 
             if (!/^[a-zA-Z0-9._-]{3,32}$/.test(cleanUsername)) {
@@ -94,10 +97,10 @@ const Register: React.FC = () => {
             // Önceki oturum kalıntısının yeni kayıt RLS kontrolünü (auth.uid()) bozmaması için yerel oturumu temizle
             await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
 
-            // 1. Supabase Auth üzerinde kullanıcı oluştur (daha önce yarım kalmış kayıt varsa şifre doğrulayarak kurtar)
+            // 1. Supabase Auth üzerinde kullanıcı oluştur (e-posta boş bırakıldıysa kullanıcı_adı@kurmatik.local sentetik kimliği kullanılır)
             let authUserId: string | null = null;
             const { data: authData, error: authError } = await supabase.auth.signUp({
-                email: cleanEmail,
+                email: effectiveAuthEmail,
                 password,
                 options: {
                     data: {
@@ -115,11 +118,15 @@ const Register: React.FC = () => {
 
                 if (isAlreadyRegistered) {
                     const { data: recoveredSignIn, error: recoverErr } = await supabase.auth.signInWithPassword({
-                        email: cleanEmail,
+                        email: effectiveAuthEmail,
                         password,
                     });
                     if (recoverErr || !recoveredSignIn?.user?.id) {
-                        setError('Bu e-posta adresi zaten kayıtlı. Giriş ekranından mevcut şifrenizle giriş yapabilir veya "Şifremi unuttum" seçeneğini kullanabilirsiniz.');
+                        setError(
+                            hasCustomEmail
+                                ? 'Bu e-posta adresi zaten kayıtlı. Giriş ekranından mevcut şifrenizle giriş yapabilir veya farklı bir e-posta girebilirsiniz.'
+                                : 'Bu kullanıcı adı zaten kayıtlı. Lütfen farklı bir kullanıcı adı seçin veya Giriş Yap sekmesini kullanın.'
+                        );
                         setIsLoading(false);
                         return;
                     }
@@ -130,7 +137,11 @@ const Register: React.FC = () => {
                         .maybeSingle();
                     if (existingProfile?.id) {
                         await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
-                        setError('Bu e-posta adresiyle zaten aktif bir hesabınız bulunuyor. Lütfen Giriş Yap sekmesini kullanın.');
+                        setError(
+                            hasCustomEmail
+                                ? 'Bu e-posta adresiyle zaten aktif bir hesabınız bulunuyor. Lütfen Giriş Yap sekmesini kullanın.'
+                                : 'Bu kullanıcı adıyla zaten aktif bir hesabınız bulunuyor. Lütfen Giriş Yap sekmesini kullanın.'
+                        );
                         setIsLoading(false);
                         return;
                     }
@@ -145,7 +156,7 @@ const Register: React.FC = () => {
                 authUserId = authData.user?.id ?? null;
                 if (authUserId && !authData.session) {
                     await supabase.auth.signInWithPassword({
-                        email: cleanEmail,
+                        email: effectiveAuthEmail,
                         password,
                     }).catch(() => {});
                 }
@@ -398,18 +409,23 @@ const Register: React.FC = () => {
                         </div>
                     </div>
 
-                    {/* E-Posta */}
+                    {/* E-Posta (İsteğe Bağlı) */}
                     <div style={{ textAlign: 'left' }}>
-                        <label style={{ display: 'block', color: '#8B97B8', fontSize: '12px', marginBottom: '8px', fontWeight: 700, letterSpacing: '0.5px' }}>E-POSTA</label>
+                        <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', color: '#8B97B8', fontSize: '12px', marginBottom: '8px', fontWeight: 700, letterSpacing: '0.5px' }}>
+                            <span>E-POSTA</span>
+                            <span style={{ fontWeight: 600, fontSize: '11px', color: '#64748B' }}>(İsteğe Bağlı)</span>
+                        </label>
                         <div style={{ position: 'relative' }}>
                             <span style={{ position: 'absolute', left: '16px', top: '50%', transform: 'translateY(-50%)', opacity: 0.6 }}>
                                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#D4A731" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path><polyline points="22,6 12,13 2,6"></polyline></svg>
                             </span>
                             <input
-                                type="email"
+                                type="text"
+                                inputMode="email"
+                                autoComplete="email"
                                 value={email}
                                 onChange={(e) => setEmail(e.target.value)}
-                                placeholder="ornek@email.com"
+                                placeholder="ornek@email.com (isteğe bağlı)"
                                 style={{
                                     width: '100%', padding: '15px 16px 15px 46px', background: '#f8fafc',
                                     border: '1px solid rgba(212, 167, 49, 0.2)', borderRadius: '12px',
