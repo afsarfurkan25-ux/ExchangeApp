@@ -34,7 +34,7 @@ const NotificationOverlay: React.FC = () => {
                     alignItems: 'center',
                     gap: '12px',
                     boxShadow: '0 4px 12px rgba(0,0,0,0.3)',
-                    animation: 'slideDown 0.3s ease-out'
+                    animation: 'kurmatik-slide-down 0.3s ease-out'
                 }}>
                     {getIconInfo(activeFlash.type).icon}
                     <div style={{ flex: 1, textAlign: 'center' }}>
@@ -44,12 +44,6 @@ const NotificationOverlay: React.FC = () => {
                     <button onClick={hideFlash} style={{ background: 'none', border: 'none', color: '#fff', cursor: 'pointer', padding: '4px' }}>
                         <X size={20} />
                     </button>
-                    <style>{`
-                        @keyframes slideDown {
-                            from { transform: translateY(-100%); opacity: 0; }
-                            to { transform: translateY(0); opacity: 1; }
-                        }
-                    `}</style>
                 </div>
             )}
 
@@ -77,7 +71,7 @@ const NotificationOverlay: React.FC = () => {
                                 display: 'flex',
                                 gap: '16px',
                                 boxShadow: '0 12px 32px rgba(0,0,0,0.8)',
-                                animation: 'slideInRight 0.3s ease-out',
+                                animation: 'kurmatik-slide-in-right 0.3s ease-out',
                                 position: 'relative',
                                 overflow: 'hidden',
                                 alignItems: 'center'
@@ -121,19 +115,9 @@ const NotificationOverlay: React.FC = () => {
                                     height: '3px',
                                     background: styleInfo.color,
                                     width: '100%',
-                                    animation: 'progress 4.5s linear forwards',
+                                    animation: 'kurmatik-toast-progress 4.5s linear forwards',
                                     transformOrigin: 'left'
                                 }} />
-                                <style>{`
-                                    @keyframes slideInRight {
-                                        from { transform: translateX(100%); opacity: 0; }
-                                        to { transform: translateX(0); opacity: 1; }
-                                    }
-                                    @keyframes progress {
-                                        from { transform: scaleX(1); }
-                                        to { transform: scaleX(0); }
-                                    }
-                                `}</style>
                             </div>
                         )
                     })}

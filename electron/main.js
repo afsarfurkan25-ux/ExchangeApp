@@ -1,6 +1,6 @@
-const { app, BrowserWindow, ipcMain, Tray, Menu, powerSaveBlocker, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, Tray, Menu, powerSaveBlocker, shell, screen } = require('electron');
 const path = require('path');
-const { pathToFileURL } = require('url');
+const { pathToFileURL, fileURLToPath } = require('url');
 const log = require('electron-log');
 
 // Kiosk ve vitrin ekranlarında kur güncelleme zil sesinin kullanıcı tıklaması beklemeden çalabilmesini sağla
@@ -49,11 +49,41 @@ let blockerId;
 let powerWatchdogTimer = null;
 let unresponsiveTimer = null;
 let unresponsiveHardTimer = null;
+let gpuReloadTimer = null;
 let rendererCrashCount = 0;
 let lastRendererCrashMs = 0;
 const CRASH_BACKOFF_MS = [1000, 3000, 8000, 15000, 30000];
 const ALLOWED_STORE_KEY_RE = /^(rates|tickerItems|settings|liveMarketRates|lastSyncedAt|autoStartEnabled|member_prefs_[A-Za-z0-9_-]{1,80})$/;
 const MAX_STORE_VALUE_BYTES = 512 * 1024;
+const pendingStoreWrites = new Map();
+let storeFlushTimer = null;
+
+function clearUnresponsiveTimers() {
+    if (unresponsiveTimer) {
+        clearTimeout(unresponsiveTimer);
+        unresponsiveTimer = null;
+    }
+    if (unresponsiveHardTimer) {
+        clearTimeout(unresponsiveHardTimer);
+        unresponsiveHardTimer = null;
+    }
+}
+
+function flushPendingStoreWrites() {
+    if (storeFlushTimer) {
+        clearTimeout(storeFlushTimer);
+        storeFlushTimer = null;
+    }
+    if (!Store || pendingStoreWrites.size === 0) return;
+    for (const [k, v] of pendingStoreWrites.entries()) {
+        try {
+            Store.set(k, v);
+        } catch (err) {
+            log.warn('Deferred store-set flush error:', err?.message || err);
+        }
+    }
+    pendingStoreWrites.clear();
+}
 
 async function initStore() {
     if (Store) return Store;
@@ -89,7 +119,12 @@ function isAllowedAppNavigation(targetUrl, appStartUrl) {
         const parsedTarget = new URL(targetUrl);
         const parsedApp = new URL(appStartUrl);
         if (parsedApp.protocol === 'file:') {
-            return parsedTarget.protocol === 'file:' && parsedTarget.pathname === parsedApp.pathname;
+            if (parsedTarget.protocol !== 'file:') return false;
+            const targetPath = path.resolve(fileURLToPath(parsedTarget));
+            const appPath = path.resolve(fileURLToPath(parsedApp));
+            return process.platform === 'win32'
+                ? targetPath.toLowerCase() === appPath.toLowerCase()
+                : targetPath === appPath;
         }
         return parsedTarget.origin === parsedApp.origin;
     } catch {
@@ -149,6 +184,7 @@ function createWindow() {
         height: 1080,
         minWidth: 1024,
         minHeight: 600,
+        show: false,
         fullscreen: true,
         fullscreenable: true,
         kiosk: !isDev,
@@ -168,6 +204,15 @@ function createWindow() {
         },
     });
 
+    const showSafely = () => {
+        if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+            mainWindow.show();
+            mainWindow.focus();
+        }
+    };
+    mainWindow.once('ready-to-show', showSafely);
+    setTimeout(showSafely, 3000);
+
     if (!isDev) {
         Menu.setApplicationMenu(null);
     }
@@ -185,6 +230,7 @@ function createWindow() {
     }
 
     mainWindow.webContents.on('did-finish-load', () => {
+        clearUnresponsiveTimers();
         log.info('Main window loaded successfully');
     });
 
@@ -220,6 +266,7 @@ function createWindow() {
 
     // ─── 7/24 KIOSK ÇÖKME VE DONMA OTOMATİK KURTARMA (Üstel Geri Çekilmeli) ────
     mainWindow.webContents.on('render-process-gone', (_event, details) => {
+        clearUnresponsiveTimers();
         if (app.isQuitting || details.reason === 'clean-exit') return;
         log.error('Renderer process gone:', details.reason, details.exitCode);
 
@@ -268,15 +315,10 @@ function createWindow() {
     });
 
     mainWindow.on('responsive', () => {
-        if (unresponsiveTimer) {
-            clearTimeout(unresponsiveTimer);
-            unresponsiveTimer = null;
+        if (unresponsiveTimer || unresponsiveHardTimer) {
             log.info('Main window became responsive again; cancelled reload.');
         }
-        if (unresponsiveHardTimer) {
-            clearTimeout(unresponsiveHardTimer);
-            unresponsiveHardTimer = null;
-        }
+        clearUnresponsiveTimers();
     });
 
     // Windows üzerinde Alt+Space basıldığında işletim sistemi pencere menüsünün açılmasını engelle (React panel kısayolu çalışsın)
@@ -330,14 +372,7 @@ function createWindow() {
     });
 
     mainWindow.on('closed', () => {
-        if (unresponsiveTimer) {
-            clearTimeout(unresponsiveTimer);
-            unresponsiveTimer = null;
-        }
-        if (unresponsiveHardTimer) {
-            clearTimeout(unresponsiveHardTimer);
-            unresponsiveHardTimer = null;
-        }
+        clearUnresponsiveTimers();
         mainWindow = null;
         if (blockerId !== undefined && powerSaveBlocker.isStarted(blockerId)) {
             powerSaveBlocker.stop(blockerId);
@@ -438,7 +473,10 @@ app.on('child-process-gone', (_event, details) => {
     if (app.isQuitting || details.reason === 'clean-exit') return;
     log.error(`Child process gone (${details.type}):`, details.reason, details.exitCode);
     if (details.type === 'GPU') {
-        setTimeout(() => {
+        if (gpuReloadTimer) clearTimeout(gpuReloadTimer);
+        gpuReloadTimer = setTimeout(() => {
+            gpuReloadTimer = null;
+            if (Date.now() - lastRendererCrashMs < 4000) return;
             if (!app.isQuitting && mainWindow && !mainWindow.isDestroyed()) {
                 log.info('Recovering window display after GPU process crash...');
                 mainWindow.reload();
@@ -452,6 +490,21 @@ app.whenReady().then(async () => {
 
     createWindow();
     createTray();
+
+    // HDMI / TV kablosu tak-çıkar veya çözünürlük değişiminde tam ekran kiosk sınırlarını otomatik onar
+    const restoreKioskDisplayBounds = () => {
+        if (!mainWindow || mainWindow.isDestroyed()) return;
+        try {
+            const primary = screen.getPrimaryDisplay();
+            if (primary?.bounds && (mainWindow.isKiosk() || mainWindow.isFullScreen())) {
+                mainWindow.setBounds(primary.bounds);
+            }
+        } catch {
+            // ignore display transition race
+        }
+    };
+    screen.on('display-metrics-changed', restoreKioskDisplayBounds);
+    screen.on('display-added', restoreKioskDisplayBounds);
 
     // 5 dakikada bir ekran uyku engelleyicisinin aktif olduğunu doğrula
     powerWatchdogTimer = setInterval(() => {
@@ -504,6 +557,7 @@ app.whenReady().then(async () => {
 
 app.on('before-quit', () => {
     app.isQuitting = true;
+    flushPendingStoreWrites();
 });
 
 app.on('window-all-closed', () => {
@@ -522,6 +576,7 @@ app.on('window-all-closed', () => {
 
 app.on('will-quit', () => {
     app.isQuitting = true;
+    flushPendingStoreWrites();
     stopAutoUpdater();
     if (powerWatchdogTimer) {
         clearInterval(powerWatchdogTimer);
@@ -560,6 +615,9 @@ ipcMain.handle('updater-install', (event) => {
 ipcMain.handle('store-get', async (event, key) => {
     if (!isTrustedIpcSender(event)) return null;
     if (typeof key !== 'string' || !ALLOWED_STORE_KEY_RE.test(key)) return null;
+    if (pendingStoreWrites.has(key)) {
+        return pendingStoreWrites.get(key);
+    }
     try {
         const store = await initStore();
         return store ? store.get(key, null) : null;
@@ -579,11 +637,15 @@ ipcMain.handle('store-set', async (event, key, value) => {
             return false;
         }
         const store = await initStore();
-        if (store) {
-            store.set(key, value);
-            return true;
+        if (!store) return false;
+        // 7/24 Kiosk SSD/eMMC ömrü koruması: bellekte anında güncelle, diske 10 sn birleştirerek (coalesced) yaz
+        pendingStoreWrites.set(key, value);
+        if (key === 'autoStartEnabled' || key === 'rates' || key === 'settings' || key === 'tickerItems') {
+            flushPendingStoreWrites();
+        } else if (!storeFlushTimer) {
+            storeFlushTimer = setTimeout(flushPendingStoreWrites, 10_000);
         }
-        return false;
+        return true;
     } catch (e) {
         log.error('store-set error:', e.message);
         return false;

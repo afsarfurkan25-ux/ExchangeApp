@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import type { HistoryLog } from '../../context/ExchangeContext';
-import { parseTurkishPrice } from '../../utils/priceGuard';
+import { parseTurkishPrice, splitTickerBuySellValue } from '../../utils/priceGuard';
 import './History.css';
 
 export type HistoryPeriod = 'daily' | 'weekly' | 'monthly' | 'all';
@@ -508,12 +508,21 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                                                     <div className="ith tc">Fark</div>
                                                 </div>
                                                 {group.map((item) => {
-                                                    const diffBuy = (parseTurkishPrice(item.new_buy) ?? 0) - (parseTurkishPrice(item.old_buy) ?? 0);
+                                                    const oldPrimary = item.item_type === 'ticker'
+                                                        ? splitTickerBuySellValue(item.old_buy).buy
+                                                        : item.old_buy;
+                                                    const newPrimary = item.item_type === 'ticker'
+                                                        ? splitTickerBuySellValue(item.new_buy).buy
+                                                        : item.new_buy;
+                                                    const parsedOldBuy = parseTurkishPrice(oldPrimary);
+                                                    const parsedNewBuy = parseTurkishPrice(newPrimary);
+                                                    const diffBuy = (parsedNewBuy !== null && parsedOldBuy !== null)
+                                                        ? (parsedNewBuy - parsedOldBuy)
+                                                        : 0;
                                                     const parsedNewSell = parseTurkishPrice(item.new_sell);
                                                     const parsedOldSell = parseTurkishPrice(item.old_sell);
-                                                    const diffSell = (parsedNewSell !== null && parsedOldSell !== null)
-                                                        ? (parsedNewSell - parsedOldSell)
-                                                        : 0;
+                                                    const hasBothSells = parsedNewSell !== null && parsedOldSell !== null;
+                                                    const diffSell = hasBothSells ? (parsedNewSell - parsedOldSell) : 0;
 
                                                     return (
                                                         <div key={item.id} className="inner-row">
@@ -556,7 +565,7 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                                                                     {item.item_type !== 'ticker' && (
                                                                         <div className="fiyat-row">
                                                                             <span className="fiyat-lbl">S</span>
-                                                                            <span className="fiyat-val fiyat-yeni" style={{ color: diffSell > 0 ? '#10b981' : diffSell < 0 ? '#ef4444' : '#cbd5e1' }}>
+                                                                            <span className="fiyat-val fiyat-yeni" style={{ color: hasBothSells && diffSell > 0 ? '#10b981' : hasBothSells && diffSell < 0 ? '#ef4444' : '#cbd5e1' }}>
                                                                                 {item.new_sell || '—'}
                                                                             </span>
                                                                         </div>

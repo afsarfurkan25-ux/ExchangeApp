@@ -118,24 +118,52 @@ if ($SkipDeploy) {
     exit 0
 }
 
-Write-Host "[5/6] Canli sunucu dizinine ($WebRoot) atomik dagitim yapiliyor..." -ForegroundColor Cyan
-robocopy (Join-Path $RootDir "dist") $WebRoot /MIR /XD indir | Out-Host
-if ($LASTEXITCODE -ge 8) { throw "Robocopy hatasi: $LASTEXITCODE" }
+Write-Host "[5/6] Canli sunucu dizinine ($WebRoot) sifir-kesinti asamali dagitim yapiliyor..." -ForegroundColor Cyan
+function Copy-AtomicFile([string]$SourcePath, [string]$DestPath) {
+    $tmpPath = "$DestPath.tmp"
+    Copy-Item -Force $SourcePath $tmpPath
+    Move-Item -Force $tmpPath $DestPath
+}
+
+$distDir = Join-Path $RootDir "dist"
+$distAssets = Join-Path $distDir "assets"
+$webAssets = Join-Path $WebRoot "assets"
+
+# 1. Once yeni hash'li JS/CSS chunk'larini eski chunk'lari SILMEDEN ekle (/MIR KULLANILMAZ -> anlik tarayici 404/beyaz ekran sifir!)
+if (Test-Path $distAssets) {
+    if (-not (Test-Path $webAssets)) {
+        New-Item -ItemType Directory -Path $webAssets | Out-Null
+    }
+    robocopy $distAssets $webAssets /E | Out-Host
+    if ($LASTEXITCODE -ge 8) { throw "Assets robocopy hatasi: $LASTEXITCODE" }
+
+    # Yalnizca 14 gunden eski artik chunk dosyalarini temizle
+    $cutoff = (Get-Date).AddDays(-14)
+    Get-ChildItem -Path $webAssets -File | Where-Object { $_.LastWriteTime -lt $cutoff } | Remove-Item -Force -ErrorAction SilentlyContinue
+}
+
+# 2. Ardindan kok dosyalari (index.html, boot-guard.js, kur.html, logolar, fonts vb.) indir ve assets klasorlerine dokunmadan kopyala
+robocopy $distDir $WebRoot /E /XD indir assets | Out-Host
+if ($LASTEXITCODE -ge 8) { throw "Kok dizin robocopy hatasi: $LASTEXITCODE" }
 
 $indirDir = Join-Path $WebRoot "indir"
 if (-not (Test-Path $indirDir)) {
     New-Item -ItemType Directory -Path $indirDir | Out-Null
 }
 
-# Atomik Android TV OTA yayini: once APK, sonra android-latest.json
-Copy-Item -Force $targetApk (Join-Path $indirDir "Kurmatik-Exchange-TV.apk")
-node (Join-Path $RootDir "scripts\generate-android-manifest.mjs") (Join-Path $indirDir "Kurmatik-Exchange-TV.apk") (Join-Path $indirDir "android-latest.json")
+# 3. Atomik Android TV OTA yayini (.tmp -> Move-Item ile yarim indirme kesin olarak imkansiz): once APK, sonra android-latest.json
+$liveApkPath = Join-Path $indirDir "Kurmatik-Exchange-TV.apk"
+$liveManifestTmp = Join-Path $indirDir "android-latest.json.tmp"
+$liveManifestPath = Join-Path $indirDir "android-latest.json"
+Copy-AtomicFile $targetApk $liveApkPath
+node (Join-Path $RootDir "scripts\generate-android-manifest.mjs") $liveApkPath $liveManifestTmp
 if ($LASTEXITCODE -ne 0) { throw "android-latest.json uretilemedi!" }
+Move-Item -Force $liveManifestTmp $liveManifestPath
 
-# Atomik Windows PC OTA yayini: once EXE + blockmap, EN SON latest.yml
-Copy-Item -Force $builtExe (Join-Path $indirDir "Kurmatik-Exchange-PC-Setup.exe")
-Copy-Item -Force $builtBlockmap (Join-Path $indirDir "Kurmatik-Exchange-PC-Setup.exe.blockmap")
-Copy-Item -Force $builtYml (Join-Path $indirDir "latest.yml")
+# 4. Atomik Windows PC OTA yayini (.tmp -> Move-Item): once EXE + blockmap, EN SON latest.yml
+Copy-AtomicFile $builtExe (Join-Path $indirDir "Kurmatik-Exchange-PC-Setup.exe")
+Copy-AtomicFile $builtBlockmap (Join-Path $indirDir "Kurmatik-Exchange-PC-Setup.exe.blockmap")
+Copy-AtomicFile $builtYml (Join-Path $indirDir "latest.yml")
 
 Write-Host "[6/6] Canli HTTPS OTA uc noktalari dogrulaniyor ($PublicBaseUrl)..." -ForegroundColor Cyan
 $ts = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()

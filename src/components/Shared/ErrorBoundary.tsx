@@ -1,4 +1,4 @@
-import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { Component, type CSSProperties, type ErrorInfo, type ReactNode } from 'react';
 
 interface Props {
   children: ReactNode;
@@ -30,16 +30,14 @@ export class ErrorBoundary extends Component<Props, State> {
       this.retryCount = 0;
     }
     this.lastErrorAt = now;
+    this.retryCount += 1;
 
-    // 7/24 Kiosk / TV Kendi Kendini Onarma: En fazla 3 ardışık deneme (sonsuz döngüyü önler)
-    if (this.retryCount < 3) {
-      this.retryCount += 1;
-      const delay = this.retryCount * 5000;
-      if (this.recoveryTimer) clearTimeout(this.recoveryTimer);
-      this.recoveryTimer = setTimeout(() => {
-        this.setState({ hasError: false, error: null });
-      }, delay);
-    }
+    // 7/24 Kiosk / TV Kendi Kendini Onarma: 3 denemede pes etmez; üst sınırı 30 sn olan geri çekilmeyle sürekli iyileşir
+    const delay = Math.min(30_000, this.retryCount * 5_000);
+    if (this.recoveryTimer) clearTimeout(this.recoveryTimer);
+    this.recoveryTimer = setTimeout(() => {
+      this.setState({ hasError: false, error: null });
+    }, delay);
   }
 
   public componentWillUnmount() {
@@ -74,7 +72,7 @@ export class ErrorBoundary extends Component<Props, State> {
               Bir Yükleme Hatası Oluştu
             </h1>
             <p style={{ fontSize: '14px', color: '#94a3b8', marginBottom: '20px', lineHeight: '1.5' }}>
-              Sayfa yüklenirken beklenmeyen bir hata ile karşılaşıldı.
+              Sayfa yüklenirken beklenmeyen bir hata ile karşılaşıldı. Ekran otomatik olarak onarılıyor...
             </p>
             {this.state.error?.message && (
               <div style={{
@@ -111,6 +109,66 @@ export class ErrorBoundary extends Component<Props, State> {
       );
     }
 
+    return this.props.children;
+  }
+}
+
+interface WidgetErrorBoundaryProps {
+  name: string;
+  children: ReactNode;
+  fallbackStyle?: CSSProperties;
+}
+
+interface WidgetErrorBoundaryState {
+  hasError: boolean;
+}
+
+/**
+ * TV vitrinindeki her bir bileşeni (Header, RateTable, InfoCarousel, Clock, BottomBar) bağımsız
+ * korur: Tek bir bileşende bozuk veri veya çizim hatası oluşursa tüm ekranın kararmasını önler
+ * ve koyu lacivert zeminde sessizce kendini onarır.
+ */
+export class WidgetErrorBoundary extends Component<WidgetErrorBoundaryProps, WidgetErrorBoundaryState> {
+  public state: WidgetErrorBoundaryState = { hasError: false };
+
+  public static getDerivedStateFromError(): WidgetErrorBoundaryState {
+    return { hasError: true };
+  }
+
+  private recoveryTimer: ReturnType<typeof setTimeout> | null = null;
+  private retryCount = 0;
+
+  public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
+    console.warn(`[WidgetErrorBoundary:${this.props.name}] yakalandı ve izole edildi:`, error, errorInfo);
+    this.retryCount += 1;
+    const delay = Math.min(20_000, this.retryCount * 3_000);
+    if (this.recoveryTimer) clearTimeout(this.recoveryTimer);
+    this.recoveryTimer = setTimeout(() => {
+      this.setState({ hasError: false });
+    }, delay);
+  }
+
+  public componentWillUnmount() {
+    if (this.recoveryTimer) clearTimeout(this.recoveryTimer);
+  }
+
+  public render() {
+    if (this.state.hasError) {
+      return (
+        <div
+          data-widget-recovery={this.props.name}
+          style={{
+            background: '#0E1529',
+            borderRadius: '8px',
+            border: '1px solid rgba(212, 167, 49, 0.18)',
+            width: '100%',
+            height: '100%',
+            minHeight: '36px',
+            ...this.props.fallbackStyle,
+          }}
+        />
+      );
+    }
     return this.props.children;
   }
 }

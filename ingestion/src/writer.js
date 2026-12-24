@@ -2,10 +2,17 @@ import { createClient } from '@supabase/supabase-js';
 import { config } from './config.js';
 import { log } from './logger.js';
 
+function fetchWithTimeout(url, options = {}) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 10_000);
+    return fetch(url, { ...options, signal: options.signal ?? ctrl.signal }).finally(() => clearTimeout(timer));
+}
+
 const supabase = (config.supabaseUrl && config.supabaseKey)
     ? createClient(config.supabaseUrl, config.supabaseKey, {
         auth: { persistSession: false, autoRefreshToken: false },
         realtime: { params: { eventsPerSecond: 1 } },
+        global: { fetch: fetchWithTimeout },
     })
     : null;
 

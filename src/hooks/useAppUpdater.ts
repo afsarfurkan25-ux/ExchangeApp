@@ -68,11 +68,20 @@ export function useAppUpdater(): UseAppUpdaterResult {
     const [showInstallModal, setShowInstallModal] = useState(false);
     const [updaterStatus, setUpdaterStatus] = useState<NativeUpdaterStatus>(readInitialUpdaterStatus);
     const [needsAutoStartPermission, setNeedsAutoStartPermission] = useState<boolean>(readInitialAutoStartNeeded);
-    const timersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+    const timersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
     const manualTriggerActiveRef = useRef(false);
 
-    const scheduleResetToIdle = useCallback((delayMs = 3500) => {
+    const trackTimer = useCallback((fn: () => void, delayMs: number) => {
         const timer = setTimeout(() => {
+            timersRef.current.delete(timer);
+            fn();
+        }, delayMs);
+        timersRef.current.add(timer);
+        return timer;
+    }, []);
+
+    const scheduleResetToIdle = useCallback((delayMs = 3500) => {
+        trackTimer(() => {
             setWebRefreshed(false);
             setUpdaterStatus((prev) =>
                 prev.state === 'up-to-date' || prev.state === 'error'
@@ -80,8 +89,7 @@ export function useAppUpdater(): UseAppUpdaterResult {
                     : prev
             );
         }, delayMs);
-        timersRef.current.push(timer);
-    }, []);
+    }, [trackTimer]);
 
     useEffect(() => {
         const timers = timersRef.current;
@@ -157,6 +165,7 @@ export function useAppUpdater(): UseAppUpdaterResult {
 
         return () => {
             timers.forEach(clearTimeout);
+            timers.clear();
             unsubElectron?.();
             if (typeof window !== 'undefined') {
                 window.removeEventListener('kurmatik-apk-updater', handleAndroidEvent);
@@ -219,10 +228,9 @@ export function useAppUpdater(): UseAppUpdaterResult {
                 window.KurmatikAndroidUpdater.checkForUpdates(false);
                 // İlerleme ve bitiş 'kurmatik-apk-updater' CustomEvent üzerinden asenkron gelir;
                 // olası ağ kilitlenmesine karşı 45 sn güvenlik zaman aşımı:
-                const safetyTimer = setTimeout(() => {
+                trackTimer(() => {
                     setIsBusy(false);
                 }, 45_000);
-                timersRef.current.push(safetyTimer);
             } catch (err) {
                 console.error('Android TV APK güncelleme kontrolü hatası:', err);
                 manualTriggerActiveRef.current = false;
@@ -238,14 +246,13 @@ export function useAppUpdater(): UseAppUpdaterResult {
             typeof window !== 'undefined' &&
             (window.location.hostname.includes('vercel.app') || window.location.hostname.includes('kurmatik.net'))
         ) {
-            const reloadTimer = setTimeout(() => {
+            trackTimer(() => {
                 window.location.reload();
             }, 800);
-            timersRef.current.push(reloadTimer);
             return;
         }
         scheduleResetToIdle(2500);
-    }, [updaterStatus.state, scheduleResetToIdle]);
+    }, [updaterStatus.state, scheduleResetToIdle, trackTimer]);
 
     const confirmInstallUpdate = useCallback(async () => {
         const currentPlatform = detectPlatform();

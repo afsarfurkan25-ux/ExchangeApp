@@ -283,9 +283,11 @@ SECURITY DEFINER
 SET search_path = public, extensions
 AS $$
 BEGIN
-    -- Güncelleme sırasında şifre boş bırakılmışsa mevcut şifreyi koru (ezilmesini kesin engelle)
-    IF TG_OP = 'UPDATE' AND (NEW.password IS NULL OR NEW.password = '') THEN
+    -- Güncelleme sırasında şifre boş bırakılmışsa mevcut şifreyi koru; yeni kayıtta boş şifreyi reddet
+    IF TG_OP = 'UPDATE' AND (NEW.password IS NULL OR btrim(NEW.password) = '') THEN
         NEW.password := OLD.password;
+    ELSIF TG_OP = 'INSERT' AND (NEW.password IS NULL OR btrim(NEW.password) = '') THEN
+        RAISE EXCEPTION 'Güvenlik Koruması: Yeni üye şifresi boş bırakılamaz.';
     END IF;
 
     -- Düz metin şifre girildiyse otomatik Bcrypt ($2a$) ile hashle; bcryptjs v3 $2b$/$2y$ öneklerini pgcrypto uyumlu $2a$ yap!
@@ -298,19 +300,29 @@ BEGIN
     END IF;
 
     -- Yetki yükseltme koruması (SQL Editor 'postgres' ve 'service_role' hariç tüm istemciler için zorunlu)
-    IF TG_OP = 'UPDATE'
-       AND coalesce(auth.role(), '') <> 'service_role'
+    IF coalesce(auth.role(), '') <> 'service_role'
        AND current_user NOT IN ('postgres', 'supabase_admin', 'supabase_auth_admin') THEN
-        IF OLD.role = 'Admin' OR NEW.role = 'Admin' THEN
-            IF NOT public.is_strict_admin() THEN
-                RAISE EXCEPTION 'Yetkisiz işlem: Admin rolü üzerinde yalnızca tam yetkili Admin işlem yapabilir.';
-            END IF;
+        IF TG_OP = 'INSERT' AND NEW.role = 'Admin' AND NOT public.is_strict_admin() THEN
+            RAISE EXCEPTION 'Yetkisiz işlem: Admin rolünde yeni kullanıcı yalnızca tam yetkili Admin tarafından oluşturulabilir.';
         END IF;
 
-        IF OLD.id::text <> NEW.id::text OR OLD.role <> NEW.role OR OLD.status <> NEW.status
-           OR OLD.username <> NEW.username THEN
-            IF NOT public.is_admin_or_manager() THEN
-                RAISE EXCEPTION 'Yetkisiz işlem: Kullanıcı kimliği, kullanıcı adı, rolü veya durumu yalnızca yönetici tarafından değiştirilebilir.';
+        IF TG_OP = 'UPDATE' THEN
+            IF lower(coalesce(OLD.username, '')) = 'admin'
+               AND (NEW.role <> 'Admin' OR NEW.status <> 'Aktif' OR lower(coalesce(NEW.username, '')) <> 'admin') THEN
+                RAISE EXCEPTION 'Güvenlik Koruması: Kök admin hesabı pasife alınamaz veya yetkisi düşürülemez.';
+            END IF;
+
+            IF OLD.role = 'Admin' OR NEW.role = 'Admin' THEN
+                IF NOT public.is_strict_admin() THEN
+                    RAISE EXCEPTION 'Yetkisiz işlem: Admin rolü üzerinde yalnızca tam yetkili Admin işlem yapabilir.';
+                END IF;
+            END IF;
+
+            IF OLD.id::text <> NEW.id::text OR OLD.role <> NEW.role OR OLD.status <> NEW.status
+               OR OLD.username <> NEW.username THEN
+                IF NOT public.is_admin_or_manager() THEN
+                    RAISE EXCEPTION 'Yetkisiz işlem: Kullanıcı kimliği, kullanıcı adı, rolü veya durumu yalnızca yönetici tarafından değiştirilebilir.';
+                END IF;
             END IF;
         END IF;
     END IF;
@@ -343,6 +355,9 @@ DECLARE
     v_buy NUMERIC;
     v_sell NUMERIC;
 BEGIN
+    IF NEW.buy IS NULL OR btrim(NEW.buy) !~ '^[0-9]+([.,][0-9]+)?$' THEN
+        RAISE EXCEPTION 'Alış fiyatı geçerli kanonik sayı formatında olmalıdır (Ürün: %, Alış: %)', NEW.name, NEW.buy;
+    END IF;
     BEGIN
         v_buy := replace(btrim(NEW.buy), ',', '.')::numeric;
     EXCEPTION WHEN OTHERS THEN
@@ -358,6 +373,9 @@ BEGIN
     IF NEW.sell IS NULL OR btrim(NEW.sell) = '' OR btrim(NEW.sell) IN ('-', '—') THEN
         NEW.sell := NULL;
     ELSE
+        IF btrim(NEW.sell) !~ '^[0-9]+([.,][0-9]+)?$' THEN
+            RAISE EXCEPTION 'Satış fiyatı geçerli kanonik sayı formatında veya boş olmalıdır (Ürün: %, Satış: %)', NEW.name, NEW.sell;
+        END IF;
         BEGIN
             v_sell := replace(btrim(NEW.sell), ',', '.')::numeric;
         EXCEPTION WHEN OTHERS THEN
@@ -421,11 +439,14 @@ SET search_path = public, extensions
 AS $$
     SELECT m.id::text
     FROM public.members m
-    WHERE m.id::text = auth.uid()::text
-       OR (
-           auth.role() = 'authenticated'
-           AND lower(coalesce(nullif(btrim(m.email), ''), m.username || '@kurmatik.local')) = lower(coalesce(auth.jwt()->>'email', ''))
-       )
+    WHERE m.status = 'Aktif'
+      AND (
+          m.id::text = auth.uid()::text
+          OR (
+              auth.role() = 'authenticated'
+              AND lower(coalesce(nullif(btrim(m.email), ''), m.username || '@kurmatik.local')) = lower(coalesce(auth.jwt()->>'email', ''))
+          )
+      )
     ORDER BY (m.id::text = auth.uid()::text) DESC, m.created_at ASC
     LIMIT 1;
 $$;
@@ -825,7 +846,7 @@ BEGIN
     WHERE user_id::text = OLD.id::text;
 
     DELETE FROM public.auth_rate_limits
-    WHERE identifier_key IN (
+    WHERE split_part(identifier_key, '|', 1) IN (
         lower(btrim(coalesce(OLD.username, ''))),
         coalesce(v_old_email, ''),
         v_fallback_email
@@ -1030,8 +1051,9 @@ CREATE POLICY "member_settings_isolated" ON public.member_settings
 -- 4.5. announcements & user_notifications: Dış kullanıcı duyuru silemez veya yayınlayamaz; girişsiz TV vitrinleri yalnızca 'Tüm Vitrinler (TV)' acil duyurularını alabilir (STRESS-12)
 CREATE POLICY "announcements_select_authenticated" ON public.announcements
     FOR SELECT USING (
-        auth.role() = 'authenticated'
+        public.is_admin_or_manager()
         OR target_group = 'Tüm Vitrinler (TV)'
+        OR (auth.role() = 'authenticated' AND target_group IN ('Tüm Üyeler', 'Standart Üye'))
     );
 CREATE POLICY "announcements_write_admin_only" ON public.announcements
     FOR ALL USING (public.is_admin_or_manager()) WITH CHECK (public.is_admin_or_manager());

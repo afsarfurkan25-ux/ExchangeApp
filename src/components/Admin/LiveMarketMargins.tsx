@@ -1,6 +1,7 @@
 import React, { useMemo, useState, useRef, useEffect } from 'react';
 import { useExchange } from '../../hooks/useExchange';
 import type { Rate } from '../../context/ExchangeContext';
+import { formatDisplayPrice, isEmptySellValue } from '../../utils/priceGuard';
 
 /**
  * "Piyasa Canlı" ekranının marj yönetimi bölümü.
@@ -39,7 +40,7 @@ const thStyle: React.CSSProperties = {
 const MarginRow: React.FC<{ rate: Rate; canEdit: boolean }> = ({ rate, canEdit }) => {
     const { liveMarketRates, updateRateMargin } = useExchange();
     const isZeroMarginHasOns = rate.liveSymbol === 'HAS' || rate.liveSymbol === 'ONS';
-    const live = isZeroMarginHasOns ? liveMarketRates.find(l => l.symbol === rate.liveSymbol) : undefined;
+    const live = rate.liveSymbol ? liveMarketRates.find(l => l.symbol === rate.liveSymbol) : undefined;
 
     const remoteKey = `${rate.marginType ?? 'percent'}|${rate.marginBuy ?? 0}|${rate.marginSell ?? 0}`;
     const [prevRemoteKey, setPrevRemoteKey] = useState(remoteKey);
@@ -189,7 +190,7 @@ const MarginRow: React.FC<{ rate: Rate; canEdit: boolean }> = ({ rate, canEdit }
 
             {/* Üyelerin gördüğü değer */}
             <td style={{ ...cellStyle, textAlign: 'right', fontFamily: 'JetBrains Mono, monospace', color: '#fff', fontWeight: 600 }}>
-                {rate.buy} / {rate.sell}
+                {formatDisplayPrice(rate.buy)} / {isEmptySellValue(rate.sell) ? '—' : formatDisplayPrice(rate.sell)}
                 {justSaved && (
                     <div style={{ fontSize: 10, color: '#22C55E' }}>uygulanıyor…</div>
                 )}

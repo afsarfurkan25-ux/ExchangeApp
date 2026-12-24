@@ -204,7 +204,7 @@ BEGIN
     WHERE user_id::text = OLD.id::text;
 
     DELETE FROM public.auth_rate_limits
-    WHERE identifier_key IN (
+    WHERE split_part(identifier_key, '|', 1) IN (
         lower(btrim(coalesce(OLD.username, ''))),
         coalesce(v_old_email, ''),
         v_fallback_email

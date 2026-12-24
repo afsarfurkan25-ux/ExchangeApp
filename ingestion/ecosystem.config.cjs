@@ -9,6 +9,7 @@ module.exports = {
             autorestart: true,
             max_restarts: 50,
             restart_delay: 3000,
+            kill_timeout: 8000,
             max_memory_restart: '250M',
             env: {
                 NODE_ENV: 'production',

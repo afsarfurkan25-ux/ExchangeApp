@@ -68,7 +68,10 @@ function attachListenersOnce() {
         emitStatus({ state: 'checking', percent: 0, message: 'Yeni sürüm denetleniyor...' });
     });
 
+    let lastEmittedPct = -1;
+
     autoUpdater.on('update-available', (info) => {
+        lastEmittedPct = -1;
         const ver = info?.version || '';
         log.info('Update available:', ver);
         emitStatus({
@@ -101,7 +104,11 @@ function attachListenersOnce() {
     autoUpdater.on('download-progress', (progressObj) => {
         const rawPct = typeof progressObj?.percent === 'number' ? progressObj.percent : 0;
         const clampedPct = Math.max(0, Math.min(100, Math.round(rawPct)));
-        log.info(`Update download: ${rawPct.toFixed(1)}% (${progressObj?.transferred ?? 0}/${progressObj?.total ?? 0})`);
+        if (clampedPct === lastEmittedPct) return;
+        lastEmittedPct = clampedPct;
+        if (clampedPct % 5 === 0 || clampedPct === 100) {
+            log.info(`Update download: ${clampedPct}% (${progressObj?.transferred ?? 0}/${progressObj?.total ?? 0})`);
+        }
         emitStatus({
             state: 'downloading',
             percent: clampedPct,

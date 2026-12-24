@@ -351,6 +351,7 @@ const Dashboard: React.FC = () => {
     };
 
     const handleBuySave = async () => {
+        if (bulkBuyAmount === 0) return;
         const amount = bulkBuyAmount;
         const newRates = localRates.map(rate => ({
             ...rate,
@@ -365,6 +366,7 @@ const Dashboard: React.FC = () => {
     };
 
     const handleSellSave = async () => {
+        if (bulkSellAmount === 0) return;
         const amount = bulkSellAmount;
         const newRates = localRates.map(rate => (
             isEmptySellValue(rate.sell)
@@ -491,8 +493,8 @@ const Dashboard: React.FC = () => {
         if (!tickerOk) return;
         setTickerDirty(false);
 
-        // 4. Yalnızca üyelerde değişiklik yapıldıysa üyeleri kaydet (gereksiz yazmayı önle)
-        if (membersDirty || activeTab === 'members') {
+        // 4. Yalnızca üyelerde bekleyen değişiklik varsa üyeleri kaydet
+        if (membersDirty) {
             const membersOk = await updateMembers(localMembers);
             if (!membersOk) return;
             setMembersDirty(false);
@@ -503,6 +505,19 @@ const Dashboard: React.FC = () => {
             `<div style="display:flex;justify-content:space-between">
                 <span>📅 Tarih / Saat</span>
                 <strong style="color:#e2e8f0">${new Date().toLocaleString('tr-TR')}</strong>
+             </div>`
+        );
+        setShowSavePopup(true);
+    };
+
+    const handleSaveMembersOnly = async () => {
+        const membersOk = await updateMembers(localMembers);
+        if (!membersOk) return;
+        setMembersDirty(false);
+        setSavePopupSummary(
+            `<div style="display:flex;justify-content:space-between">
+                <span>👥 Üye Yönetimi</span>
+                <strong style="color:#4ADE80">${localMembers.length} üye kaydı güncellendi</strong>
              </div>`
         );
         setShowSavePopup(true);
@@ -546,7 +561,16 @@ const Dashboard: React.FC = () => {
             return;
         }
         setLocalChartItems(validSelected);
-        setSettingsDirty(false);
+        const hasOtherUnsavedSettings =
+            localShopName !== settings.shopName ||
+            localTicker !== settings.scrollingText ||
+            (localQrUrl || '') !== (settings.qrUrl || '') ||
+            localFontSize !== (settings.displayFontSize || 100) ||
+            localIsApiMode !== Boolean(settings.isApiMode) ||
+            String(localMargin) !== String(settings.margin ?? 0);
+        if (!hasOtherUnsavedSettings) {
+            setSettingsDirty(false);
+        }
         setSavePopupSummary(
             `<div style="display:flex;justify-content:space-between">
                 <span>📊 Sağ Grafik Barı</span>
@@ -611,14 +635,30 @@ const Dashboard: React.FC = () => {
 
     const handleTickerChange = (index: number, field: string, value: string | boolean) => {
         const newItems = [...localTickerItems];
-        // Elle düzenlenen alt bant satırının canlı kur tarafından ezilmemesi için liveSymbol bağını kopar
-        const updatedItem: TickerItem = { ...newItems[index], [field]: value, liveSymbol: null };
+        const current = newItems[index];
+        if (!current) return;
+        // Yalnızca fiyat değeri elle değiştirildiğinde canlı kur bağını kopar; isim veya görünürlük düzenlemesinde liveSymbol korunsun
+        const updatedItem: TickerItem = {
+            ...current,
+            [field]: value,
+            ...(field === 'value' ? { liveSymbol: null } : {}),
+        };
 
-        // Auto-calculate direction and percentage if value changes (Türkçe binlik/ondalık uyumlu — BUG-02)
+        // Auto-calculate direction and percentage if value changes (ID eşleşmeli + Türkçe binlik/ondalık uyumlu — BUG-02)
         if (field === 'value') {
-            const newVal = parseTurkishPrice(String(value));
-            const baseItem = tickerItems[index];
-            const baseVal = baseItem ? parseTurkishPrice(baseItem.value) : null;
+            const rawNew = String(value);
+            const firstNewPart = rawNew.includes('|')
+                ? rawNew.split('|')[0]
+                : (rawNew.includes(' - ') ? rawNew.split(' - ')[0] : rawNew);
+            const newVal = parseTurkishPrice(firstNewPart);
+            const baseItem = (current.id !== undefined
+                ? tickerItems.find((t) => t.id === current.id)
+                : undefined) ?? tickerItems[index];
+            const rawBase = baseItem ? String(baseItem.value) : '';
+            const firstBasePart = rawBase.includes('|')
+                ? rawBase.split('|')[0]
+                : (rawBase.includes(' - ') ? rawBase.split(' - ')[0] : rawBase);
+            const baseVal = baseItem ? parseTurkishPrice(firstBasePart) : null;
 
             if (newVal !== null && baseVal !== null && baseVal !== 0) {
                 const diff = newVal - baseVal;
@@ -700,7 +740,8 @@ const Dashboard: React.FC = () => {
 
 
     const handleMemberChange = (index: number, field: string, value: string) => {
-        if (localMembers[index].username === 'admin' || localMembers[index].role === 'Admin') {
+        const target = localMembers[index];
+        if (!target || target.username === 'admin' || target.role === 'Admin' || target.id === currentUser?.id) {
             return;
         }
 
@@ -754,12 +795,18 @@ const Dashboard: React.FC = () => {
         });
     };
 
-    const handleSelectAll = (filteredMembers: Member[]) => {
-        if (selectedMemberIds.size === filteredMembers.length && filteredMembers.length > 0) {
-            setSelectedMemberIds(new Set());
-        } else {
-            setSelectedMemberIds(new Set(filteredMembers.map(m => m.id)));
-        }
+    const handleSelectAll = (selectableMembers: Member[]) => {
+        const selectableIds = selectableMembers.map(m => m.id);
+        const allSelected = selectableIds.length > 0 && selectableIds.every(id => selectedMemberIds.has(id));
+        setSelectedMemberIds(prev => {
+            const next = new Set(prev);
+            if (allSelected) {
+                selectableIds.forEach(id => next.delete(id));
+            } else {
+                selectableIds.forEach(id => next.add(id));
+            }
+            return next;
+        });
     };
 
     const handleBulkDelete = async () => {
@@ -1318,6 +1365,7 @@ const Dashboard: React.FC = () => {
                                 setLocalMembers(updater);
                                 setMembersDirty(true);
                             }}
+                            currentUserId={currentUser?.id}
                             selectedMemberIds={selectedMemberIds}
                             memberSearch={memberSearch}
                             setMemberSearch={setMemberSearch}
@@ -1327,6 +1375,7 @@ const Dashboard: React.FC = () => {
                             handleMemberChange={handleMemberChange}
                             handleDeleteMember={handleDeleteMember}
                             handleSaveSettings={handleSaveSettings}
+                            handleSaveMembers={handleSaveMembersOnly}
                             toggleSelectMember={toggleSelectMember}
                             handleSelectAll={handleSelectAll}
                             getRoleColor={getRoleColor}
@@ -1367,9 +1416,7 @@ const Dashboard: React.FC = () => {
                     style={{
                         position: 'fixed',
                         inset: 0,
-                        background: 'rgba(0,0,0,0.65)',
-                        backdropFilter: 'blur(8px)',
-                        WebkitBackdropFilter: 'blur(8px)',
+                        background: 'rgba(5, 8, 18, 0.88)',
                         zIndex: 9999,
                         display: 'flex',
                         alignItems: 'center',

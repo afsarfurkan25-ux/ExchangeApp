@@ -12,6 +12,8 @@ import {
     DEFAULT_QR_URL,
     normalizeQrUrl,
     isDefaultQrUrl,
+    roundHalfUp,
+    clampDisplayFontSize,
     type MemberShopPreferences,
 } from './priceGuard';
 import type { Rate } from '../context/ExchangeContext';
@@ -222,5 +224,16 @@ describe('Price Guard — Sıfır Hata Matematiksel Fiyat Koruması', () => {
         expect(normalizeQrUrl('https://instagram.com/dukkanadi')).toBe('https://instagram.com/dukkanadi');
         expect(isDefaultQrUrl('https://instagram.com/dukkanadi')).toBe(false);
         expect(normalizeQrUrl('javascript:alert(1)')).toBe(DEFAULT_QR_URL);
+    });
+
+    it('IEEE-754 sınır değerlerinde roundHalfUp (35.855 -> 35.86), boş ürün adı engeli ve displayFontSize (70..160) kısıtlaması sıfır hatayla çalışır', () => {
+        expect(roundHalfUp(35.855, 2)).toBe(35.86);
+        expect(roundHalfUp(1.005, 2)).toBe(1.01);
+        expect(roundHalfUp(97500.004, 2)).toBe(97500);
+        expect(validateRateRow({ name: '', buy: '5900', sell: '6200' }).valid).toBe(false);
+        expect(validateRateRow({ name: '   ', buy: '5900', sell: '6200' }).valid).toBe(false);
+        expect(clampDisplayFontSize(50)).toBe(70);
+        expect(clampDisplayFontSize(200)).toBe(160);
+        expect(clampDisplayFontSize(105)).toBe(105);
     });
 });

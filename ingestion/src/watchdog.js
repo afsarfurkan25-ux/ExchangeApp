@@ -27,7 +27,11 @@ function hasRequiredEnv() {
     if (fs.existsSync(envPath)) {
         const parsed = dotenv.parse(fs.readFileSync(envPath, 'utf8'));
         for (const [k, v] of Object.entries(parsed)) {
-            if (v) process.env[k] = v;
+            if (v) {
+                process.env[k] = v;
+            } else {
+                delete process.env[k];
+            }
         }
     }
     // Kapalıçarşı HAS + Bankalararası ONS açık beslemesi dış API anahtarı olmadan doğrudan çalışır

@@ -43,6 +43,12 @@ export function clampProductColWidth(val: unknown): number {
     return Math.min(55, Math.max(26, Math.round(n * 2) / 2));
 }
 
+export function clampDisplayFontSize(val: unknown): number {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return 100;
+    return Math.min(160, Math.max(70, Math.round(n)));
+}
+
 export interface MemberRateOverride {
     customBuy?: string | null;
     customSell?: string | null;
@@ -207,9 +213,11 @@ export function parseTurkishPrice(val: string | number | null | undefined): numb
     return Number.isFinite(parsed) ? parsed : null;
 }
 
-function roundHalfUp(num: number, decimals = 2): number {
+export function roundHalfUp(num: number, decimals = 2): number {
+    if (!Number.isFinite(num) || num === 0) return 0;
     const factor = 10 ** decimals;
-    return Math.round((num + Number.EPSILON) * factor) / factor;
+    const scaled = Number((Math.abs(num) * factor).toPrecision(15));
+    return Math.sign(num) * (Math.round(scaled) / factor);
 }
 
 export function formatSafePrice(num: number, decimals = 2): string {
@@ -307,7 +315,11 @@ export interface RateValidationResult {
  * - Allows sell to be empty / null (e.g. 18K / 14K scrap buy-only items); when sell IS provided, enforces > 0 and buy <= sell
  */
 export function validateRateRow(rate: { name: string; buy: string | number; sell?: string | number | null }): RateValidationResult {
-    const label = rate.name?.trim() || 'İsimsiz Ürün';
+    const trimmedName = typeof rate.name === 'string' ? rate.name.trim() : '';
+    if (!trimmedName) {
+        return { valid: false, error: 'Ürün adı boş bırakılamaz.' };
+    }
+    const label = trimmedName;
     const buyNum = parseTurkishPrice(rate.buy);
 
     if (buyNum === null || !Number.isFinite(buyNum)) {
@@ -533,6 +545,9 @@ export function resolveZeroMarginLiveSymbol(
     rate: Pick<Rate, 'name' | 'liveSymbol' | 'isManual'>,
     isApiMode: boolean
 ): 'HAS' | 'ONS' | null {
+    if (rate.isManual) {
+        return null;
+    }
     const normalizedName = (rate.name || '')
         .trim()
         .toLocaleUpperCase('tr-TR')
@@ -546,7 +561,7 @@ export function resolveZeroMarginLiveSymbol(
     }
 
     const sym = (rate.liveSymbol || '').trim().toUpperCase();
-    if (!rate.isManual && isApiMode && (sym === 'HAS' || sym === 'ONS')) {
+    if (isApiMode && (sym === 'HAS' || sym === 'ONS')) {
         return sym;
     }
 

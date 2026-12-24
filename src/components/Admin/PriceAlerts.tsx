@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import './PriceAlerts.css';
 import type { LiveMarketRate } from '../../context/ExchangeContext';
 import { useExchange } from '../../hooks/useExchange';
+import { parseTurkishPrice } from '../../utils/priceGuard';
 
 interface PriceAlertsProps {
     /** Ingestion servisinin yazdığı ham piyasa kotaları (live_rates tablosu). */
@@ -23,6 +24,7 @@ interface Alarm {
 
 interface AlarmLogItem {
     name: string;
+    unit: '₺' | '$';
     direction: 'up' | 'down';
     prev: number;
     current: number;
@@ -44,6 +46,7 @@ interface ProductInfo {
 
 interface PopupAlarmItem {
     name: string;
+    unit: '₺' | '$';
     icon: string;
     direction: 'up' | 'down';
     prev: number;
@@ -70,7 +73,7 @@ const PriceAlerts: React.FC<PriceAlertsProps> = ({ liveRates, lastUpdate, error 
     const [prices, setPrices] = useState<{ [key: string]: ProductInfo }>({});
     const [alarms, setAlarms] = useState<Alarm[]>(() => {
         try {
-            const savedAlarms = localStorage.getItem(alarmStorageKey) ?? localStorage.getItem('price_alarms');
+            const savedAlarms = localStorage.getItem(alarmStorageKey);
             if (savedAlarms) {
                 const parsed = JSON.parse(savedAlarms) as StoredAlarmRaw[];
                 if (Array.isArray(parsed)) {
@@ -161,10 +164,11 @@ const PriceAlerts: React.FC<PriceAlertsProps> = ({ liveRates, lastUpdate, error 
 
         const thresh = (direction === 'up' ? alarm.threshUp : alarm.threshDown) || 0;
         const icon = direction === 'up' ? '📈' : '📉';
-        const msg = `${pr.name} ${direction === 'up' ? '▲ üst eşiği' : '▼ alt eşiği'} geçti: ₺${thresh.toLocaleString('tr-TR')}`;
+        const msg = `${pr.name} ${direction === 'up' ? '▲ üst eşiği' : '▼ alt eşiği'} geçti: ${pr.unit}${thresh.toLocaleString('tr-TR')}`;
 
         setAlarmLog(prev => [{
             name: pr.name,
+            unit: pr.unit,
             direction,
             prev: pr.prev!,
             current: pr.current,
@@ -184,6 +188,7 @@ const PriceAlerts: React.FC<PriceAlertsProps> = ({ liveRates, lastUpdate, error 
         if (alarm.notifs.includes('popup')) {
             setPopupQueue(prev => [...prev, {
                 name: pr.name,
+                unit: pr.unit,
                 icon: direction === 'up' ? '📈' : '📉',
                 direction,
                 prev: pr.prev!,
@@ -332,10 +337,18 @@ const PriceAlerts: React.FC<PriceAlertsProps> = ({ liveRates, lastUpdate, error 
             return;
         }
 
-        const u = parseFloat(threshUp);
-        const d = parseFloat(threshDown);
+        const rawUp = threshUp.trim();
+        const rawDown = threshDown.trim();
+        const u = rawUp ? parseTurkishPrice(rawUp) : null;
+        const d = rawDown ? parseTurkishPrice(rawDown) : null;
 
-        if (isNaN(u) && isNaN(d)) {
+        if ((rawUp && (u === null || u <= 0)) || (rawDown && (d === null || d <= 0)) || (u === null && d === null)) {
+            setIsShaking('thresh-up');
+            setTimeout(() => setIsShaking(null), 400);
+            return;
+        }
+        if (u !== null && d !== null && u <= d) {
+            alert('Üst eşik değeri alt eşik değerinden büyük olmalıdır.');
             setIsShaking('thresh-up');
             setTimeout(() => setIsShaking(null), 400);
             return;
@@ -344,8 +357,8 @@ const PriceAlerts: React.FC<PriceAlertsProps> = ({ liveRates, lastUpdate, error 
         const newAlarm: Alarm = {
             id: Date.now(),
             key: selectedProduct,
-            threshUp: isNaN(u) ? null : u,
-            threshDown: isNaN(d) ? null : d,
+            threshUp: u,
+            threshDown: d,
             notifs: [...notifTypes],
             active: true,
             createdAt: new Date(),
@@ -420,20 +433,20 @@ const PriceAlerts: React.FC<PriceAlertsProps> = ({ liveRates, lastUpdate, error 
                                 <h4 className="pa-popup-title">{currentPopup.name} Alarm!</h4>
                                 <div className="pa-popup-sub">
                                     {currentPopup.direction === 'up'
-                                        ? `▲ Üst eşik ₺${currentPopup.thresh.toLocaleString('tr-TR')} geçildi`
-                                        : `▼ Alt eşik ₺${currentPopup.thresh.toLocaleString('tr-TR')} altına indi`}
+                                        ? `▲ Üst eşik ${currentPopup.unit}${currentPopup.thresh.toLocaleString('tr-TR')} geçildi`
+                                        : `▼ Alt eşik ${currentPopup.unit}${currentPopup.thresh.toLocaleString('tr-TR')} altına indi`}
                                 </div>
                             </div>
                         </div>
                         <div className="pa-popup-price-row">
                             <div className="pa-popup-price-box old">
                                 <div className="pa-popup-price-label">Önceki Fiyat</div>
-                                <div className="pa-popup-price-val">₺{currentPopup.prev.toLocaleString('tr-TR', { minimumFractionDigits: 2 })}</div>
+                                <div className="pa-popup-price-val">{currentPopup.unit}{currentPopup.prev.toLocaleString('tr-TR', { minimumFractionDigits: 2 })}</div>
                             </div>
                             <div className={`pa-popup-price-box ${currentPopup.direction === 'up' ? 'new-up' : 'new-down'}`}>
                                 <div className="pa-popup-price-label">Şu Anki Fiyat</div>
                                 <div className={`pa-popup-price-val ${currentPopup.direction === 'up' ? 'green' : 'red'}`}>
-                                    ₺{currentPopup.current.toLocaleString('tr-TR', { minimumFractionDigits: 2 })}
+                                    {currentPopup.unit}{currentPopup.current.toLocaleString('tr-TR', { minimumFractionDigits: 2 })}
                                 </div>
                             </div>
                         </div>
@@ -610,9 +623,9 @@ const PriceAlerts: React.FC<PriceAlertsProps> = ({ liveRates, lastUpdate, error 
                                         <div key={idx} className="pa-log-item">
                                             <div className="pa-log-time">{log.time.toLocaleTimeString('tr-TR')}</div>
                                             <div className="pa-log-icon">{log.direction === 'up' ? '📈' : '📉'}</div>
-                                            <div className="pa-log-text"><strong>{log.name}</strong> eşik aşıldı (₺{log.thresh.toLocaleString('tr-TR')})</div>
+                                            <div className="pa-log-text"><strong>{log.name}</strong> eşik aşıldı ({log.unit}{log.thresh.toLocaleString('tr-TR')})</div>
                                             <div className={`pa-log-val ${log.direction === 'up' ? 'up' : 'down'}`}>
-                                                ₺{log.current.toLocaleString('tr-TR', { minimumFractionDigits: 2 })}
+                                                {log.unit}{log.current.toLocaleString('tr-TR', { minimumFractionDigits: 2 })}
                                             </div>
                                         </div>
                                     ))
@@ -655,13 +668,14 @@ const PriceAlerts: React.FC<PriceAlertsProps> = ({ liveRates, lastUpdate, error 
                                             </div>
                                             <div className="pa-threshold-group">
                                                 <input
-                                                    type="number"
+                                                    type="text"
+                                                    inputMode="decimal"
                                                     className={`pa-threshold-input up ${isShaking === 'thresh-up' ? 'pa-shake-anim' : ''}`}
                                                     placeholder="örn: 8000"
                                                     value={threshUp}
                                                     onChange={e => setThreshUp(e.target.value)}
                                                 />
-                                                <span className="pa-threshold-currency">₺</span>
+                                                <span className="pa-threshold-currency">{prices[selectedProduct]?.unit ?? '₺'}</span>
                                             </div>
                                         </div>
                                         <div>
@@ -671,13 +685,14 @@ const PriceAlerts: React.FC<PriceAlertsProps> = ({ liveRates, lastUpdate, error 
                                             </div>
                                             <div className="pa-threshold-group">
                                                 <input
-                                                    type="number"
+                                                    type="text"
+                                                    inputMode="decimal"
                                                     className="pa-threshold-input down"
                                                     placeholder="örn: 7000"
                                                     value={threshDown}
                                                     onChange={e => setThreshDown(e.target.value)}
                                                 />
-                                                <span className="pa-threshold-currency">₺</span>
+                                                <span className="pa-threshold-currency">{prices[selectedProduct]?.unit ?? '₺'}</span>
                                             </div>
                                         </div>
                                     </div>
@@ -722,14 +737,15 @@ const PriceAlerts: React.FC<PriceAlertsProps> = ({ liveRates, lastUpdate, error 
                                 ) : (
                                     alarms.map(alarm => {
                                         const pInfo = prices[alarm.key];
+                                        const alarmUnit = pInfo?.unit ?? (alarm.key === 'ONS' ? '$' : '₺');
                                         return (
                                             <div key={alarm.id} className={`pa-alarm-item ${alarm.lastTriggered ? 'triggered' : ''}`}>
                                                 <div className="pa-ai-icon">{alarm.active ? '🔔' : '🔕'}</div>
                                                 <div className="pa-ai-body">
                                                     <div className="pa-ai-name">{pInfo?.name || alarm.key}</div>
                                                     <div className="pa-ai-thresholds">
-                                                        {alarm.threshUp && <span className="pa-ai-thresh up">▲ ₺{alarm.threshUp.toLocaleString('tr-TR')}</span>}
-                                                        {alarm.threshDown && <span className="pa-ai-thresh down">▼ ₺{alarm.threshDown.toLocaleString('tr-TR')}</span>}
+                                                        {alarm.threshUp && <span className="pa-ai-thresh up">▲ {alarmUnit}{alarm.threshUp.toLocaleString('tr-TR')}</span>}
+                                                        {alarm.threshDown && <span className="pa-ai-thresh down">▼ {alarmUnit}{alarm.threshDown.toLocaleString('tr-TR')}</span>}
                                                     </div>
                                                     <div className="pa-ai-notifs">
                                                         {alarm.notifs.map(n => ({ push: '🔔', sound: '🔊', popup: '💬', flash: '✨' }[n as 'push' | 'sound' | 'popup' | 'flash'] || n)).join(' ')}

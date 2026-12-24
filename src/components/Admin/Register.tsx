@@ -1,10 +1,12 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, Link, Navigate } from 'react-router-dom';
 import { supabase } from '../../supabaseClient';
+import { useExchange } from '../../hooks/useExchange';
 import { validateEmail, validatePasswordStrength, hashPasswordBcrypt } from '../../utils/validation';
 
 const Register: React.FC = () => {
     const navigate = useNavigate();
+    const { currentUser, isAuthChecking } = useExchange();
     const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     useEffect(() => {
@@ -54,7 +56,7 @@ const Register: React.FC = () => {
         }
 
         const trimmedEmail = email.trim();
-        if (trimmedEmail && !validateEmail(trimmedEmail)) {
+        if (trimmedEmail && (trimmedEmail.toLowerCase().endsWith('@kurmatik.local') || !validateEmail(trimmedEmail))) {
             setError('E-posta alanı isteğe bağlıdır; doldurursanız geçerli bir e-posta adresi girin veya boş bırakın.');
             return;
         }
@@ -220,6 +222,10 @@ const Register: React.FC = () => {
             setIsLoading(false);
         }
     };
+
+    if (!isAuthChecking && currentUser) {
+        return <Navigate to={currentUser.role === 'Admin' || currentUser.role === 'Yönetici' ? '/admin' : '/panel'} replace />;
+    }
 
     return (
         <div style={{

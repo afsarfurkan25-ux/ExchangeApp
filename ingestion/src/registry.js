@@ -114,11 +114,15 @@ export class Registry {
             if (prev.source !== quote.source) {
                 log.info(`Kaynak değişti ${quote.symbol}: ${prev.source} -> ${quote.source}`);
             }
-            // Değer ve bayatlık aynıysa DB yazması tetikleme AMA received_at zamanını tazele!
+            // Değer ve bayatlık aynıysa DB yazması tetikleme AMA received_at, source ve change_pct alanlarını tazele!
             // Aksi halde fiyatı 60 sn sabit kalan canlı sembol yanlışlıkla is_stale=true/false dalgalanmasına girer.
             if (prev.bid === quote.bid && prev.ask === quote.ask && prev.is_stale === quote.is_stale) {
                 prev.received_at = nowIso;
+                prev.source = quote.source;
                 if (quote.fetched_at) prev.fetched_at = quote.fetched_at;
+                if (quote.change_pct !== undefined && quote.change_pct !== null) {
+                    prev.change_pct = quote.change_pct;
+                }
                 return false;
             }
         }

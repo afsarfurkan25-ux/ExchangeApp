@@ -105,10 +105,12 @@ const RateTableView: React.FC<RateTableViewProps> = React.memo(({
     const colDragCleanupRef = useRef<(() => void) | null>(null);
     const previousRatesRef = useRef<{ [key: string]: { buy: string; sell: string } }>({});
     const [flashStates, setFlashStates] = useState<{ [key: string]: { buy?: 'up' | 'down'; sell?: 'up' | 'down' } }>({});
-    const settledUpdatesCountRef = useRef(0);
+    const hasSeededInitialRef = useRef(false);
+    const mountedAtRef = useRef<number>(0);
     const clearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     useEffect(() => {
+        mountedAtRef.current = Date.now();
         return () => {
             if (clearTimerRef.current) clearTimeout(clearTimerRef.current);
             if (colDragCleanupRef.current) colDragCleanupRef.current();
@@ -150,13 +152,18 @@ const RateTableView: React.FC<RateTableViewProps> = React.memo(({
     }, [onProductColResize]);
 
     useEffect(() => {
-        // İlk açılışta (varsayılan -> önbellek -> ilk ağ verisi geçişinde) ekranın parlayıp sönmesini önle;
-        // yalnızca ekran oturduktan sonra gerçek bir kur değişimi geldiğinde ilgili hücreyi vurgula
-        if (settledUpdatesCountRef.current < 2) {
-            settledUpdatesCountRef.current += 1;
+        // İlk açılış dönemindeki (ilk 3.5 sn içinde varsayılan -> önbellek -> ağ geçişleri) 15 satır toplu flaşını kesin engelle;
+        // yalnızca ekran oturduktan sonra gelen gerçek fiyat değişimlerinde sadece değişen hücreyi vurgula.
+        const isWithinBootGrace = !hasSeededInitialRef.current
+            || (mountedAtRef.current > 0 && Date.now() - mountedAtRef.current < 3500);
+        if (isWithinBootGrace) {
+            hasSeededInitialRef.current = true;
             const initial: { [key: string]: { buy: string; sell: string } } = {};
             rates.forEach(rate => {
-                initial[rate.name] = { buy: rate.buy, sell: rate.sell };
+                const safeName = (rate.name || '').trim();
+                if (safeName) {
+                    initial[safeName] = { buy: rate.buy, sell: rate.sell };
+                }
             });
             previousRatesRef.current = initial;
             return;
@@ -165,24 +172,29 @@ const RateTableView: React.FC<RateTableViewProps> = React.memo(({
         const newFlashStates: { [key: string]: { buy?: 'up' | 'down'; sell?: 'up' | 'down' } } = {};
 
         rates.forEach(rate => {
-            const prev = previousRatesRef.current[rate.name];
+            const safeName = (rate.name || '').trim();
+            if (!safeName) return;
+            const prev = previousRatesRef.current[safeName];
             if (prev) {
                 if (rate.buy !== prev.buy) {
                     const curBuy = parseTurkishPrice(rate.buy) ?? 0;
                     const prvBuy = parseTurkishPrice(prev.buy) ?? 0;
-                    newFlashStates[rate.name] = { ...newFlashStates[rate.name], buy: curBuy > prvBuy ? 'up' : 'down' };
+                    newFlashStates[safeName] = { ...newFlashStates[safeName], buy: curBuy > prvBuy ? 'up' : 'down' };
                 }
                 if (rate.sell !== prev.sell && !isEmptySellValue(rate.sell) && !isEmptySellValue(prev.sell)) {
                     const curSell = parseTurkishPrice(rate.sell) ?? 0;
                     const prvSell = parseTurkishPrice(prev.sell) ?? 0;
-                    newFlashStates[rate.name] = { ...newFlashStates[rate.name], sell: curSell > prvSell ? 'up' : 'down' };
+                    newFlashStates[safeName] = { ...newFlashStates[safeName], sell: curSell > prvSell ? 'up' : 'down' };
                 }
             }
         });
 
         const newPrevious: { [key: string]: { buy: string; sell: string } } = {};
         rates.forEach(rate => {
-            newPrevious[rate.name] = { buy: rate.buy, sell: rate.sell };
+            const safeName = (rate.name || '').trim();
+            if (safeName) {
+                newPrevious[safeName] = { buy: rate.buy, sell: rate.sell };
+            }
         });
         previousRatesRef.current = newPrevious;
 
@@ -278,14 +290,17 @@ const RateTableView: React.FC<RateTableViewProps> = React.memo(({
                     <tbody>
                         {goldRates.map((rate, index) => {
                             const nextRate = goldRates[index + 1];
-                            const curNorm = rate.name.trim().toLocaleLowerCase('tr-TR');
+                            const safeName = (rate.name || '').trim();
+                            const curNorm = safeName.toLocaleLowerCase('tr-TR');
                             const isThickAyarDivider = Boolean(nextRate) && curNorm.includes('14 ayar');
+                            const rowFlash = flashStates[safeName];
                             return (
                                 <RateRow
-                                    key={rate.id ?? `gold-${rate.name}-${index}`}
+                                    key={rate.id ?? `gold-${safeName}-${index}`}
                                     rate={rate}
                                     rowIndex={index}
-                                    flashStates={flashStates}
+                                    buyFlash={rowFlash?.buy}
+                                    sellFlash={rowFlash?.sell}
                                     fontScale={fontScale}
                                     thickDividerBottom={isThickAyarDivider}
                                 />
@@ -301,9 +316,20 @@ const RateTableView: React.FC<RateTableViewProps> = React.memo(({
                                 }} />
                             </tr>
                         )}
-                        {currencyRates.map((rate, index) => (
-                            <RateRow key={rate.id ?? `curr-${rate.name}-${index}`} rate={rate} rowIndex={goldRates.length + index} flashStates={flashStates} fontScale={fontScale} />
-                        ))}
+                        {currencyRates.map((rate, index) => {
+                            const safeName = (rate.name || '').trim();
+                            const rowFlash = flashStates[safeName];
+                            return (
+                                <RateRow
+                                    key={rate.id ?? `curr-${safeName}-${index}`}
+                                    rate={rate}
+                                    rowIndex={goldRates.length + index}
+                                    buyFlash={rowFlash?.buy}
+                                    sellFlash={rowFlash?.sell}
+                                    fontScale={fontScale}
+                                />
+                            );
+                        })}
                     </tbody>
                 </table>
             </div>
@@ -313,14 +339,16 @@ const RateTableView: React.FC<RateTableViewProps> = React.memo(({
 
 const THICK_DIVIDER_BORDER = '5px solid #F5D56E';
 
-const RateRow: React.FC<{
+const RateRow = React.memo<{
     rate: Rate;
     rowIndex: number;
-    flashStates: Record<string, { buy?: 'up' | 'down'; sell?: 'up' | 'down' }>;
+    buyFlash?: 'up' | 'down';
+    sellFlash?: 'up' | 'down';
     fontScale: number;
     thickDividerBottom?: boolean;
-}> = ({ rate, rowIndex, flashStates, fontScale, thickDividerBottom = false }) => {
-    const { icon, iconClass } = getCurrencyIcon(rate.name);
+}>(({ rate, rowIndex, buyFlash, sellFlash, fontScale, thickDividerBottom = false }) => {
+    const safeName = (rate.name || '').trim();
+    const { icon, iconClass } = getCurrencyIcon(safeName);
     const iconCharLen = Array.from(icon).length;
     const iconFontSize =
         iconCharLen >= 2 && icon.includes('½')
@@ -328,7 +356,6 @@ const RateRow: React.FC<{
             : iconCharLen >= 2
                 ? 'clamp(10.5px, 1.62vh, 17.5px)'
                 : 'clamp(12px, 1.88vh, 20px)';
-    const flash = flashStates[rate.name] || {};
     const hasSell = !isEmptySellValue(rate.sell);
     const isEvenRow = rowIndex % 2 === 0;
     // Yarı saydam rgba katman birleştirme yerine tam opak renkler — düşük RAM'li Smart TV GPU'larında titremeyi önler
@@ -384,21 +411,21 @@ const RateRow: React.FC<{
                         overflow: 'hidden',
                         textOverflow: 'ellipsis',
                         whiteSpace: 'nowrap',
-                    }}>{rate.name}</span>
+                    }}>{safeName}</span>
                 </div>
             </td>
             <td style={{
                 ...tdStyle,
                 ...tdCenterStyle,
                 borderBottom: rowBottomBorder,
-                background: isEvenRow ? 'rgba(212, 167, 49, 0.05)' : 'rgba(212, 167, 49, 0.088)',
+                backgroundColor: isEvenRow ? 'rgba(212, 167, 49, 0.05)' : 'rgba(212, 167, 49, 0.088)',
                 fontFamily: "'Times New Roman', Times, serif",
                 fontSize: `calc(clamp(15px, 2.7vh, 28px) * ${fontScale})`,
                 lineHeight: 1.08,
                 fontWeight: 900,
                 letterSpacing: '0.4px',
                 color: '#F5D56E'
-            }} className={`rt-td rt-cell rt-val ${flash.buy ? `flash-${flash.buy}` : ''}`}>
+            }} className={`rt-td rt-cell rt-val ${buyFlash ? `flash-${buyFlash}` : ''}`}>
                 {formatDisplayPrice(rate.buy)}
             </td>
             <td style={{
@@ -406,19 +433,19 @@ const RateRow: React.FC<{
                 ...tdCenterStyle,
                 borderBottom: rowBottomBorder,
                 borderRight: 'none',
-                background: isEvenRow ? 'rgba(34, 197, 94, 0.05)' : 'rgba(34, 197, 94, 0.088)',
+                backgroundColor: isEvenRow ? 'rgba(34, 197, 94, 0.05)' : 'rgba(34, 197, 94, 0.088)',
                 fontFamily: "'Times New Roman', Times, serif",
                 fontSize: `calc(clamp(15px, 2.7vh, 28px) * ${fontScale})`,
                 lineHeight: 1.08,
                 fontWeight: 900,
                 letterSpacing: '0.4px',
                 color: '#4ADE80'
-            }} className={`rt-td rt-cell rt-cell-last rt-val ${flash.sell ? `flash-${flash.sell}` : ''}`}>
+            }} className={`rt-td rt-cell rt-cell-last rt-val ${sellFlash ? `flash-${sellFlash}` : ''}`}>
                 {hasSell ? formatDisplayPrice(rate.sell) : ''}
             </td>
         </tr>
     );
-};
+});
 
 const CELL_BORDER = '1px solid rgba(212, 167, 49, 0.5)';
 

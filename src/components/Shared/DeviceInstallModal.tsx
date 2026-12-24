@@ -30,9 +30,7 @@ const DeviceInstallModal: React.FC<DeviceInstallModalProps> = ({ isOpen, onClose
             style={{
                 position: 'fixed',
                 inset: 0,
-                background: 'rgba(5, 8, 18, 0.82)',
-                backdropFilter: 'blur(8px)',
-                WebkitBackdropFilter: 'blur(8px)',
+                background: 'rgba(5, 8, 18, 0.92)',
                 zIndex: 10060,
                 display: 'flex',
                 alignItems: 'center',

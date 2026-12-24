@@ -3,6 +3,12 @@
  *
  * Dış MP3/CDN bağımlılığı olmadan saf Web Audio API ile parlak metalik para/kasa zili üretir.
  * Çevrimdışı modda, Android TV WebView'da, Electron PC Kiosk'ta ve Web tarayıcılarında %100 çalışır.
+ *
+ * HDMI Ses/Görüntü Senkron Koruması:
+ * Zil çalmayı bitirdikten 2.5 sn sonra AudioContext otomatik olarak 'suspended' (uyku) durumuna
+ * alınır ve tüm Oscillator/Gain düğümleri disconnect edilir. Böylece Android TV AudioFlinger'ın
+ * 7/24 HDMI üzerinden sıfır PCM akışı basıp HDMI-ARC/TMDS sinyal düşmesi (1-2 sn siyah ekran)
+ * yaratması kesin olarak engellenir.
  */
 
 type WebkitWindow = Window & {
@@ -11,6 +17,7 @@ type WebkitWindow = Window & {
 
 let sharedAudioCtx: AudioContext | null = null;
 let unlockListenersBound = false;
+let autoSuspendTimer: ReturnType<typeof setTimeout> | null = null;
 let lastChimeTimestampMs = 0;
 const playedBatchIds = new Set<string>();
 
@@ -24,28 +31,68 @@ function getOrCreateAudioContext(): AudioContext | null {
     return sharedAudioCtx;
 }
 
+function scheduleAutoSuspend(ctx: AudioContext): void {
+    if (autoSuspendTimer) {
+        clearTimeout(autoSuspendTimer);
+    }
+    autoSuspendTimer = setTimeout(() => {
+        autoSuspendTimer = null;
+        try {
+            if (ctx.state === 'running' && typeof ctx.suspend === 'function') {
+                ctx.suspend().catch(() => {});
+            }
+        } catch {
+            // ignore
+        }
+    }, 2500);
+}
+
 /**
- * Tarayıcıların otomatik ses (autoplay) kısıtını ilk kullanıcı etkileşiminde sessizce açar.
- * (Android TV APK ve Electron Kiosk'ta zaten native olarak açık gelir.)
+ * Tarayıcıların otomatik ses (autoplay) kısıtını ilk kullanıcı etkileşiminde bir kez açar,
+ * ardından dinleyicileri hemen kaldırır ve HDMI ses hattını meşgul etmemek için uykuya alır.
  */
 export function initAudioUnlockListeners(): void {
     if (typeof window === 'undefined' || unlockListenersBound) return;
     unlockListenersBound = true;
 
-    const unlock = () => {
+    const cleanup = () => {
+        window.removeEventListener('pointerdown', unlock);
+        window.removeEventListener('keydown', unlock);
+        window.removeEventListener('touchstart', unlock);
+    };
+
+    function unlock() {
+        cleanup();
         try {
             const ctx = getOrCreateAudioContext();
             if (ctx && ctx.state === 'suspended') {
-                ctx.resume().catch(() => {});
+                ctx.resume()
+                    .then(() => scheduleAutoSuspend(ctx))
+                    .catch(() => {});
             }
         } catch {
             // ignore
         }
-    };
+    }
 
     window.addEventListener('pointerdown', unlock, { passive: true });
     window.addEventListener('keydown', unlock, { passive: true });
     window.addEventListener('touchstart', unlock, { passive: true });
+}
+
+function attachSafeCleanup(osc: OscillatorNode, gain: GainNode): void {
+    osc.onended = () => {
+        try {
+            osc.disconnect();
+        } catch {
+            // ignore
+        }
+        try {
+            gain.disconnect();
+        } catch {
+            // ignore
+        }
+    };
 }
 
 function scheduleBellTone(
@@ -55,7 +102,6 @@ function scheduleBellTone(
     durationSec: number,
     peakGain: number
 ) {
-    // Parlak banka / para yattı çanı harmonikleri (temel + oktav + metalik çan üst tonu)
     const partials: Array<{ ratio: number; weight: number; decayRatio: number }> = [
         { ratio: 1.0, weight: 1.0, decayRatio: 1.0 },
         { ratio: 2.0, weight: 0.45, decayRatio: 0.72 },
@@ -78,6 +124,7 @@ function scheduleBellTone(
 
         osc.connect(gain);
         gain.connect(ctx.destination);
+        attachSafeCleanup(osc, gain);
 
         osc.start(startTime);
         osc.stop(startTime + partialDuration + 0.02);
@@ -85,7 +132,6 @@ function scheduleBellTone(
 }
 
 function scheduleCoinShimmer(ctx: AudioContext, startTime: number) {
-    // İlk 45ms: madeni para şıkırtısı ("ka-" kısmı)
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'triangle';
@@ -98,6 +144,7 @@ function scheduleCoinShimmer(ctx: AudioContext, startTime: number) {
 
     osc.connect(gain);
     gain.connect(ctx.destination);
+    attachSafeCleanup(osc, gain);
 
     osc.start(startTime);
     osc.stop(startTime + 0.055);
@@ -121,7 +168,7 @@ export function claimNewBatchNotification(batchId?: string | null): boolean {
 }
 
 /**
- * "Para Yattı / Ka-Ching" çift vuruşlu parlak zil sesini çalar.
+ * "Para Yattı / Ka-Ching" çift vuruşlu parlak zil sesini çalar ve bitiminde HDMI ses kanalını serbest bırakır.
  */
 export function playPriceUpdateChime(options?: { force?: boolean }): boolean {
     const force = Boolean(options?.force);
@@ -149,6 +196,7 @@ export function playPriceUpdateChime(options?: { force?: boolean }): boolean {
         scheduleBellTone(ctx, t0 + 0.175, 1318.51, 1.05, 0.32);
         scheduleBellTone(ctx, t0 + 0.185, 1661.22, 0.75, 0.11);
 
+        scheduleAutoSuspend(ctx);
         return true;
     } catch {
         return false;

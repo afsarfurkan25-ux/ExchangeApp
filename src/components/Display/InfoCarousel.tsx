@@ -97,7 +97,6 @@ const InfoCarouselView: React.FC<{
     const chartItemsConfig = displaySettings?.chartItems;
     const [currentSlide, setCurrentSlide] = useState(0);
     const [liveRingBuffer, setLiveRingBuffer] = useState<Record<string, HistoryPoint[]>>(loadPersistedRing);
-    const [prevDisplayRates, setPrevDisplayRates] = useState(displayRates);
     const [chartEl, setChartEl] = useState<HTMLDivElement | null>(null);
     const [chartSize, setChartSize] = useState<{ w: number; h: number }>({ w: 260, h: 280 });
 
@@ -119,29 +118,29 @@ const InfoCarouselView: React.FC<{
         return () => ro.disconnect();
     }, [chartEl]);
 
-    // Oturumsuz TV vitrinlerinde dahi gelen gerçek kur değişimlerini kalıcı 24 noktalık halkada biriktir
-    if (prevDisplayRates !== displayRates) {
-        setPrevDisplayRates(displayRates);
-        let changed = false;
+    // Oturumsuz TV vitrinlerinde dahi gelen gerçek kur değişimlerini render dışındaki güvenli efektte 24 noktalık halkada biriktir
+    useEffect(() => {
         const stampMs = lastUpdated instanceof Date ? lastUpdated.getTime() : 0;
         const nowLabel = stampMs > 0 ? formatTrShortTime(stampMs) : 'Canlı';
-        const nextRing: Record<string, HistoryPoint[]> = { ...liveRingBuffer };
-
-        for (const r of displayRates) {
-            if (!r.name || r.isVisible === false || isEmptySellValue(r.sell)) continue;
-            const sellVal = parseTurkishPrice(r.sell) ?? 0;
-            if (sellVal <= 0) continue;
-            const existing = nextRing[r.name] ?? [];
-            if (existing.length === 0 || existing[existing.length - 1].price !== sellVal) {
-                nextRing[r.name] = [...existing, { price: sellVal, label: nowLabel }].slice(-24);
-                changed = true;
-            }
-        }
-
-        if (changed) {
-            setLiveRingBuffer(nextRing);
-        }
-    }
+        const timer = setTimeout(() => {
+            setLiveRingBuffer((prev) => {
+                let changed = false;
+                const nextRing: Record<string, HistoryPoint[]> = { ...prev };
+                for (const r of displayRates) {
+                    if (!r.name || r.isVisible === false || isEmptySellValue(r.sell)) continue;
+                    const sellVal = parseTurkishPrice(r.sell) ?? 0;
+                    if (sellVal <= 0) continue;
+                    const existing = nextRing[r.name] ?? [];
+                    if (existing.length === 0 || existing[existing.length - 1].price !== sellVal) {
+                        nextRing[r.name] = [...existing, { price: sellVal, label: nowLabel }].slice(-24);
+                        changed = true;
+                    }
+                }
+                return changed ? nextRing : prev;
+            });
+        }, 0);
+        return () => clearTimeout(timer);
+    }, [displayRates, lastUpdated]);
 
     // 7/24 Stabilizasyon (Madde 5): TV flash hafızasını yormamak ve ana iş parçacığını tutmamak için 30 sn gecikmeli (debounced) yazım
     useEffect(() => {
@@ -268,7 +267,7 @@ const InfoCarouselView: React.FC<{
     const slide = slides[safeSlideIndex];
     if (!slide) return null;
 
-    const renderChart = (pts: HistoryPoint[], changeVal: number, slideIdx: number) => {
+    const renderChart = (pts: HistoryPoint[], changeVal: number) => {
         const width = chartSize.w;
         const height = chartSize.h;
         const values = pts.map((p) => p.price);
@@ -308,7 +307,8 @@ const InfoCarouselView: React.FC<{
         const fillD = `${pathD} L ${lastPt.x.toFixed(1)} ${(pad.top + chartH).toFixed(1)} L ${firstPt.x.toFixed(1)} ${(pad.top + chartH).toFixed(1)} Z`;
 
         const lineColor = changeVal > 0 ? '#22C55E' : changeVal < 0 ? '#F87171' : '#F5D56E';
-        const gradId = `tvChartGrad-${slideIdx}`;
+        // 3 sabit SVG gradyan kimliği: 7sn slayt değişiminde gradyan ID yeniden yaratılmadığı için 1 karelik siyah dolgu flaşı sıfırlanır!
+        const gradId = changeVal > 0 ? 'tvChartGradUp' : changeVal < 0 ? 'tvChartGradDown' : 'tvChartGradFlat';
 
         const yTicks = [0, 0.5, 1].map((t, idx) => ({
             label: yTickStrings[idx],
@@ -325,9 +325,17 @@ const InfoCarouselView: React.FC<{
                 style={{ width: '100%', height: '100%', display: 'block' }}
             >
                 <defs>
-                    <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor={lineColor} stopOpacity="0.32" />
-                        <stop offset="100%" stopColor={lineColor} stopOpacity="0.02" />
+                    <linearGradient id="tvChartGradUp" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="#22C55E" stopOpacity="0.32" />
+                        <stop offset="100%" stopColor="#22C55E" stopOpacity="0.02" />
+                    </linearGradient>
+                    <linearGradient id="tvChartGradDown" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="#F87171" stopOpacity="0.32" />
+                        <stop offset="100%" stopColor="#F87171" stopOpacity="0.02" />
+                    </linearGradient>
+                    <linearGradient id="tvChartGradFlat" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="#F5D56E" stopOpacity="0.32" />
+                        <stop offset="100%" stopColor="#F5D56E" stopOpacity="0.02" />
                     </linearGradient>
                 </defs>
 
@@ -434,19 +442,17 @@ const InfoCarouselView: React.FC<{
                     flexShrink: 0,
                 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '7px', minWidth: 0, flex: 1 }}>
-                        <span style={{ fontSize: 'clamp(16px, min(5.4cqw, 2.35vh), 24px)', flexShrink: 0 }}>{slide.icon}</span>
+                        <span className="carousel-icon-text" style={{ flexShrink: 0 }}>{slide.icon}</span>
                         <div style={{ minWidth: 0 }}>
-                            <div style={{
+                            <div className="carousel-title-text" style={{
                                 fontFamily: "'Playfair Display', Georgia, serif",
-                                fontSize: 'clamp(13px, min(4.6cqw, 2.15vh), 22px)',
                                 fontWeight: 800,
                                 color: '#F5D56E',
                                 whiteSpace: 'nowrap',
                                 overflow: 'hidden',
                                 textOverflow: 'ellipsis',
                             }}>{slide.title}</div>
-                            <div style={{
-                                fontSize: 'clamp(9px, min(2.8cqw, 1.25vh), 12.5px)',
+                            <div className="carousel-subtitle-text" style={{
                                 color: '#94A3B8',
                                 fontFamily: 'var(--font-mono)',
                                 whiteSpace: 'nowrap',
@@ -456,9 +462,8 @@ const InfoCarouselView: React.FC<{
                         </div>
                     </div>
                     <div style={{ textAlign: 'right', flexShrink: 0 }}>
-                        <div style={{
+                        <div className="carousel-price-text" style={{
                             fontFamily: 'var(--font-mono)',
-                            fontSize: 'clamp(14px, min(5cqw, 2.4vh), 24px)',
                             fontWeight: 800,
                             color: '#4ADE80',
                             whiteSpace: 'nowrap',
@@ -483,7 +488,7 @@ const InfoCarouselView: React.FC<{
                         overflow: 'hidden',
                     }}
                 >
-                    {renderChart(slide.points, slide.changeVal, safeSlideIndex)}
+                    {renderChart(slide.points, slide.changeVal)}
                 </div>
             </div>
 
@@ -505,16 +510,17 @@ const InfoCarouselView: React.FC<{
                         aria-label={`${s.title} grafiği`}
                         onClick={() => setCurrentSlide(i)}
                         style={{
-                            width: i === safeSlideIndex ? '16px' : '5px',
+                            width: '12px',
                             height: '5px',
                             borderRadius: '3px',
                             border: 'none',
                             background: i === safeSlideIndex
                                 ? 'linear-gradient(90deg, #D4A731, #F5D56E)'
                                 : 'rgba(148, 163, 184, 0.32)',
+                            transform: i === safeSlideIndex ? 'scaleX(1.3)' : 'scaleX(0.45)',
                             cursor: 'pointer',
                             padding: 0,
-                            transition: 'all 0.25s ease',
+                            transition: 'transform 0.25s ease, opacity 0.25s ease',
                         }}
                     />
                 ))}

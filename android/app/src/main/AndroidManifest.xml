@@ -6,9 +6,9 @@
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
+    <!-- largeHeap="true" kaldırıldı: 1-2GB RAM'li Android TV'lerde C++ Chromium WebView ve GPU VRAM havuzunu boğmaması için -->
     <application
         android:allowBackup="false"
-        android:largeHeap="true"
         android:hardwareAccelerated="true"
         android:usesCleartextTraffic="false"
         android:icon="@mipmap/ic_launcher"
@@ -18,15 +18,15 @@
         android:theme="@style/AppTheme"
         android:banner="@drawable/tv_banner">
 
+        <!-- touchscreen|colorMode|fontScale|layoutDirection|mcc|mnc eklendi: USB kumanda/air-mouse uyku-uyanma ve HDMI renk modu değişimlerinde Activity yıkımını (siyah-beyaz flaş) kesin önler -->
         <activity
-            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation|density"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation|density|touchscreen|colorMode|fontScale|layoutDirection|mcc|mnc"
             android:name=".MainActivity"
             android:label="@string/title_activity_main"
             android:theme="@style/AppTheme.NoActionBarLaunch"
             android:launchMode="singleTask"
             android:screenOrientation="sensorLandscape"
             android:showWhenLocked="true"
-            android:turnScreenOn="true"
             tools:targetApi="27"
             android:exported="true">
 
@@ -38,15 +38,15 @@
 
         </activity>
 
+        <!-- directBootAware="false": WebView veri dizini Credential-Encrypted depolamada olduğundan yalnızca kullanıcı depolaması açıldıktan (BOOT_COMPLETED) sonra güvenle başlatılır -->
         <receiver
             android:name=".BootReceiver"
             android:enabled="true"
             android:exported="true"
-            android:directBootAware="true"
+            android:directBootAware="false"
             tools:targetApi="24">
             <intent-filter android:priority="999">
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.QUICKBOOT_POWERON" />
                 <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
                 <category android:name="android.intent.category.DEFAULT" />

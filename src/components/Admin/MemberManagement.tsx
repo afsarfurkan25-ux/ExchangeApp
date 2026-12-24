@@ -33,6 +33,7 @@ const saveButtonStyle: React.CSSProperties = {
 interface MemberManagementProps {
     localMembers: Member[];
     setLocalMembers: React.Dispatch<React.SetStateAction<Member[]>>;
+    currentUserId?: string | null;
     selectedMemberIds: Set<string>;
     memberSearch: string;
     setMemberSearch: (v: string) => void;
@@ -42,6 +43,7 @@ interface MemberManagementProps {
     handleMemberChange: (index: number, field: string, value: string) => void;
     handleDeleteMember: (index: number) => void;
     handleSaveSettings: () => void;
+    handleSaveMembers?: () => void;
     toggleSelectMember: (id: string) => void;
     handleSelectAll: (filtered: Member[]) => void;
     getRoleColor: (role: string) => { bg: string; text: string; border: string };
@@ -59,6 +61,7 @@ const getAvatarColor = (name: string) => {
 
 const MemberManagement: React.FC<MemberManagementProps> = ({
     localMembers, setLocalMembers,
+    currentUserId,
     selectedMemberIds,
     memberSearch, setMemberSearch,
     memberRoleFilter, setMemberRoleFilter,
@@ -66,6 +69,7 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
     handleMemberChange,
     handleDeleteMember,
     handleSaveSettings,
+    handleSaveMembers,
     toggleSelectMember,
     handleSelectAll,
     getRoleColor,
@@ -73,6 +77,26 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
     updateMemberPassword,
     onMembersSynced,
 }) => {
+    const onSaveMembersClick = handleSaveMembers || handleSaveSettings;
+    const isProtectedMember = (m: Member) =>
+        m.role === 'Admin' || m.username === 'admin' || (Boolean(currentUserId) && m.id === currentUserId);
+    const filteredMembers = localMembers
+        .filter((member) => {
+            const matchesSearch = member.name.toLowerCase().includes(memberSearch.toLowerCase()) ||
+                member.username.toLowerCase().includes(memberSearch.toLowerCase());
+            const matchesRole = memberRoleFilter === '' || member.role === memberRoleFilter;
+            return matchesSearch && matchesRole;
+        })
+        .sort((a, b) => {
+            const roleOrder = { 'Admin': 0, 'Yönetici': 1, 'Üye': 2 };
+            const roleA = roleOrder[a.role as keyof typeof roleOrder] ?? 99;
+            const roleB = roleOrder[b.role as keyof typeof roleOrder] ?? 99;
+            if (roleA !== roleB) return roleA - roleB;
+            return a.name.localeCompare(b.name, 'tr', { sensitivity: 'base' });
+        });
+    const selectableFilteredMembers = filteredMembers.filter((m) => !isProtectedMember(m));
+    const allFilteredSelected = selectableFilteredMembers.length > 0
+        && selectableFilteredMembers.every((m) => selectedMemberIds.has(m.id));
     const activeCount = localMembers.filter(m => m.status === 'Aktif').length;
     const adminCount = localMembers.filter(m => m.role === 'Admin').length;
     const managerCount = localMembers.filter(m => m.role === 'Yönetici').length;
@@ -209,9 +233,10 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
                     <div className="th" style={{ width: '30px', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '0 4px' }}>
                         <input
                             type="checkbox"
-                            style={{ cursor: 'pointer', margin: 0, width: '12px', height: '12px' }}
-                            checked={localMembers.length > 0 && selectedMemberIds.size === localMembers.filter(m => !(m.role === 'Admin' || m.username === 'admin')).length}
-                            onChange={() => handleSelectAll(localMembers.filter(m => !(m.role === 'Admin' || m.username === 'admin')))}
+                            disabled={selectableFilteredMembers.length === 0}
+                            style={{ cursor: selectableFilteredMembers.length === 0 ? 'not-allowed' : 'pointer', margin: 0, width: '12px', height: '12px' }}
+                            checked={allFilteredSelected}
+                            onChange={() => handleSelectAll(selectableFilteredMembers)}
                         />
                     </div>
                     <div className="th">ÜYE BİLGİSİ</div>
@@ -224,24 +249,10 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
 
                 {/* Member Rows */}
                 <div>
-                    {localMembers
-                        .filter(member => {
-                            const matchesSearch = member.name.toLowerCase().includes(memberSearch.toLowerCase()) ||
-                                member.username.toLowerCase().includes(memberSearch.toLowerCase());
-                            const matchesRole = memberRoleFilter === '' || member.role === memberRoleFilter;
-                            return matchesSearch && matchesRole;
-                        })
-                        .sort((a, b) => {
-                            const roleOrder = { 'Admin': 0, 'Yönetici': 1, 'Üye': 2 };
-                            const roleA = roleOrder[a.role as keyof typeof roleOrder] ?? 99;
-                            const roleB = roleOrder[b.role as keyof typeof roleOrder] ?? 99;
-                            if (roleA !== roleB) return roleA - roleB;
-                            return a.name.localeCompare(b.name, 'tr', { sensitivity: 'base' });
-                        })
-                        .map((member) => {
+                    {filteredMembers.map((member) => {
                             const globalIndex = localMembers.findIndex(m => m.id === member.id);
                             const initials = getInitials(member.name);
-                            const isPinned = member.role === 'Admin' || member.username === 'admin';
+                            const isPinned = isProtectedMember(member);
                             const rowStyle = isPinned ? disabledStyle : {};
                             let roleClass = 'rol-Üye';
                             if (member.role === 'Admin') roleClass = 'rol-Admin';
@@ -322,7 +333,7 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
                 {/* Footer */}
                 <div className="table-footer">
                     <div className="footer-info"><strong>{localMembers.length}</strong> üye kaydı · <strong>{activeCount}</strong> aktif</div>
-                    <button className="save-btn" onClick={handleSaveSettings}>💾 Değişiklikleri Kaydet</button>
+                    <button className="save-btn" onClick={onSaveMembersClick}>💾 Değişiklikleri Kaydet</button>
                 </div>
             </div>
 
@@ -371,9 +382,24 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
                                         setEditPwError('Ad Soyad ve Kullanıcı Adı boş bırakılamaz.');
                                         return;
                                     }
-                                    const cleanEditEmail = editEmail.trim().toLowerCase();
-                                    if (cleanEditEmail && !cleanEditEmail.endsWith('@kurmatik.local') && !validateEmail(cleanEditEmail)) {
-                                        setEditPwError('Lütfen geçerli bir e-posta adresi girin.');
+                                    const cleanEditUser = editUsername.trim();
+                                    if (!/^[a-zA-Z0-9._-]{3,32}$/.test(cleanEditUser)) {
+                                        setEditPwError('Kullanıcı adı 3-32 karakter olmalı ve yalnızca harf, rakam, nokta, alt çizgi veya tire içermelidir.');
+                                        return;
+                                    }
+                                    const rawEditEmail = editEmail.trim().toLowerCase();
+                                    const cleanEditEmail = rawEditEmail.endsWith('@kurmatik.local') ? '' : rawEditEmail;
+                                    if (cleanEditEmail && !validateEmail(cleanEditEmail)) {
+                                        setEditPwError('Lütfen geçerli bir e-posta adresi girin veya boş bırakın.');
+                                        return;
+                                    }
+                                    if (localMembers.some((m) =>
+                                        m.id !== editMemberId && (
+                                            m.username.toLowerCase() === cleanEditUser.toLowerCase() ||
+                                            (cleanEditEmail && m.email && m.email.toLowerCase() === cleanEditEmail)
+                                        )
+                                    )) {
+                                        setEditPwError('Bu kullanıcı adı veya e-posta başka bir üyede kayıtlı.');
                                         return;
                                     }
                                     if (editPwNew) {
@@ -385,14 +411,15 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
                                     const prevMember = localMembers.find(m => m.id === editMemberId);
                                     const oldEmail = (prevMember?.email && prevMember.email.trim())
                                         ? prevMember.email.trim()
-                                        : `${prevMember?.username || editUsername.trim()}@kurmatik.local`;
-                                    const nextEmailVal = cleanEditEmail || `${editUsername.trim().toLowerCase()}@kurmatik.local`;
+                                        : `${prevMember?.username || cleanEditUser}@kurmatik.local`;
+                                    const nextAuthEmail = cleanEditEmail || `${cleanEditUser.toLowerCase()}@kurmatik.local`;
+                                    const dbEmailVal = cleanEditEmail || null;
                                     const { data: updRows, error: updErr } = await supabase
                                         .from('members')
                                         .update({
                                             name: editName.trim(),
-                                            username: editUsername.trim(),
-                                            email: nextEmailVal,
+                                            username: cleanEditUser,
+                                            email: dbEmailVal,
                                             shop_name: editShopName.trim() || null,
                                         })
                                         .eq('id', editMemberId!)
@@ -408,8 +435,8 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
                                         newMembers[index] = {
                                             ...newMembers[index],
                                             name: editName.trim(),
-                                            username: editUsername.trim(),
-                                            email: nextEmailVal,
+                                            username: cleanEditUser,
+                                            email: dbEmailVal ?? undefined,
                                             shopName: editShopName.trim(),
                                         };
                                         setLocalMembers(newMembers);
@@ -417,7 +444,7 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
                                     if (editPwNew) {
                                         const ok = await updateMemberPassword(editMemberId!, editPwNew, oldEmail);
                                         if (!ok) { setEditPwError('Şifre güncellenirken hata oluştu.'); setEditPwSaving(false); return; }
-                                    } else if (prevMember && (prevMember.username !== editUsername.trim() || oldEmail.toLowerCase() !== nextEmailVal.toLowerCase()) && typeof supabase.rpc === 'function') {
+                                    } else if (prevMember && (prevMember.username !== cleanEditUser || oldEmail.toLowerCase() !== nextAuthEmail.toLowerCase()) && typeof supabase.rpc === 'function') {
                                         await Promise.resolve(
                                             supabase.rpc('sync_auth_user_credentials', {
                                                 p_member_id: editMemberId!,
@@ -481,16 +508,18 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
                                 onClick={async () => {
                                     if (!addName.trim() || !addUsername.trim() || !addPassword.trim()) { setAddError('Tüm alanları doldurun.'); return; }
                                     const cleanUser = addUsername.trim();
-                                    if (/\s/.test(cleanUser) || cleanUser.length < 3) {
-                                        setAddError('Kullanıcı adı en az 3 karakter olmalı ve boşluk içermemelidir.');
+                                    if (!/^[a-zA-Z0-9._-]{3,32}$/.test(cleanUser)) {
+                                        setAddError('Kullanıcı adı 3-32 karakter olmalı ve yalnızca harf, rakam, nokta, alt çizgi veya tire içermelidir.');
                                         return;
                                     }
-                                    const cleanAddEmail = addEmail.trim().toLowerCase();
-                                    if (cleanAddEmail && !cleanAddEmail.endsWith('@kurmatik.local') && !validateEmail(cleanAddEmail)) {
-                                        setAddError('Lütfen geçerli bir e-posta adresi girin.');
+                                    const rawAddEmail = addEmail.trim().toLowerCase();
+                                    const cleanAddEmail = rawAddEmail.endsWith('@kurmatik.local') ? '' : rawAddEmail;
+                                    if (cleanAddEmail && !validateEmail(cleanAddEmail)) {
+                                        setAddError('Lütfen geçerli bir e-posta adresi girin veya boş bırakın.');
                                         return;
                                     }
                                     const memberEmail = cleanAddEmail || `${cleanUser.toLowerCase()}@kurmatik.local`;
+                                    const dbAddEmail = cleanAddEmail || null;
                                     if (localMembers.some(m =>
                                         m.username.toLowerCase() === cleanUser.toLowerCase() ||
                                         (m.email && m.email.toLowerCase() === memberEmail)
@@ -536,7 +565,7 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
                                             id: newId,
                                             name: addName.trim(),
                                             username: cleanUser,
-                                            email: memberEmail,
+                                            email: dbAddEmail ?? undefined,
                                             shopName: shopNameVal,
                                             password: '',
                                             role: addRole as UserRole,
@@ -548,7 +577,7 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
                                                 id: newId,
                                                 name: addName.trim(),
                                                 username: cleanUser,
-                                                email: memberEmail,
+                                                email: dbAddEmail,
                                                 shop_name: shopNameVal,
                                                 password: hashedPw,
                                                 role: addRole,
@@ -600,7 +629,7 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
                         </div>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                             {localMembers.map((member, index) => {
-                                const isPinned = member.role === 'Admin' || member.username === 'admin';
+                                const isPinned = isProtectedMember(member);
                                 const roleColor = getRoleColor(member.role);
                                 return (
                                     <div key={member.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 18px', background: 'rgba(0,0,0,0.25)', borderRadius: '12px', border: '1px solid rgba(255,255,255,0.05)', opacity: isPinned ? 0.5 : 1 }}>
@@ -625,7 +654,7 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
                         </div>
                         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', marginTop: '24px' }}>
                             <button onClick={() => setShowRoleManager(false)} style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)', color: '#8B97B8', padding: '10px 20px', borderRadius: '8px', cursor: 'pointer', fontWeight: 600, fontSize: '13px' }}>Kapat</button>
-                            <button onClick={() => { handleSaveSettings(); setShowRoleManager(false); }} style={{ ...saveButtonStyle, marginTop: 0, padding: '10px 20px', borderRadius: '8px', display: 'flex', alignItems: 'center', gap: '6px' }}>💾 Kaydet</button>
+                            <button onClick={() => { onSaveMembersClick(); setShowRoleManager(false); }} style={{ ...saveButtonStyle, marginTop: 0, padding: '10px 20px', borderRadius: '8px', display: 'flex', alignItems: 'center', gap: '6px' }}>💾 Kaydet</button>
                         </div>
                     </div>
                 </div>

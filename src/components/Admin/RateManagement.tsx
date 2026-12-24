@@ -25,11 +25,10 @@ const inputStyle: React.CSSProperties = {
 };
 
 const sectionStyle: React.CSSProperties = {
-    background: 'rgba(20, 28, 50, 0.8)',
+    background: 'rgba(20, 28, 50, 0.92)',
     borderRadius: '16px',
     border: '1px solid rgba(212, 167, 49, 0.15)',
     padding: '28px',
-    backdropFilter: 'blur(10px)',
     minWidth: 0,
     maxWidth: '100%',
     boxSizing: 'border-box',
@@ -492,12 +491,40 @@ const RateManagement: React.FC<RateManagementProps> = ({
                                             </div>
                                         </td>
                                         <td style={{ padding: '12px', color: '#C8D4E8', fontWeight: 500 }}>
-                                            <input
-                                                type="text"
-                                                style={{ ...inputStyle, padding: '8px 12px', width: '100%' }}
-                                                value={rate.name}
-                                                onChange={(e) => handleRateChange(index, 'name', e.target.value)}
-                                            />
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                                <input
+                                                    type="text"
+                                                    style={{ ...inputStyle, padding: '8px 12px', width: '100%' }}
+                                                    value={rate.name}
+                                                    onChange={(e) => handleRateChange(index, 'name', e.target.value)}
+                                                />
+                                                {localIsApiMode && rate.liveSymbol && rate.isManual && (
+                                                    <button
+                                                        type="button"
+                                                        title="Bu satır elle düzenlendiği için kilitli. Canlı API beslemesine geri bağlamak için tıklayın."
+                                                        onClick={() => {
+                                                            const next = [...localRates];
+                                                            next[index] = { ...next[index], isManual: false };
+                                                            setLocalRates(next);
+                                                            markRatesDirty();
+                                                        }}
+                                                        style={{
+                                                            flexShrink: 0,
+                                                            background: 'rgba(245, 158, 11, 0.14)',
+                                                            border: '1px solid rgba(245, 158, 11, 0.38)',
+                                                            color: '#FBBF24',
+                                                            borderRadius: '6px',
+                                                            padding: '5px 8px',
+                                                            fontSize: '11px',
+                                                            fontWeight: 700,
+                                                            cursor: 'pointer',
+                                                            whiteSpace: 'nowrap',
+                                                        }}
+                                                    >
+                                                        🔒 Kilidi Aç
+                                                    </button>
+                                                )}
+                                            </div>
                                         </td>
                                         <td style={{ padding: '12px' }}>
                                             <select

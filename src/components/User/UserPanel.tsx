@@ -183,11 +183,28 @@ const UserPanel: React.FC = () => {
 
     const handleTickerChange = (index: number, field: string, value: string | boolean) => {
         const newItems = [...localTickerItems];
-        const updatedItem: TickerItem = { ...newItems[index], [field]: value, liveSymbol: null };
+        const current = newItems[index];
+        if (!current) return;
+        const updatedItem: TickerItem = {
+            ...current,
+            [field]: value,
+            ...(field === 'value' ? { liveSymbol: null } : {}),
+        };
 
         if (field === 'value') {
-            const newVal = parseTurkishPrice(String(value));
-            const baseVal = tickerItems[index] ? parseTurkishPrice(tickerItems[index].value) : null;
+            const rawNew = String(value);
+            const firstNewPart = rawNew.includes('|')
+                ? rawNew.split('|')[0]
+                : (rawNew.includes(' - ') ? rawNew.split(' - ')[0] : rawNew);
+            const newVal = parseTurkishPrice(firstNewPart);
+            const baseItem = (current.id !== undefined
+                ? tickerItems.find((t) => t.id === current.id)
+                : undefined) ?? tickerItems[index];
+            const rawBase = baseItem ? String(baseItem.value) : '';
+            const firstBasePart = rawBase.includes('|')
+                ? rawBase.split('|')[0]
+                : (rawBase.includes(' - ') ? rawBase.split(' - ')[0] : rawBase);
+            const baseVal = baseItem ? parseTurkishPrice(firstBasePart) : null;
 
             if (newVal !== null && baseVal !== null && baseVal !== 0) {
                 const diff = newVal - baseVal;
@@ -475,12 +492,11 @@ const UserPanel: React.FC = () => {
                 justifyContent: 'space-between',
                 alignItems: 'center',
                 padding: '16px 32px',
-                background: 'rgba(20, 28, 50, 0.95)',
+                background: 'rgba(18, 25, 46, 0.98)',
                 borderBottom: '1px solid rgba(212, 167, 49, 0.2)',
                 position: 'sticky',
                 top: 0,
                 zIndex: 100,
-                backdropFilter: 'blur(10px)',
             }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
                     <div style={{

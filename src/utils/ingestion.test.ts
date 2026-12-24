@@ -3,6 +3,8 @@ import { describe, it, expect } from 'vitest';
 import { normalizeRow, normalizeBatch } from '../../ingestion/src/normalize.js';
 // @ts-expect-error ESM ingestion module imported for verification
 import { Registry } from '../../ingestion/src/registry.js';
+// @ts-expect-error ESM ingestion module imported for verification
+import { salvageTruncgilPayload } from '../../ingestion/src/sources/kapalicarsiHasOns.js';
 
 describe('Ingestion Veri Doğrulama, Anomali Engelleme ve Bayatlık (Stale) Koruması', () => {
     it('Geçerli ham piyasa verisini doğru kanonik sembole dönüştürür', () => {
@@ -77,5 +79,23 @@ describe('Ingestion Veri Doğrulama, Anomali Engelleme ve Bayatlık (Stale) Koru
         expect(reg.accept(mondayOpen)).toBe(true);
         expect(reg.latest.get('HAS').ask).toBe(8350);
         expect(reg.latest.get('HAS').is_stale).toBe(false);
+    });
+
+    it('Truncgil v3 today.json akışı 6917. baytta yarım kesilse bile USD, ons ve gram-has-altin kotalarını eksiksiz kurtarır', () => {
+        const truncatedJson = [
+            '{"Update_Date":"2026-12-24 23:15:01",',
+            '"USD":{"Buying":"51,10","Type":"Currency","Selling":"51,65","Change":"%0,25"},',
+            '"EUR":{"Buying":"54,80","Type":"Currency","Selling":"55,20","Change":"%-0,10"},',
+            '"ons":{"Buying":"3.642,10","Type":"Gold","Selling":"3.643,50","Change":"%0,42"},',
+            '"gram-has-altin":{"Buying":"6.018,40","Type":"Gold","Selling":"6.024,90","Change":"%0,68"},',
+            '"gumus":{"Buying":"62,15","Type":"Gold","Selling":"63,4', // <-- tam 6917. baytta kesilmiş bozuk kuyruk!
+        ].join('');
+
+        const salvaged = salvageTruncgilPayload(truncatedJson);
+        expect(salvaged).not.toBeNull();
+        expect(salvaged.USD.Selling).toBe('51,65');
+        expect(salvaged.ons.Selling).toBe('3.643,50');
+        expect(salvaged['gram-has-altin'].Buying).toBe('6.018,40');
+        expect(salvaged['gram-has-altin'].Selling).toBe('6.024,90');
     });
 });

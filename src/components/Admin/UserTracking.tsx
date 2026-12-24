@@ -1,6 +1,7 @@
 ﻿import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useExchange } from '../../hooks/useExchange';
 import { supabase } from '../../supabaseClient';
+import { getSyncedNowMs } from '../../utils/turkeyClock';
 import DOMPurify from 'dompurify';
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -39,8 +40,14 @@ interface SessionData {
 }
 
 // ── Constants ─────────────────────────────────────────────────────────────────
-const HB_INTERVAL = 30; // seconds
-const OFFLINE_THRESHOLD = 90; // STRESS-10: 3x kalp atışı toleransı + sunucu saati damgası ile sahte çevrimdışı düşmeyi önler
+const HB_INTERVAL = 90; // seconds (usePresence 90 sn kalp atışı ile birebir uyumlu)
+const OFFLINE_THRESHOLD = 240; // 2.6x kalp atışı toleransı + senkron sunucu saati ile sahte çevrimdışı yanıp sönmeyi önler
+const TURKEY_OFFSET_MS = 3 * 3600_000;
+
+function toTurkeyDateKey(ms: number): string {
+    const tr = new Date(ms + TURKEY_OFFSET_MS);
+    return `${tr.getUTCFullYear()}-${String(tr.getUTCMonth() + 1).padStart(2, '0')}-${String(tr.getUTCDate()).padStart(2, '0')}`;
+}
 
 const ROL = {
     admin: { color: '#ef4444', label: 'Admin' },
@@ -64,7 +71,7 @@ function avatarColor(name: string) {
 
 function timeSince(dateStr: string | null): string {
     if (!dateStr) return 'Hiç giriş yapmadı';
-    const ms = Date.now() - new Date(dateStr).getTime();
+    const ms = getSyncedNowMs() - new Date(dateStr).getTime();
     const s = Math.max(0, Math.floor(ms / 1000));
     if (s < 60) return s + ' sn önce';
     if (s < 3600) return Math.floor(s / 60) + ' dk önce';
@@ -72,7 +79,7 @@ function timeSince(dateStr: string | null): string {
 }
 
 function fmtDuration(ms: number): string {
-    const s = Math.floor(ms / 1000);
+    const s = Math.max(0, Math.floor(ms / 1000));
     if (s < 60) return s + ' sn';
     if (s < 3600) return Math.floor(s / 60) + ' dk';
     return Math.floor(s / 3600) + 'sa ' + Math.floor((s % 3600) / 60) + 'dk';
@@ -163,12 +170,12 @@ const UserTracking: React.FC = () => {
 
     // Heartbeat countdown & pure timestamp state
     const [hbTimer, setHbTimer] = useState(HB_INTERVAL);
-    const [nowMs, setNowMs] = useState(() => Date.now());
+    const [nowMs, setNowMs] = useState(() => getSyncedNowMs());
     const hbRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
     useEffect(() => {
         hbRef.current = setInterval(() => {
-            setNowMs(Date.now());
+            setNowMs(getSyncedNowMs());
             setHbTimer(prev => {
                 if (prev <= 1) return HB_INTERVAL;
                 return prev - 1;
@@ -239,7 +246,7 @@ const UserTracking: React.FC = () => {
             const sure = aktif
                 ? fmtDuration(Math.max(0, nowMs - loginDate.getTime())) + ' (Aktif)'
                 : logoutDate
-                    ? fmtDuration(logoutDate.getTime() - loginDate.getTime())
+                    ? fmtDuration(Math.max(0, logoutDate.getTime() - loginDate.getTime()))
                     : '—';
 
             return {
@@ -256,10 +263,10 @@ const UserTracking: React.FC = () => {
         });
     }, [sessions, nowMs]);
 
-    const todaySessions = useMemo(
-        () => mappedSessions.filter(s => s.loginTime.toDateString() === new Date().toDateString()),
-        [mappedSessions]
-    );
+    const todaySessions = useMemo(() => {
+        const todayKey = toTurkeyDateKey(nowMs);
+        return mappedSessions.filter(s => toTurkeyDateKey(s.loginTime.getTime()) === todayKey);
+    }, [mappedSessions, nowMs]);
 
     // Filters — Aktivite
     const [aktSearch, setAktSearch] = useState('');
@@ -503,7 +510,7 @@ const UserTracking: React.FC = () => {
                 <div>
                     <div className="at-eyebrow">Kurmatik.net Admin</div>
                     <h1 className="at-page-title">👥 Anlık Kullanıcı Takibi</h1>
-                    <p className="at-page-sub">Heartbeat sistemi · Realtime güncelleme · 30 sn timeout koruması</p>
+                    <p className="at-page-sub">Heartbeat sistemi · Realtime güncelleme · 90 sn kalp atışı koruması</p>
                 </div>
                 <div className="at-live-badge">
                     <span className="at-live-dot"></span> Gerçek Zamanlı

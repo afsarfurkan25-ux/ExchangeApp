@@ -30,15 +30,47 @@ const SVG_CLOCK_TICKS = Array.from({ length: 60 }, (_, i) => {
     );
 });
 
-// 7/24 Stabilizasyon (Madde 5): QR Kod SVG matrisini dondur — saniye ibresi hareket ettiğinde 256px QR matrisi ASLA yeniden hesaplanmaz!
+// Saniyede bir 60 kadran çizgisinin ve radialGradient'in yeniden uzlaştırılmasını (SVG raster yükünü) sıfırlar
+const StaticClockDialFace = React.memo(() => (
+    <g>
+        <defs>
+            <radialGradient id="kurmatikClockFace" cx="40%" cy="35%" r="65%">
+                <stop offset="0%" stopColor="#1E2645" />
+                <stop offset="100%" stopColor="#0E1326" />
+            </radialGradient>
+        </defs>
+        <circle
+            cx="100"
+            cy="100"
+            r="98"
+            fill="url(#kurmatikClockFace)"
+            stroke="rgba(212, 167, 49, 0.46)"
+            strokeWidth="3.6"
+        />
+        {SVG_CLOCK_TICKS}
+    </g>
+));
+
+// 7/24 Stabilizasyon: Chromium <88 (Android 8-10 TV WebView) sürümlerinde aspectRatio eksikliğinden
+// kaynaklanan tam genişlik beyaz kutu flaşını önlemek için QR beyaz çerçevesini doğrudan SVG içine gömer!
 const FrozenQrCodeMatrix = React.memo(({ value }: { value: string }) => (
-    <QRCodeSVG
-        value={value}
-        size={256}
-        level="M"
-        includeMargin={false}
+    <svg
+        viewBox="0 0 280 280"
+        preserveAspectRatio="xMidYMid meet"
         style={{ width: '100%', height: '100%', display: 'block' }}
-    />
+    >
+        <rect x="0" y="0" width="280" height="280" rx="14" ry="14" fill="#ffffff" />
+        <g transform="translate(12, 12)">
+            <QRCodeSVG
+                value={value}
+                size={256}
+                bgColor="#ffffff"
+                fgColor="#000000"
+                level="M"
+                includeMargin={false}
+            />
+        </g>
+    </svg>
 ));
 
 const ClockLegacyBridge: React.FC = () => {
@@ -109,23 +141,20 @@ const ClockView: React.FC<{ qrUrl?: string }> = React.memo(({ qrUrl }) => {
             background: 'linear-gradient(145deg, rgba(20, 28, 50, 0.9), rgba(13, 18, 36, 0.97))',
             borderRadius: '10px',
             border: '1px solid rgba(212, 167, 49, 0.28)',
-            padding: 'clamp(4px, 0.65vh, 7px)',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
             width: '100%',
             height: '100%',
             position: 'relative',
             overflow: 'hidden',
             boxSizing: 'border-box',
         }}>
-            {/* Clock View — Bulunduğu kareye kenarlarda boşluk bırakmadan tam oturur */}
+            {/* Clock View — Sabit position:absolute (30sn geçişinde relative<->absolute düzen sıçraması/beyaz flaş sıfır!) */}
             <div className="clock-inner-scale" style={{
                 transition: 'opacity 0.4s ease-in-out',
                 opacity: effectiveShowClock ? 1 : 0,
-                position: effectiveShowClock ? 'relative' : 'absolute',
-                inset: effectiveShowClock ? undefined : 0,
+                position: 'absolute',
+                inset: 0,
+                padding: 'clamp(4px, 0.65vh, 7px)',
+                boxSizing: 'border-box',
                 display: 'flex',
                 flexDirection: 'column',
                 alignItems: 'center',
@@ -146,29 +175,14 @@ const ClockView: React.FC<{ qrUrl?: string }> = React.memo(({ qrUrl }) => {
                 }}>
                     <svg
                         viewBox="0 0 200 200"
+                        preserveAspectRatio="xMidYMid meet"
                         style={{
+                            width: '100%',
                             height: '100%',
-                            width: 'auto',
-                            maxWidth: '100%',
-                            aspectRatio: '1 / 1',
                             display: 'block',
                         }}
                     >
-                        <defs>
-                            <radialGradient id="kurmatikClockFace" cx="40%" cy="35%" r="65%">
-                                <stop offset="0%" stopColor="#1E2645" />
-                                <stop offset="100%" stopColor="#0E1326" />
-                            </radialGradient>
-                        </defs>
-                        <circle
-                            cx="100"
-                            cy="100"
-                            r="98"
-                            fill="url(#kurmatikClockFace)"
-                            stroke="rgba(212, 167, 49, 0.46)"
-                            strokeWidth="3.6"
-                        />
-                        {SVG_CLOCK_TICKS}
+                        <StaticClockDialFace />
                         {/* Akrep */}
                         <line
                             x1="100"
@@ -238,13 +252,15 @@ const ClockView: React.FC<{ qrUrl?: string }> = React.memo(({ qrUrl }) => {
                 </div>
             </div>
 
-            {/* QR Code View — Bulunduğu kareye kenarlarda boşluk kalmadan tam oturur */}
+            {/* QR Code View — Sabit position:absolute ve saf SVG ölçekleme ile her WebView sürümünde sıfır taşma */}
             {hasValidQr && (
                 <div className="clock-qr-view" style={{
                     transition: 'opacity 0.4s ease-in-out',
                     opacity: effectiveShowClock ? 0 : 1,
-                    position: effectiveShowClock ? 'absolute' : 'relative',
-                    inset: effectiveShowClock ? 0 : undefined,
+                    position: 'absolute',
+                    inset: 0,
+                    padding: 'clamp(4px, 0.65vh, 7px)',
+                    boxSizing: 'border-box',
                     width: '100%',
                     height: '100%',
                     minHeight: 0,
@@ -253,8 +269,6 @@ const ClockView: React.FC<{ qrUrl?: string }> = React.memo(({ qrUrl }) => {
                     alignItems: 'center',
                     justifyContent: 'space-between',
                     gap: 'clamp(2px, 0.4vh, 4px)',
-                    padding: effectiveShowClock ? 'clamp(4px, 0.65vh, 7px)' : 0,
-                    boxSizing: 'border-box',
                     pointerEvents: effectiveShowClock ? 'none' : 'auto',
                 }}>
                     <div style={{
@@ -265,20 +279,7 @@ const ClockView: React.FC<{ qrUrl?: string }> = React.memo(({ qrUrl }) => {
                         alignItems: 'center',
                         justifyContent: 'center',
                     }}>
-                        <div style={{
-                            height: '100%',
-                            aspectRatio: '1 / 1',
-                            maxWidth: '100%',
-                            background: '#ffffff',
-                            padding: 'clamp(5px, 0.8vh, 9px)',
-                            borderRadius: '8px',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            boxSizing: 'border-box',
-                        }}>
-                            <FrozenQrCodeMatrix value={qrUrlToDisplay} />
-                        </div>
+                        <FrozenQrCodeMatrix value={qrUrlToDisplay} />
                     </div>
                     <div style={{
                         flexShrink: 0,

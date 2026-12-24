@@ -37,8 +37,10 @@ import org.json.JSONObject;
 public class TvApkUpdater {
     private static final String TAG = "KurmatikTVUpdater";
     private static final String TRUSTED_UPDATE_HOST = "kurmatik.net";
+    private static final String TRUSTED_UPDATE_WWW_HOST = "www.kurmatik.net";
     private static final String MANIFEST_URL = "https://kurmatik.net/indir/android-latest.json";
     private static final String DEFAULT_APK_URL = "https://kurmatik.net/indir/Kurmatik-Exchange-TV.apk";
+    private static final int MAX_TRUSTED_REDIRECTS = 3;
 
     private final MainActivity activity;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -46,6 +48,7 @@ public class TvApkUpdater {
     private final AtomicBoolean checkInProgress = new AtomicBoolean(false);
 
     private volatile WebView attachedWebView;
+    private volatile String lastMainFrameUrl = "https://localhost";
     private volatile File readyApkFile;
     private volatile String readyVersionName = "";
     private volatile int readyVersionCode = 0;
@@ -58,6 +61,12 @@ public class TvApkUpdater {
 
     public TvApkUpdater(MainActivity activity) {
         this.activity = activity;
+    }
+
+    public void setLastMainFrameUrl(String url) {
+        if (url != null && !url.isEmpty()) {
+            this.lastMainFrameUrl = url;
+        }
     }
 
     public void attachToWebView(WebView webView) {
@@ -135,9 +144,9 @@ public class TvApkUpdater {
         mainHandler.post(() -> {
             if (activity.isFinishing() || activity.isDestroyed()) return;
             Toast.makeText(
-                activity,
-                "Elektrik kesintisi sonrası otomatik açılış için 'Diğer uygulamaların üzerinde göster' iznini aktif edip GERİ tuşuna basın.",
-                Toast.LENGTH_LONG
+                    activity,
+                    "Elektrik kesintisi sonrası otomatik açılış için 'Diğer uygulamaların üzerinde göster' iznini aktif edip GERİ tuşuna basın.",
+                    Toast.LENGTH_LONG
             ).show();
             openOverlayPermissionSettings();
         });
@@ -148,8 +157,8 @@ public class TvApkUpdater {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             try {
                 Intent pkgOverlay = new Intent(
-                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:" + activity.getPackageName())
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + activity.getPackageName())
                 );
                 pkgOverlay.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 activity.startActivity(pkgOverlay);
@@ -168,8 +177,8 @@ public class TvApkUpdater {
         }
         try {
             Intent appDetails = new Intent(
-                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                Uri.parse("package:" + activity.getPackageName())
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + activity.getPackageName())
             );
             appDetails.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             activity.startActivity(appDetails);
@@ -198,15 +207,57 @@ public class TvApkUpdater {
         return buildStatusJson(currentState, statusVersion, statusPercent, statusMessage).toString();
     }
 
+    private static boolean isTrustedHost(String host) {
+        return TRUSTED_UPDATE_HOST.equalsIgnoreCase(host)
+                || TRUSTED_UPDATE_WWW_HOST.equalsIgnoreCase(host);
+    }
+
+    private HttpURLConnection openTrustedHttpsConnection(
+            String initialUrlStr,
+            int connectTimeoutMs,
+            int readTimeoutMs,
+            boolean identityEncoding
+    ) throws Exception {
+        String currentUrlStr = initialUrlStr;
+        for (int hop = 0; hop <= MAX_TRUSTED_REDIRECTS; hop++) {
+            URL url = new URL(currentUrlStr);
+            if (!"https".equalsIgnoreCase(url.getProtocol()) || !isTrustedHost(url.getHost())) {
+                throw new Exception("Güvenilmeyen güncelleme sunucusu reddedildi: " + url.getHost());
+            }
+            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(connectTimeoutMs);
+            conn.setReadTimeout(readTimeoutMs);
+            conn.setUseCaches(false);
+            conn.setRequestProperty("Cache-Control", "no-cache, no-store, must-revalidate");
+            conn.setRequestProperty("Pragma", "no-cache");
+            if (identityEncoding) {
+                conn.setRequestProperty("Accept-Encoding", "identity");
+            }
+
+            int code = conn.getResponseCode();
+            if (code == HttpURLConnection.HTTP_MOVED_PERM
+                    || code == HttpURLConnection.HTTP_MOVED_TEMP
+                    || code == HttpURLConnection.HTTP_SEE_OTHER
+                    || code == 307
+                    || code == 308) {
+                String location = conn.getHeaderField("Location");
+                conn.disconnect();
+                if (location == null || location.trim().isEmpty()) {
+                    throw new Exception("Yönlendirme hedefi boş (HTTP " + code + ")");
+                }
+                URL resolved = new URL(url, location.trim());
+                currentUrlStr = resolved.toString();
+                continue;
+            }
+            return conn;
+        }
+        throw new Exception("Çok fazla yönlendirme (maksimum " + MAX_TRUSTED_REDIRECTS + ")");
+    }
+
     @JavascriptInterface
     public void checkForUpdates(final boolean silent) {
-        // Daha önce indirilip doğrulanmış hazır bir yeni sürüm önbellekte varsa anında bildir
-        File cachedApk = getVerifiedCachedUpdateApk();
-        if (cachedApk != null && cachedApk.exists() && readyVersionCode > getLocalVersionCode()) {
-            emitStatus("downloaded", readyVersionName, 100, "Yeni TV sürümü (v" + readyVersionName + ") kuruluma hazır.", silent);
-            return;
-        }
-
         if (!checkInProgress.compareAndSet(false, true)) {
             if (!silent) {
                 emitStatus(currentState, statusVersion, statusPercent, statusMessage, false);
@@ -222,15 +273,12 @@ public class TvApkUpdater {
                 String localName = getLocalVersionName();
                 emitStatus("checking", localName, 0, "Yeni TV sürümü denetleniyor...", silent);
 
-                URL manifestUrl = new URL(MANIFEST_URL + "?t=" + System.currentTimeMillis());
-                manifestConn = (HttpURLConnection) manifestUrl.openConnection();
-                manifestConn.setInstanceFollowRedirects(false);
-                manifestConn.setRequestMethod("GET");
-                manifestConn.setConnectTimeout(10_000);
-                manifestConn.setReadTimeout(15_000);
-                manifestConn.setUseCaches(false);
-                manifestConn.setRequestProperty("Cache-Control", "no-cache, no-store, must-revalidate");
-                manifestConn.setRequestProperty("Pragma", "no-cache");
+                manifestConn = openTrustedHttpsConnection(
+                        MANIFEST_URL + "?t=" + System.currentTimeMillis(),
+                        10_000,
+                        15_000,
+                        false
+                );
 
                 int code = manifestConn.getResponseCode();
                 if (code != HttpURLConnection.HTTP_OK) {
@@ -257,10 +305,9 @@ public class TvApkUpdater {
                     apkUrlStr = DEFAULT_APK_URL;
                 }
 
-                // SEC-11: Yalnızca resmi HTTPS kurmatik.net alan adına ve zorunlu 64 haneli SHA-256 özetine izin ver
                 URL validatedBaseUrl = new URL(apkUrlStr);
                 if (!"https".equalsIgnoreCase(validatedBaseUrl.getProtocol())
-                        || !TRUSTED_UPDATE_HOST.equalsIgnoreCase(validatedBaseUrl.getHost())) {
+                        || !isTrustedHost(validatedBaseUrl.getHost())) {
                     throw new Exception("Güvenilmeyen güncelleme sunucusu reddedildi: " + validatedBaseUrl.getHost());
                 }
                 if (!expectedSha256.matches("^[0-9a-fA-F]{64}$")) {
@@ -272,6 +319,14 @@ public class TvApkUpdater {
 
                 if (!hasNewerVersion) {
                     emitStatus("up-to-date", localName, 100, "TV uygulaması güncel (v" + localName + ")", silent);
+                    return;
+                }
+
+                // Önbellekte daha önce indirilmiş APK uzak manifestteki en güncel sürümle birebir eşleşiyorsa yeniden indirme
+                File cachedApk = getVerifiedCachedUpdateApk();
+                if (cachedApk != null && cachedApk.exists() && readyVersionCode >= remoteCode
+                        && compareSemver(readyVersionName, remoteName) >= 0) {
+                    emitStatus("downloaded", readyVersionName, 100, "Yeni TV sürümü (v" + readyVersionName + ") kuruluma hazır.", silent);
                     return;
                 }
 
@@ -290,15 +345,8 @@ public class TvApkUpdater {
                     partFile.delete();
                 }
 
-                URL apkUrl = new URL(apkUrlStr + (apkUrlStr.contains("?") ? "&" : "?") + "t=" + System.currentTimeMillis());
-                apkConn = (HttpURLConnection) apkUrl.openConnection();
-                apkConn.setInstanceFollowRedirects(false);
-                apkConn.setRequestMethod("GET");
-                apkConn.setConnectTimeout(15_000);
-                apkConn.setReadTimeout(30_000);
-                apkConn.setUseCaches(false);
-                apkConn.setRequestProperty("Accept-Encoding", "identity");
-                apkConn.setRequestProperty("Cache-Control", "no-cache");
+                String apkDownloadUrl = apkUrlStr + (apkUrlStr.contains("?") ? "&" : "?") + "t=" + System.currentTimeMillis();
+                apkConn = openTrustedHttpsConnection(apkDownloadUrl, 15_000, 30_000, true);
 
                 int apkHttpCode = apkConn.getResponseCode();
                 if (apkHttpCode != HttpURLConnection.HTTP_OK) {
@@ -371,7 +419,13 @@ public class TvApkUpdater {
                 emitStatus("downloaded", readyVersionName, 100, "Yeni TV sürümü (v" + readyVersionName + ") indirildi ve kuruluma hazır.", silent);
             } catch (Exception e) {
                 Log.w(TAG, "TV güncelleme denetimi hatası: " + e.getMessage());
-                emitStatus("error", getLocalVersionName(), 0, "Güncelleme denetlenemedi: " + e.getMessage(), silent);
+                // Ağ geçici kesikse ama önbellekte doğrulanmış yeni sürüm hazır duruyorsa onu koru
+                File fallbackApk = getVerifiedCachedUpdateApk();
+                if (fallbackApk != null && fallbackApk.exists() && readyVersionCode > getLocalVersionCode()) {
+                    emitStatus("downloaded", readyVersionName, 100, "Yeni TV sürümü (v" + readyVersionName + ") kuruluma hazır.", silent);
+                } else {
+                    emitStatus("error", getLocalVersionName(), 0, "Güncelleme denetlenemedi: " + e.getMessage(), silent);
+                }
             } finally {
                 if (manifestConn != null) {
                     try { manifestConn.disconnect(); } catch (Exception ignored) {}
@@ -499,9 +553,9 @@ public class TvApkUpdater {
             return null;
         }
         readyApkFile = file;
-        if (readyVersionName == null || readyVersionName.isEmpty()) {
-            readyVersionName = info.versionName != null ? info.versionName : String.valueOf(archiveCode);
-        }
+        readyVersionName = (info.versionName != null && !info.versionName.isEmpty())
+                ? info.versionName
+                : String.valueOf(archiveCode);
         readyVersionCode = archiveCode;
         return file;
     }
@@ -582,29 +636,17 @@ public class TvApkUpdater {
         });
     }
 
+    /**
+     * Ana iş parçacığını CountDownLatch ile bloklamadan (ANR/kilitlenme sıfır) son doğrulanmış
+     * ana çerçeve adresini kontrol eder.
+     */
     private boolean isTrustedLocalWebViewOrigin() {
-        final WebView wv = attachedWebView;
-        if (wv == null) return false;
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            String url = wv.getUrl();
-            return url == null || url.startsWith("https://localhost") || url.startsWith("capacitor://localhost");
-        }
-        final AtomicBoolean trusted = new AtomicBoolean(false);
-        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
-        mainHandler.post(() -> {
-            try {
-                String url = wv.getUrl();
-                trusted.set(url == null || url.startsWith("https://localhost") || url.startsWith("capacitor://localhost"));
-            } finally {
-                latch.countDown();
-            }
-        });
-        try {
-            latch.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS);
-        } catch (InterruptedException ignored) {
-            Thread.currentThread().interrupt();
-        }
-        return trusted.get();
+        if (attachedWebView == null) return false;
+        String url = lastMainFrameUrl;
+        return url == null
+                || url.startsWith("https://localhost")
+                || url.startsWith("http://localhost")
+                || url.startsWith("capacitor://localhost");
     }
 
     private static String bytesToHex(byte[] bytes) {

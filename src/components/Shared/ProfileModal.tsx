@@ -3,7 +3,7 @@ import { useExchange } from '../../hooks/useExchange';
 import { supabase } from '../../supabaseClient';
 import { useNavigate } from 'react-router-dom';
 import * as bcrypt from 'bcryptjs';
-import { validateEmail } from '../../utils/validation';
+import { validateEmail, validatePasswordStrength } from '../../utils/validation';
 
 interface ProfileModalProps {
     isOpen: boolean;
@@ -101,19 +101,25 @@ const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) => {
             setInfoError('Ad Soyad boş bırakılamaz.');
             return;
         }
-        if (editEmail.trim() && !validateEmail(editEmail.trim())) {
-            setInfoError('Lütfen geçerli bir e-posta adresi girin.');
+        const cleanProfileEmail = editEmail.trim();
+        if (cleanProfileEmail && (cleanProfileEmail.toLowerCase().endsWith('@kurmatik.local') || !validateEmail(cleanProfileEmail))) {
+            setInfoError('Lütfen geçerli bir e-posta adresi girin veya boş bırakın.');
             return;
         }
 
         setInfoSaving(true);
         const success = await updateCurrentMemberProfile({
             name: editName.trim(),
-            email: editEmail.trim(),
+            email: cleanProfileEmail,
             shopName: editShopName.trim(),
         });
         if (success && currentUser.role === 'Üye' && editShopName.trim()) {
-            await updateMemberPreferences({ shopName: editShopName.trim() });
+            const prefRes = await updateMemberPreferences({ shopName: editShopName.trim() });
+            if (!prefRes.ok) {
+                setInfoSaving(false);
+                setInfoError(prefRes.error || 'Dükkan adı güncellenemedi.');
+                return;
+            }
         }
         setInfoSaving(false);
 
@@ -124,10 +130,10 @@ const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) => {
         }
     };
 
-    // Password Validation Logic
-    const hasLength = pwNew.length >= 8;
-    const hasUpper = /[A-Z]/.test(pwNew);
-    const hasLower = /[a-z]/.test(pwNew);
+    // Password Validation Logic (Türkçe karakter ve 72-bayt Bcrypt üst sınırı uyumlu)
+    const hasLength = pwNew.length >= 8 && (typeof TextEncoder === 'undefined' || new TextEncoder().encode(pwNew).length <= 72);
+    const hasUpper = /[A-ZÇĞİÖŞÜ]/.test(pwNew);
+    const hasLower = /[a-zçğıöşü]/.test(pwNew);
     const hasNumber = /[0-9]/.test(pwNew);
 
     const handlePasswordChange = async () => {
@@ -139,7 +145,23 @@ const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) => {
             return;
         }
 
-        // Eski şifreyi önce güvenli sunucu RPC fonksiyonu üzerinden doğrula (SEC-01 uyumu)
+        if (pwNew !== pwConfirm) {
+            setPwError('Yeni şifreler eşleşmiyor.');
+            return;
+        }
+
+        const pwStrength = validatePasswordStrength(pwNew);
+        if (!pwStrength.isValid) {
+            setPwError(pwStrength.message);
+            return;
+        }
+
+        if (pwNew === pwOld) {
+            setPwError('Yeni şifre eski şifreyle aynı olamaz.');
+            return;
+        }
+
+        // Eski şifreyi güvenli sunucu RPC fonksiyonu üzerinden doğrula (hız sınırı aşımında yetkisiz yedek sorguya DÜŞME!)
         let oldPasswordMatch = false;
         let rpcChecked = false;
         if (typeof supabase.rpc === 'function') {
@@ -151,20 +173,16 @@ const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) => {
                 rpcChecked = true;
                 const rows = Array.isArray(rpcRows) ? rpcRows : (rpcRows ? [rpcRows] : []);
                 oldPasswordMatch = rows.length > 0;
+            } else if (rpcErr.message?.includes('TOO_MANY_ATTEMPTS')) {
+                const match = rpcErr.message.match(/TOO_MANY_ATTEMPTS:(\d+)/);
+                const secs = match ? Math.max(1, Number(match[1])) : 300;
+                setPwError(`Çok fazla hatalı deneme yapıldı. Lütfen ${secs >= 60 ? `${Math.ceil(secs / 60)} dakika` : `${secs} saniye`} sonra tekrar deneyin.`);
+                return;
             }
         }
 
         if (!rpcChecked) {
-            let storedPw = currentUser.password;
-            if (!storedPw) {
-                const { data: pwRow } = await supabase
-                    .from('members')
-                    .select('password')
-                    .eq('id', currentUser.id)
-                    .maybeSingle();
-                storedPw = (pwRow?.password as string | undefined) || '';
-            }
-
+            const storedPw = currentUser.password;
             if (storedPw) {
                 const isHashed = storedPw.startsWith('$2');
                 oldPasswordMatch = isHashed
@@ -179,21 +197,6 @@ const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) => {
 
         if (!oldPasswordMatch) {
             setPwError('Eski şifre yanlış.');
-            return;
-        }
-
-        if (pwNew !== pwConfirm) {
-            setPwError('Yeni şifreler eşleşmiyor.');
-            return;
-        }
-
-        if (!hasLength || !hasUpper || !hasLower || !hasNumber) {
-            setPwError('Lütfen tüm şifre gereksinimlerini karşılayın.');
-            return;
-        }
-
-        if (pwNew === pwOld) {
-            setPwError('Yeni şifre eski şifreyle aynı olamaz.');
             return;
         }
 

@@ -15,6 +15,7 @@ import Register from '../Admin/Register';
 import UserPanel from '../User/UserPanel';
 import Dashboard from '../Admin/Dashboard';
 import HistoryPanel from '../Admin/HistoryPanel';
+import { WidgetErrorBoundary } from '../Shared/ErrorBoundary';
 import { useTvNavigation } from '../../hooks/useTvNavigation';
 import { recordServerEpochSample, resetServerClockOffsetForTests } from '../../utils/turkeyClock';
 
@@ -1311,5 +1312,83 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
         expect(staticBlock?.textContent).not.toContain('1.27%');
         // Kayan yazı (marquee) yuvası açılmamalı
         expect(container.querySelector('.ticker-container')).toBeNull();
+    });
+
+    it('WidgetErrorBoundary tek bir bileşen hata fırlatsa bile ekranın geri kalanını korur ve koyu zeminde otomatik kendini onarır', () => {
+        vi.useFakeTimers();
+        const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        let shouldCrash = true;
+
+        const FlakyWidget: React.FC = () => {
+            if (shouldCrash) {
+                throw new Error('Simüle edilen geçici grafik çizim hatası');
+            }
+            return <div data-testid="recovered-widget">Grafik Onarıldı</div>;
+        };
+
+        try {
+            const { container } = render(
+                <div>
+                    <div data-testid="surviving-table">Ana Fiyat Tablosu Sağlam</div>
+                    <WidgetErrorBoundary name="InfoCarousel">
+                        <FlakyWidget />
+                    </WidgetErrorBoundary>
+                </div>
+            );
+
+            // Hata fırlatan widget koyu (#0E1529) kurtarma kutusuna düşerken komşu fiyat tablosu dimdik ayakta kalmalı!
+            expect(screen.getByTestId('surviving-table')).toBeInTheDocument();
+            expect(container.querySelector('[data-widget-recovery="InfoCarousel"]')).toBeTruthy();
+
+            // Hata ortadan kalktığında 3 saniye içinde sayfa yenilemeden otomatik iyileşmeli
+            shouldCrash = false;
+            act(() => {
+                vi.advanceTimersByTime(3100);
+            });
+            expect(screen.getByTestId('recovered-widget').textContent).toBe('Grafik Onarıldı');
+        } finally {
+            errSpy.mockRestore();
+            warnSpy.mockRestore();
+            vi.useRealTimers();
+        }
+    });
+
+    it('Dashboard Üyeler sekmesinde Değişiklikleri Kaydet yalnızca updateMembers çağırır; merkez fiyatları (updateRates) gereksiz yeniden kaydetmez', async () => {
+        const adminUser: Member = {
+            id: 'admin-1',
+            name: 'Merkez Admin',
+            username: 'admin',
+            password: '',
+            role: 'Admin',
+            status: 'Aktif',
+        };
+        const memberUser: Member = {
+            id: 'member-2',
+            name: 'Test Sarraf',
+            username: 'testsarraf',
+            password: '',
+            role: 'Üye',
+            status: 'Aktif',
+        };
+        const updateRatesSpy = vi.fn().mockResolvedValue(true);
+        const updateMembersSpy = vi.fn().mockResolvedValue(true);
+        const ctx = createMockContext({
+            currentUser: adminUser,
+            members: [adminUser, memberUser],
+            updateRates: updateRatesSpy,
+            updateMembers: updateMembersSpy,
+        });
+
+        renderWithProviders(<Dashboard />, ctx);
+        fireEvent.click(screen.getByText(/^Üyeler$/i));
+
+        const saveMembersBtn = screen.getByRole('button', { name: /Değişiklikleri Kaydet/i });
+        await act(async () => {
+            fireEvent.click(saveMembersBtn);
+        });
+
+        expect(updateMembersSpy).toHaveBeenCalledTimes(1);
+        expect(updateRatesSpy).not.toHaveBeenCalled();
     });
 });

@@ -22,8 +22,11 @@ export const validatePasswordStrength = (password: string): { isValid: boolean; 
     if (password.length < 8) {
         return { isValid: false, message: 'Şifre en az 8 karakter olmalıdır.' };
     }
-    const hasUpper = /[A-Z]/.test(password);
-    const hasLower = /[a-z]/.test(password);
+    if (typeof TextEncoder !== 'undefined' && new TextEncoder().encode(password).length > 72) {
+        return { isValid: false, message: 'Şifre en fazla 72 bayt uzunluğunda olabilir.' };
+    }
+    const hasUpper = /[A-ZÇĞİÖŞÜ]/.test(password);
+    const hasLower = /[a-zçğıöşü]/.test(password);
     const hasNumber = /\d/.test(password);
 
     if (!hasUpper || !hasLower || !hasNumber) {

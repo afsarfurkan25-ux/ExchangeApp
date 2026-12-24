@@ -14,8 +14,13 @@ kurmatik.net {
 		X-Frame-Options "DENY"
 		Referrer-Policy "strict-origin-when-cross-origin"
 		Permissions-Policy "camera=(), microphone=(), geolocation=()"
-		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https:; connect-src 'self' https://*.supabase.co wss://*.supabase.co; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https:; connect-src 'self' https://kurmatik.net https://www.kurmatik.net https://*.supabase.co wss://*.supabase.co; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
 		-Server
+	}
+
+	@blockedHidden path /.* *.bak *.jks *.sql *.ps1
+	handle @blockedHidden {
+		respond 404
 	}
 
 	handle /assets/* {
@@ -28,7 +33,43 @@ kurmatik.net {
 		file_server
 	}
 
+	@shortTv path /tv /tv/
+	handle @shortTv {
+		header Cache-Control "no-cache, no-store, must-revalidate"
+		header Pragma "no-cache"
+		redir * /indir/Kurmatik-Exchange-TV.apk 302
+	}
+
+	@shortPc path /pc /pc/
+	handle @shortPc {
+		header Cache-Control "no-cache, no-store, must-revalidate"
+		header Pragma "no-cache"
+		redir * /indir/Kurmatik-Exchange-PC-Setup.exe 302
+	}
+
+	@shortKur path /kur /kur/
+	handle @shortKur {
+		header Cache-Control "no-cache, no-store, must-revalidate"
+		rewrite * /kur.html
+		file_server
+	}
+
 	handle /indir/* {
+		@apkDownload path /indir/*.apk
+		header @apkDownload Content-Type "application/vnd.android.package-archive"
+		header @apkDownload Content-Disposition "attachment; filename=\"Kurmatik-Exchange-TV.apk\""
+		header Cache-Control "no-cache, no-store, must-revalidate"
+		header Pragma "no-cache"
+		file_server
+	}
+
+	handle /api/live-quotes* {
+		header Cache-Control "no-cache, no-store, must-revalidate"
+		reverse_proxy 127.0.0.1:9090
+	}
+
+	@staticCodeFiles path *.js *.mjs *.css *.map
+	handle @staticCodeFiles {
 		header Cache-Control "no-cache, must-revalidate"
 		file_server
 	}

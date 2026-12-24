@@ -5,7 +5,7 @@ const DB_NAME = 'KurmatikOfflineDB';
 const DB_VERSION = 1;
 const STORE_NAME = 'kiosk_cache';
 const LS_PREFIX = 'kurmatik_cache_v2_';
-const IDB_TIMEOUT_MS = 2000;
+const IDB_TIMEOUT_MS = 4000;
 
 export interface CachedKioskSnapshot {
     rates?: Rate[];
@@ -50,6 +50,7 @@ function getIdb(): Promise<IDBDatabase | null> {
     if (typeof indexedDB === 'undefined') return Promise.resolve(null);
     if (sharedDbPromise) return sharedDbPromise;
 
+    let openTimedOut = false;
     const openTask = new Promise<IDBDatabase | null>((resolve) => {
         try {
             const req = indexedDB.open(DB_NAME, DB_VERSION);
@@ -61,6 +62,10 @@ function getIdb(): Promise<IDBDatabase | null> {
             };
             req.onsuccess = () => {
                 const db = req.result;
+                if (openTimedOut) {
+                    try { db.close(); } catch { /* ignore */ }
+                    return;
+                }
                 db.onversionchange = () => {
                     try { db.close(); } catch { /* ignore */ }
                     sharedDbPromise = null;
@@ -85,7 +90,10 @@ function getIdb(): Promise<IDBDatabase | null> {
     });
 
     sharedDbPromise = withTimeout(openTask, IDB_TIMEOUT_MS, null).then((db) => {
-        if (!db) sharedDbPromise = null;
+        if (!db) {
+            openTimedOut = true;
+            sharedDbPromise = null;
+        }
         return db;
     });
     return sharedDbPromise;

@@ -13,14 +13,17 @@ export const SOURCE_NAME = 'altinapi-rest';
 export function createRestSource({ onQuotes, onFailure, onSuccess, shouldPoll }) {
     let timer = null;
     let nextAllowedAt = 0;
+    let inFlight = false;
+    let stopped = false;
 
     const poll = async () => {
-        if (!shouldPoll()) return;
+        if (stopped || inFlight || !shouldPoll()) return;
         if (Date.now() < nextAllowedAt) return;
 
+        inFlight = true;
+        const controller = new AbortController();
+        const t = setTimeout(() => controller.abort(), 10_000);
         try {
-            const controller = new AbortController();
-            const t = setTimeout(() => controller.abort(), 10_000);
             // Resmi altinapi.com dokümantasyonu: ALTIN (HAS ALTIN) ve XAUUSD (ONS) MADEN kategorisindedir
             let res = await fetch(`${config.altinapi.url}/api/v1/prices/category/MADEN`, {
                 headers: { 'X-API-Key': config.altinapi.key },
@@ -32,7 +35,6 @@ export function createRestSource({ onQuotes, onFailure, onSuccess, shouldPoll })
                     signal: controller.signal,
                 });
             }
-            clearTimeout(t);
 
             // Rate-limit koruması (Ücretsiz Deneme 1000/ay veya Starter 30/dk sınırına yaklaşıldığında 429'u önle)
             const remainingHdr = res.headers.get('x-ratelimit-remaining');
@@ -62,14 +64,21 @@ export function createRestSource({ onQuotes, onFailure, onSuccess, shouldPoll })
 
             if (accepted.length === 0) throw new Error('kabul edilebilir satır yok');
 
-            onQuotes(accepted);
-            onSuccess();
+            if (!stopped) {
+                onQuotes(accepted);
+                onSuccess();
+            }
             if (rejected.length > 0) {
                 log.warn(`${SOURCE_NAME}: ${rejected.length} satır reddedildi ->`,
                     rejected.map((r) => `${r.symbol}(${r.reason})`).join(', '));
             }
         } catch (err) {
-            onFailure(err);
+            if (!stopped) {
+                onFailure(err);
+            }
+        } finally {
+            clearTimeout(t);
+            inFlight = false;
         }
     };
 
@@ -77,10 +86,13 @@ export function createRestSource({ onQuotes, onFailure, onSuccess, shouldPoll })
         name: SOURCE_NAME,
         priority: 2,
         start: () => {
+            stopped = false;
+            if (timer) clearInterval(timer);
             poll();
             timer = setInterval(poll, config.restPollMs);
         },
         stop: () => {
+            stopped = true;
             if (timer) clearInterval(timer);
             timer = null;
         },

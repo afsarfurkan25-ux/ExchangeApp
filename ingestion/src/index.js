@@ -43,11 +43,16 @@ const sendHeartbeat = () => {
 // YALNIZCA HAS ALTIN (HAS) ve ONS sembollerini kabul et (%0 marj)
 const ingest = (quotes) => {
     let accepted = 0;
+    let validSeen = 0;
     for (const q of quotes) {
         if (!ALLOWED_SYMBOLS.has(q.symbol)) continue;
+        if (Number.isFinite(q.bid) && Number.isFinite(q.ask) && q.bid > 0 && q.ask >= q.bid) {
+            validSeen += 1;
+        }
         if (registry.accept(q)) accepted += 1;
     }
-    if (accepted > 0) {
+    // Piyasa fiyatı >120 sn sabit (flat) kaldığında bile canlı akış devam ettiği için /healthz yanlış 503 döndürmesin!
+    if (accepted > 0 || validSeen > 0) {
         lastAnyQuoteAt = Date.now();
     }
     return accepted;
@@ -82,9 +87,11 @@ if (config.altinapi.key) {
         onSuccess: () => registry.reportSuccess('altinapi-rest'),
         onFailure: (err) => registry.reportFailure('altinapi-rest', err),
         shouldPoll: () =>
-            !socketSource.isConnected() ||
-            registry.isCircuitOpen('altinapi-socket') ||
-            Date.now() - lastSocketPayloadAt > config.staleMs,
+            !registry.isCircuitOpen('altinapi-rest') && (
+                !socketSource.isConnected() ||
+                registry.isCircuitOpen('altinapi-socket') ||
+                Date.now() - lastSocketPayloadAt > config.staleMs
+            ),
     });
     socketSource.priority = 0;
     restSource.priority = 1;
@@ -196,12 +203,25 @@ if (Number.isFinite(healthPort) && healthPort > 0) {
             rssMb: Number((process.memoryUsage().rss / (1024 * 1024)).toFixed(1)),
         }));
     });
+    let bindAttempts = 0;
+    const MAX_BIND_RETRIES = 5;
+    const startListening = () => {
+        if (shuttingDown || !healthServer) return;
+        healthServer.listen(healthPort, healthHost, () => {
+            log.info(`Canlı HAS/ONS API aktif: http://${healthHost}:${healthPort}/api/live-quotes`);
+        });
+    };
     healthServer.on('error', (err) => {
-        log.warn(`Healthz/LiveQuotes sunucusu (${healthHost}:${healthPort}) başlatılamadı:`, err.message);
+        if (err && err.code === 'EADDRINUSE' && bindAttempts < MAX_BIND_RETRIES) {
+            bindAttempts += 1;
+            log.warn(`Port ${healthHost}:${healthPort} meşgul (deneme ${bindAttempts}/${MAX_BIND_RETRIES}), 1.5 sn sonra tekrar denenecek...`);
+            setTimeout(startListening, 1500);
+            return;
+        }
+        log.error(`Healthz/LiveQuotes sunucusu (${healthHost}:${healthPort}) başlatılamadı:`, err.message);
+        process.exit(1);
     });
-    healthServer.listen(healthPort, healthHost, () => {
-        log.info(`Canlı HAS/ONS API aktif: http://${healthHost}:${healthPort}/api/live-quotes`);
-    });
+    startListening();
 }
 
 const statusTimer = setInterval(() => {

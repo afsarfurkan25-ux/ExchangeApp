@@ -42,6 +42,12 @@ export function createSocketSource({ onQuotes, onFailure, onSuccess }) {
     };
 
     const start = () => {
+        if (socket) {
+            socket.removeAllListeners();
+            socket.disconnect();
+            socket = null;
+        }
+        liveState = 'unknown';
         socket = io(config.altinapi.url, {
             auth: { api_key: config.altinapi.key },
             reconnection: true,
@@ -50,6 +56,7 @@ export function createSocketSource({ onQuotes, onFailure, onSuccess }) {
         });
 
         socket.on('connect', () => {
+            liveState = 'unknown';
             log.info(`${SOURCE_NAME}: bağlandı (${socket.id})`);
             socket.emit('subscribe', config.altinapi.categories);
             // Devre kesiciyi yalnızca gerçek geçerli kota geldiğinde (handlePayload içinde) sıfırla
@@ -69,6 +76,7 @@ export function createSocketSource({ onQuotes, onFailure, onSuccess }) {
 
         socket.on('connect_error', (err) => onFailure(err));
         socket.on('disconnect', (reason) => {
+            liveState = 'unknown';
             log.warn(`${SOURCE_NAME}: bağlantı koptu (${reason})`);
             onFailure(new Error(`disconnect: ${reason}`));
         });

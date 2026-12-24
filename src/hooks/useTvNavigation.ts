@@ -1,6 +1,17 @@
 import { useEffect } from 'react';
 
 function isElementVisible(el: HTMLElement): boolean {
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    // Ekran dışındaki (off-screen çekmece) öğeleri getComputedStyle ağacını yürümeden önce hızlıca ele
+    if (
+        rect.right <= 0 ||
+        rect.bottom <= 0 ||
+        rect.left >= window.innerWidth ||
+        rect.top >= window.innerHeight
+    ) {
+        return false;
+    }
     let cur: HTMLElement | null = el;
     while (cur && cur !== document.body) {
         const style = window.getComputedStyle(cur);
@@ -14,15 +25,7 @@ function isElementVisible(el: HTMLElement): boolean {
         }
         cur = cur.parentElement;
     }
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return false;
-    // Ekran dışındaki (off-screen çekmece) öğelere odak kaçmasını engelle
-    return (
-        rect.right > 0 &&
-        rect.bottom > 0 &&
-        rect.left < window.innerWidth &&
-        rect.top < window.innerHeight
-    );
+    return true;
 }
 
 function getFocusableElements(): HTMLElement[] {
@@ -137,6 +140,7 @@ export function useTvNavigation(): void {
                 document.querySelectorAll<HTMLElement>('[aria-modal="true"], [role="dialog"]')
             ).filter(isElementVisible);
             if (modals.length > 0) {
+                const beforeCount = modals.length;
                 const topModal = modals[modals.length - 1];
                 const escEvent = new KeyboardEvent('keydown', {
                     key: 'Escape',
@@ -145,8 +149,11 @@ export function useTvNavigation(): void {
                     cancelable: true,
                 });
                 const notCancelled = window.dispatchEvent(escEvent);
-                // Escape dinleyicisi olmayan diyaloglarda arka plan (backdrop) tıklamasını tetikle
-                if (notCancelled && document.body.contains(topModal) && isElementVisible(topModal)) {
+                const afterModals = Array.from(
+                    document.querySelectorAll<HTMLElement>('[aria-modal="true"], [role="dialog"]')
+                ).filter(isElementVisible);
+                // Escape dinleyicisi olmayan diyaloglarda yalnızca modal sayısı azalmadıysa arka plan tıklamasını tetikle
+                if (notCancelled && afterModals.length >= beforeCount && document.body.contains(topModal) && isElementVisible(topModal)) {
                     topModal.click();
                 }
                 return 'handled';

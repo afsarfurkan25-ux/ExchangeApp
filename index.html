@@ -1,10 +1,12 @@
 <!doctype html>
-<html lang="tr" style="background-color:#0a0e1a;color:#f8fafc;">
+<html lang="tr" style="background-color:#0a0e1a;color:#f8fafc;color-scheme:dark;">
 
 <head>
   <meta charset="UTF-8" />
   <link rel="icon" type="image/png" href="./Kurmatiklogo_256.png" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="theme-color" content="#0a0e1a" />
   <!-- Content Security Policy: güvenli bağlantılara izin ver, inline/yabancı scriptleri ve eval'i kesin engelle (STRESS-14) -->
   <meta http-equiv="Content-Security-Policy" content="
       default-src 'self';
@@ -16,12 +18,14 @@
       base-uri 'self';
       connect-src 'self'
         https://kurmatik.net
+        https://www.kurmatik.net
         https://*.supabase.co
         wss://*.supabase.co
         http://localhost:*
         ws://localhost:*;
     " />
   <title>Kurmatik Exchange</title>
+  <script src="./boot-guard.js"></script>
 </head>
 
 <body style="background-color:#0a0e1a;color:#f8fafc;margin:0;">

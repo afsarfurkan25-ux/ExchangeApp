@@ -23,6 +23,7 @@ import Login from './components/Admin/Login';
 import Register from './components/Admin/Register';
 import UserPanel from './components/User/UserPanel';
 import AccessDenied from './components/Shared/AccessDenied';
+import { WidgetErrorBoundary } from './components/Shared/ErrorBoundary';
 import './index.css';
 
 /**
@@ -410,7 +411,9 @@ const DisplayScreenCore: React.FC<{ core: ShowcaseCoreValue }> = React.memo(({ c
         zIndex: 10
       }} />
 
-      <Header bannerText={userSettings.scrollingText} onLogoClick={goToLoginOrPanel} />
+      <WidgetErrorBoundary name="Header" fallbackStyle={{ height: '48px', flexShrink: 0, borderRadius: 0 }}>
+        <Header bannerText={userSettings.scrollingText} onLogoClick={goToLoginOrPanel} />
+      </WidgetErrorBoundary>
 
       <div ref={mainContentRef} className="main-content" style={{
         flex: 1,
@@ -420,11 +423,13 @@ const DisplayScreenCore: React.FC<{ core: ShowcaseCoreValue }> = React.memo(({ c
         padding: '4px 6px'
       }}>
         {/* Left: Rate Table */}
-        <RateTable
-          rates={visibleRates}
-          productColWidth={effectiveProductColWidth}
-          onProductColResize={(pct) => updateLocalLayout({ productColWidth: pct })}
-        />
+        <WidgetErrorBoundary name="RateTable" fallbackStyle={{ flex: 1, minWidth: 0 }}>
+          <RateTable
+            rates={visibleRates}
+            productColWidth={effectiveProductColWidth}
+            onProductColResize={(pct) => updateLocalLayout({ productColWidth: pct })}
+          />
+        </WidgetErrorBoundary>
 
         {/* Tablo ile Sağ Panel (Grafik & Saat) Arası Canlı Sürükle-Bırak Genişlik Ayırıcısı */}
         <div
@@ -561,7 +566,9 @@ const DisplayScreenCore: React.FC<{ core: ShowcaseCoreValue }> = React.memo(({ c
 
           {/* 3. Tam Panel Grafik (Alış/Satış alt kutuları kaldırıldı, kalan tüm dikey alanı bütün olarak doldurur) */}
           <div style={{ flex: '1 1 0', minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-            <InfoCarousel />
+            <WidgetErrorBoundary name="InfoCarousel">
+              <InfoCarousel />
+            </WidgetErrorBoundary>
           </div>
 
           {/* 4. Küçültülmüş ve İçinde Bulunduğu Kareye Boşluksuz Tam Oturan Saat & QR Kutusu */}
@@ -572,7 +579,9 @@ const DisplayScreenCore: React.FC<{ core: ShowcaseCoreValue }> = React.memo(({ c
             display: 'flex',
             flexDirection: 'column',
           }}>
-            <Clock />
+            <WidgetErrorBoundary name="Clock">
+              <Clock />
+            </WidgetErrorBoundary>
           </div>
         </div>
       </div>
@@ -701,13 +710,15 @@ const DisplayScreenCore: React.FC<{ core: ShowcaseCoreValue }> = React.memo(({ c
         </div>
       )}
 
-      <BottomBar
-        isFullscreen={isFullscreen}
-        onToggleFullscreen={toggleFullscreen}
-        isLayoutTunerOpen={isLayoutTunerOpen}
-        onToggleLayoutTuner={() => setIsLayoutTunerOpen((prev) => !prev)}
-        onOpenInfoPanel={() => setIsInfoPanelOpen(true)}
-      />
+      <WidgetErrorBoundary name="BottomBar" fallbackStyle={{ height: '40px', flexShrink: 0, borderRadius: 0 }}>
+        <BottomBar
+          isFullscreen={isFullscreen}
+          onToggleFullscreen={toggleFullscreen}
+          isLayoutTunerOpen={isLayoutTunerOpen}
+          onToggleLayoutTuner={() => setIsLayoutTunerOpen((prev) => !prev)}
+          onOpenInfoPanel={() => setIsInfoPanelOpen(true)}
+        />
+      </WidgetErrorBoundary>
     </div>
   );
 });

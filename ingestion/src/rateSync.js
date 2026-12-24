@@ -2,9 +2,16 @@ import { createClient } from '@supabase/supabase-js';
 import { config } from './config.js';
 import { log } from './logger.js';
 
+function fetchWithTimeout(url, options = {}) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 10_000);
+    return fetch(url, { ...options, signal: options.signal ?? ctrl.signal }).finally(() => clearTimeout(timer));
+}
+
 const supabase = (config.supabaseUrl && config.supabaseKey)
     ? createClient(config.supabaseUrl, config.supabaseKey, {
         auth: { persistSession: false, autoRefreshToken: false },
+        global: { fetch: fetchWithTimeout },
     })
     : null;
 
@@ -24,16 +31,20 @@ export function createRateSync(registry) {
 
     const loadConfig = async () => {
         if (!supabase) return;
-        const [s, r, t] = await Promise.all([
-            supabase.from('settings').select('is_api_mode').limit(1).maybeSingle(),
-            supabase.from('rates').select('id, name, buy, sell, is_stale, live_symbol, is_manual'),
-            supabase.from('ticker_items').select('id, name, value, change, is_up, live_symbol'),
-        ]);
+        try {
+            const [s, r, t] = await Promise.all([
+                supabase.from('settings').select('is_api_mode').limit(1).maybeSingle(),
+                supabase.from('rates').select('id, name, buy, sell, is_stale, live_symbol, is_manual'),
+                supabase.from('ticker_items').select('id, name, value, change, is_up, live_symbol'),
+            ]);
 
-        if (s.error || r.error) return;
-        settings = s.data ?? null;
-        rows = r.data ?? [];
-        tickerRows = t.error ? [] : (t.data ?? []);
+            if (s.error || r.error) return;
+            settings = s.data ?? null;
+            rows = r.data ?? [];
+            tickerRows = t.error ? [] : (t.data ?? []);
+        } catch (err) {
+            log.warn('rateSync yapılandırma okuma uyarısı:', err?.message ?? err);
+        }
     };
 
     const sync = async () => {

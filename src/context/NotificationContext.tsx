@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import type { ReactNode } from 'react';
 import { supabase } from '../supabaseClient';
 import { useExchange } from '../hooks/useExchange';
@@ -43,6 +43,11 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
     const { currentUser } = useExchange();
     const userId = currentUser?.id ?? null;
     const userRole = currentUser?.role ?? null;
+    const userName = currentUser?.name ?? null;
+    const userIdRef = useRef<string | null>(userId);
+    const userRoleRef = useRef<string | null>(userRole);
+    userIdRef.current = userId;
+    userRoleRef.current = userRole;
 
     const [announcements, setAnnouncements] = useState<Announcement[]>([]);
     const [activeFlash, setActiveFlash] = useState<Announcement | null>(null);
@@ -119,14 +124,16 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
         };
 
         const handleNewAnnouncement = (payload: { new: Record<string, unknown> }) => {
+            const curUserId = userIdRef.current;
+            const curUserRole = userRoleRef.current;
             const raw = payload.new as unknown as Announcement;
             const newObj: Announcement = {
                 ...raw,
                 options: (raw.options && typeof raw.options === 'object') ? raw.options : {},
             };
             const tg = newObj.target_group;
-            const isGuestTv = !userId || !userRole;
-            const isAdminOrMgr = userRole === 'Admin' || userRole === 'Yönetici';
+            const isGuestTv = !curUserId || !curUserRole;
+            const isAdminOrMgr = curUserRole === 'Admin' || curUserRole === 'Yönetici';
             // STRESS-12: Giriş yapılmamış vitrin TV'leri yalnızca 'Tüm Vitrinler (TV)' acil yayınlarını gösterir
             const isTargetedForPopup = isGuestTv
                 ? tg === 'Tüm Vitrinler (TV)'
@@ -134,7 +141,7 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
                     tg === 'Tüm Vitrinler (TV)' ||
                     tg === 'Tüm Üyeler' ||
                     (tg === 'Yöneticiler' && isAdminOrMgr) ||
-                    (tg === 'Standart Üye' && userRole === 'Üye')
+                    (tg === 'Standart Üye' && curUserRole === 'Üye')
                 );
 
             if (!isGuestTv && (isTargetedForPopup || isAdminOrMgr)) {
@@ -187,7 +194,7 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
             setTriggerShake(false);
             supabase.removeChannel(channel);
         };
-    }, [userId, userRole]);
+    }, []);
 
     // Admin kur güncellemesi yaptığında ("para yattı" zili çaldığında) üyelere anlık görsel bildirim + zil sallanması göster
     useEffect(() => {
@@ -195,6 +202,14 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
         const timers = new Set<ReturnType<typeof setTimeout>>();
 
         const handlePriceChimeEvent = (evt: Event) => {
+            const curUserId = userIdRef.current;
+            const hash = window.location.hash || '';
+            const isShowcaseRoot = hash === '' || hash === '#' || hash === '#/';
+            // Oturumsuz TV vitrininde veya tam ekran TV vitrin ana sayfasında (#/) sağ alt bildirim kutusu açıp ekranı kapatma;
+            // yalnızca Yönetim (#/admin) ve Üye (#/panel) ekranlarında görsel toast + zil sallanması göster.
+            if (!curUserId || isShowcaseRoot) {
+                return;
+            }
             const detail = (evt as CustomEvent<{ batchId?: string; updatedBy?: string }>).detail;
             const toastId = `rate-chime-${detail?.batchId || Date.now()}`;
             const nowStr = new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
@@ -217,14 +232,12 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
             }, 4500);
             timers.add(t1);
 
-            if (userId) {
-                setTriggerShake(true);
-                const t2 = setTimeout(() => {
-                    timers.delete(t2);
-                    setTriggerShake(false);
-                }, 600);
-                timers.add(t2);
-            }
+            setTriggerShake(true);
+            const t2 = setTimeout(() => {
+                timers.delete(t2);
+                setTriggerShake(false);
+            }, 600);
+            timers.add(t2);
         };
 
         window.addEventListener('kurmatik:price-chime', handlePriceChimeEvent);
@@ -233,7 +246,7 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
             timers.forEach(clearTimeout);
             timers.clear();
         };
-    }, [userId]);
+    }, []);
 
     const markAsRead = async (id: string) => {
         if (!userId) return;
@@ -269,6 +282,8 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
         });
         if (error) {
             console.error('markAllAsRead error:', error);
+            const failedSet = new Set(unreadIds);
+            setAnnouncements(prev => prev.map(a => failedSet.has(a.id) ? { ...a, is_read: false } : a));
         }
     };
 
@@ -290,7 +305,7 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
         try {
             const { error } = await supabase.from('announcements').insert([{
                 ...data,
-                created_by: userId,
+                created_by: data.created_by || userName || userId,
             }]);
             if (error) throw error;
             await fetchAnnouncements();

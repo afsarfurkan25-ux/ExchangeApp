@@ -21,6 +21,7 @@ import {
     isDefaultQrUrl,
     clampRightPanelWidth,
     clampProductColWidth,
+    clampDisplayFontSize,
     type MemberShopPreferences,
 } from '../utils/priceGuard';
 import { offlineCache } from '../utils/offlineCache';
@@ -411,12 +412,18 @@ function buildDefaultMemberPrefs(member: Member, baseSettings: Settings): Member
         shopName: member.shopName || `${member.name.toUpperCase()} SARRAFİYE`,
         scrollingText: legacyScrolling,
         qrUrl: defaultQr,
-        displayFontSize: baseSettings.displayFontSize || 100,
+        displayFontSize: clampDisplayFontSize(baseSettings.displayFontSize || 100),
         marginType: 'percent',
         marginBuy: 0,
         marginSell: 0,
         rateOverrides: {},
     };
+}
+
+function isInteractiveAdminOrMemberRoute(): boolean {
+    if (typeof window === 'undefined') return false;
+    const h = window.location.hash || '';
+    return h.startsWith('#/admin') || h.startsWith('#/panel');
 }
 
 export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
@@ -589,6 +596,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         const sanitizedCached = cached
             ? {
                 ...cached,
+                displayFontSize: clampDisplayFontSize(cached.displayFontSize || 100),
                 qrUrl: cached.rateOverrides?.__meta_qr_v1__?.isVisible === true
                     ? normalizeQrUrl(cached.qrUrl, true)
                     : DEFAULT_QR_URL,
@@ -615,7 +623,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                         shopName: data.shop_name || member.shopName || fallback.shopName,
                         scrollingText: data.scrolling_text ?? fallback.scrollingText,
                         qrUrl: hasMemberCustomQr ? normalizeQrUrl(data.qr_url, true) : DEFAULT_QR_URL,
-                        displayFontSize: data.display_font_size || fallback.displayFontSize || 100,
+                        displayFontSize: clampDisplayFontSize(data.display_font_size || fallback.displayFontSize || 100),
                         marginType: data.margin_type === 'amount' ? 'amount' : 'percent',
                         marginBuy: Number(data.margin_buy) || 0,
                         marginSell: Number(data.margin_sell) || 0,
@@ -862,7 +870,9 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     markBatchChimeSeenSilently(detectedManualBatchId);
                 }
             } else if (detectedManualBatchId && claimNewBatchNotification(detectedManualBatchId)) {
-                playPriceUpdateChime();
+                if (currentUserIdRef.current || IS_TEST_ENV) {
+                    playPriceUpdateChime();
+                }
                 if (typeof window !== 'undefined') {
                     window.dispatchEvent(new CustomEvent('kurmatik:price-chime', {
                         detail: { batchId: detectedManualBatchId },
@@ -993,7 +1003,10 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
     const lastLiveCacheSaveRef = useRef<number>(0);
 
     const fetchLiveMarketRates = useCallback(async () => {
-        // 1. Birincil Kaynak: Kapalıçarşı HAS ALTIN & ONS %0 Marjlı 3sn Canlı Akış Uç Noktası (+ Milisaniye Sunucu Saati Senkronu)
+        const allowAllSymbols = IS_TEST_ENV || isInteractiveAdminOrMemberRoute();
+        let fastQuotes: LiveMarketRate[] = [];
+
+        // 1. Birincil Kaynak: Kapalıçarşı HAS ALTIN & ONS %0 Marjlı Canlı Akış Uç Noktası (+ Milisaniye Sunucu Saati Senkronu)
         if (!IS_TEST_ENV && typeof fetch === 'function') {
             const controller = new AbortController();
             const timeoutId = setTimeout(() => controller.abort(), 4000);
@@ -1015,17 +1028,17 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                         recordServerEpochSample(payload.serverEpochMs, (reqStartMs + reqEndMs) / 2);
                     }
                     if (payload?.ok && Array.isArray(payload.quotes)) {
-                        const typed: LiveMarketRate[] = payload.quotes
+                        fastQuotes = payload.quotes
                             .map(mapLiveRateRow)
-                            .filter((r): r is LiveMarketRate => r !== null && (r.symbol === 'HAS' || r.symbol === 'ONS'));
-                        if (typed.length > 0) {
+                            .filter((r): r is LiveMarketRate => r !== null && (allowAllSymbols || r.symbol === 'HAS' || r.symbol === 'ONS'));
+                        if (fastQuotes.length > 0 && !allowAllSymbols) {
                             lastLiveQuoteSyncMsRef.current = Date.now();
-                            const didLiveChange = !areLiveMarketListsEqual(liveMarketRatesRef.current, typed);
+                            const didLiveChange = !areLiveMarketListsEqual(liveMarketRatesRef.current, fastQuotes);
                             if (didLiveChange) {
-                                liveMarketRatesRef.current = typed;
-                                setLiveMarketRates(typed);
+                                liveMarketRatesRef.current = fastQuotes;
+                                setLiveMarketRates(fastQuotes);
                                 lastLiveCacheSaveRef.current = Date.now();
-                                await offlineCache.saveCore('liveMarketRates', typed);
+                                await offlineCache.saveCore('liveMarketRates', fastQuotes);
                             }
                             return;
                         }
@@ -1038,16 +1051,30 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             }
         }
 
-        // 2. Yedek Kaynak: live_rates tablosu (yalnızca HAS ve ONS)
+        // 2. Yedek Kaynak (veya #/admin & #/panel tam sembol tablosu): live_rates tablosu
         const { data, error } = await supabase.from('live_rates').select('*');
         if (error) {
+            if (fastQuotes.length > 0) {
+                lastLiveQuoteSyncMsRef.current = Date.now();
+                if (!areLiveMarketListsEqual(liveMarketRatesRef.current, fastQuotes)) {
+                    liveMarketRatesRef.current = fastQuotes;
+                    setLiveMarketRates(fastQuotes);
+                    await offlineCache.saveCore('liveMarketRates', fastQuotes);
+                }
+                return;
+            }
             if (error.code !== '42P01') console.error('Error fetching live rates:', error);
             return;
         }
         if (data) {
-            const typed: LiveMarketRate[] = (data as Record<string, unknown>[])
+            const dbQuotes: LiveMarketRate[] = (data as Record<string, unknown>[])
                 .map(mapLiveRateRow)
-                .filter((r): r is LiveMarketRate => r !== null && (IS_TEST_ENV || r.symbol === 'HAS' || r.symbol === 'ONS'));
+                .filter((r): r is LiveMarketRate => r !== null && (allowAllSymbols || r.symbol === 'HAS' || r.symbol === 'ONS'));
+            const mergedMap = new Map<string, LiveMarketRate>(dbQuotes.map((q) => [q.symbol, q]));
+            for (const fq of fastQuotes) {
+                mergedMap.set(fq.symbol, fq);
+            }
+            const typed = Array.from(mergedMap.values());
             lastLiveQuoteSyncMsRef.current = Date.now();
             const didLiveChange = !areLiveMarketListsEqual(liveMarketRatesRef.current, typed);
             if (didLiveChange) {
@@ -1149,10 +1176,17 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         try {
             do {
                 pendingTablesRef.current.delete(key);
-                await Promise.race([
-                    fn(),
-                    new Promise<void>((resolve) => setTimeout(resolve, 15_000)),
-                ]);
+                let timerId: ReturnType<typeof setTimeout> | null = null;
+                try {
+                    await Promise.race([
+                        fn(),
+                        new Promise<void>((resolve) => {
+                            timerId = setTimeout(resolve, 15_000);
+                        }),
+                    ]);
+                } finally {
+                    if (timerId) clearTimeout(timerId);
+                }
             } while (pendingTablesRef.current.has(key));
         } finally {
             inFlightTablesRef.current.delete(key);
@@ -1188,16 +1222,33 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
     }, [refreshCore, refreshTables]);
 
     useEffect(() => {
+        const realtimeOk = { current: false };
+        let pollTicks = 0;
+        let reconnecting = false;
+        let unmounted = false;
+        const pendingLivePatches = new Map<string, LiveMarketRate>();
+        let livePatchTimer: ReturnType<typeof setTimeout> | null = null;
+        const pendingHistoryInserts: HistoryLog[] = [];
+        let historyFlushTimer: ReturnType<typeof setTimeout> | null = null;
+        const tableDebounceTimers = new Map<CoreTable, ReturnType<typeof setTimeout>>();
+
         const init = async () => {
             // 1. Önce yerel çok katmanlı önbellekten (Electron Store / IndexedDB / LocalStorage) anında yükle!
             //    İnternet kesik başlasa bile son geçerli kurlar ekranda olur, beyaz ekran veya sahte fiyat çıkmaz.
             try {
                 const cached = await offlineCache.loadSnapshot();
+                if (unmounted) return;
                 if (cached.rates && cached.rates.length > 0) {
                     const validCachedRates = cached.rates.filter((r) => validateRateRow(r).valid);
-                    if (validCachedRates.length > 0) setRates(validCachedRates);
+                    if (validCachedRates.length > 0) {
+                        ratesRef.current = validCachedRates;
+                        setRates(validCachedRates);
+                    }
                 }
-                if (cached.tickerItems !== undefined) setTickerItems(cached.tickerItems);
+                if (cached.tickerItems !== undefined) {
+                    tickerItemsRef.current = cached.tickerItems;
+                    setTickerItems(cached.tickerItems);
+                }
                 if (cached.settings) {
                     const cachedMeta = parseInfoPanelMetadata(cached.settings.infoPanelText);
                     const hydratedSettings: Settings = {
@@ -1209,7 +1260,10 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     settingsRef.current = hydratedSettings;
                     setSettings(hydratedSettings);
                 }
-                if (cached.liveMarketRates && cached.liveMarketRates.length > 0) setLiveMarketRates(cached.liveMarketRates);
+                if (cached.liveMarketRates && cached.liveMarketRates.length > 0) {
+                    liveMarketRatesRef.current = cached.liveMarketRates;
+                    setLiveMarketRates(cached.liveMarketRates);
+                }
                 if (cached.lastSyncedAt && !Number.isNaN(Date.parse(cached.lastSyncedAt))) {
                     setLastUpdated(new Date(cached.lastSyncedAt));
                 }
@@ -1217,19 +1271,26 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 console.error('Error loading offline cache:', e);
             }
 
+            if (unmounted) return;
             // 2. Ağdan güncel veriyi çek
             await refreshCore();
         };
 
         init();
 
-        const realtimeOk = { current: false };
-        let disconnectedTicks = 0;
-        let reconnecting = false;
-        let unmounted = false;
-        const pendingLivePatches = new Map<string, LiveMarketRate>();
-        let livePatchTimer: ReturnType<typeof setTimeout> | null = null;
-        const tableDebounceTimers = new Map<CoreTable, ReturnType<typeof setTimeout>>();
+        const flushHistoryInserts = () => {
+            historyFlushTimer = null;
+            if (unmounted || pendingHistoryInserts.length === 0) return;
+            const batch = pendingHistoryInserts.splice(0, pendingHistoryInserts.length);
+            setHistoryLogs((prev) => {
+                const existingIds = new Set(prev.map((h) => h.id));
+                const fresh = batch.filter((item) => !existingIds.has(item.id));
+                if (fresh.length === 0) return prev;
+                return [...fresh, ...prev]
+                    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+                    .slice(0, 500);
+            });
+        };
 
         const scheduleDebouncedCoreRefresh = (table: CoreTable, delayMs = 250) => {
             const prev = tableDebounceTimers.get(table);
@@ -1257,6 +1318,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 if (areLiveMarketListsEqual(prev, nextList)) {
                     return prev;
                 }
+                liveMarketRatesRef.current = nextList;
                 const nowMs = Date.now();
                 if (nowMs - lastLiveCacheSaveRef.current >= 30_000) {
                     lastLiveCacheSaveRef.current = nowMs;
@@ -1275,12 +1337,10 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'history_logs' }, (payload) => {
                     const rawNew = (payload as unknown as { new?: HistoryLog })?.new;
                     if (rawNew && rawNew.id && rawNew.item_name) {
-                        setHistoryLogs((prev) => {
-                            if (prev.some((h) => h.id === rawNew.id)) return prev;
-                            return [rawNew, ...prev]
-                                .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
-                                .slice(0, 500);
-                        });
+                        pendingHistoryInserts.push(rawNew);
+                        if (!historyFlushTimer) {
+                            historyFlushTimer = setTimeout(flushHistoryInserts, 250);
+                        }
                     } else {
                         runDeduped('history_logs', fetchHistoryLogs);
                     }
@@ -1289,10 +1349,11 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     runDeduped('history_logs', fetchHistoryLogs);
                 })
                 .on('postgres_changes', { event: '*', schema: 'public', table: 'live_rates' }, (payload) => {
-                    // 7/24 TV stabilizasyonu (Madde 1): Alt bant HAS/ONS verisi 3 sn'de bir değil saat başı yenilenir;
-                    // arka plan live_rates yazımlarını yalnızca ilk açılışta (liste boşken) veya son güncellemeden >=55 dk geçtiyse kabul et.
+                    const isPanelOrAdmin = isInteractiveAdminOrMemberRoute();
+                    // 7/24 TV stabilizasyonu (Madde 1): Vitrin (#/) ekranında HAS/ONS verisi 3 sn'de bir değil saat başı yenilenir;
+                    // ancak Yönetim (#/admin) ve Üye (#/panel) ekranları açıkken Piyasa Canlı / Fiyat Alarmları anlık çalışır!
                     const elapsedSinceSync = Date.now() - lastLiveQuoteSyncMsRef.current;
-                    if (!IS_TEST_ENV && liveMarketRatesRef.current.length > 0 && elapsedSinceSync < 55 * 60_000) {
+                    if (!IS_TEST_ENV && !isPanelOrAdmin && liveMarketRatesRef.current.length > 0 && elapsedSinceSync < 55 * 60_000) {
                         return;
                     }
                     const eventType = (payload as { eventType?: string })?.eventType;
@@ -1300,7 +1361,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     if ((eventType === 'INSERT' || eventType === 'UPDATE') && rawNew) {
                         const parsed = mapLiveRateRow(rawNew);
                         if (parsed) {
-                            if (!IS_TEST_ENV && parsed.symbol !== 'HAS' && parsed.symbol !== 'ONS') {
+                            if (!IS_TEST_ENV && !isPanelOrAdmin && parsed.symbol !== 'HAS' && parsed.symbol !== 'ONS') {
                                 return;
                             }
                             lastLiveQuoteSyncMsRef.current = Date.now();
@@ -1334,7 +1395,9 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     if (payload?.type === 'rates' && payload?.manualAdminUpdate) {
                         const incomingChimeId = typeof payload.chimeId === 'string' ? payload.chimeId : undefined;
                         if (claimNewBatchNotification(incomingChimeId)) {
-                            playPriceUpdateChime();
+                            if (currentUserIdRef.current || IS_TEST_ENV) {
+                                playPriceUpdateChime();
+                            }
                             if (typeof window !== 'undefined') {
                                 window.dispatchEvent(new CustomEvent('kurmatik:price-chime', {
                                     detail: {
@@ -1368,7 +1431,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 .subscribe((status) => {
                     realtimeOk.current = status === 'SUBSCRIBED';
                     if (status === 'SUBSCRIBED') {
-                        disconnectedTicks = 0;
+                        pollTicks = 0;
                         reconnectAttempt = 0;
                     } else {
                         console.warn('Supabase realtime durumu:', status);
@@ -1387,8 +1450,19 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             reconnecting = true;
             try {
                 if (activeChannelRef.current) {
-                    await supabase.removeChannel(activeChannelRef.current).catch(() => {});
+                    const chToClose = activeChannelRef.current;
                     activeChannelRef.current = null;
+                    let rmTimer: ReturnType<typeof setTimeout> | null = null;
+                    try {
+                        await Promise.race([
+                            Promise.resolve(supabase.removeChannel(chToClose)).catch(() => {}),
+                            new Promise<void>((resolve) => {
+                                rmTimer = setTimeout(resolve, 5_000);
+                            }),
+                        ]);
+                    } finally {
+                        if (rmTimer) clearTimeout(rmTimer);
+                    }
                 }
                 if (!unmounted) {
                     const stepDelay = RECONNECT_BACKOFF_STEPS_MS[Math.min(reconnectAttempt, RECONNECT_BACKOFF_STEPS_MS.length - 1)];
@@ -1426,11 +1500,16 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         scheduleNextHourlyCheck();
 
         // Yalnızca WebSocket (Realtime) bağlantısı kopukken devreye giren yedek toparlanma döngüsü;
-        // Realtime bağlıyken (realtimeOk.current === true) SIFIR ağ isteği ve SIFIR state güncellemesi yapar!
+        // Realtime bağlıyken (realtimeOk.current === true) vitrinde SIFIR ağ isteği ve SIFIR state güncellemesi yapar!
         const offlineWatchdogInterval = setInterval(() => {
-            if (!navigator.onLine || unmounted || realtimeOk.current) return;
-            disconnectedTicks++;
-            if (disconnectedTicks % 4 === 0) {
+            if (!navigator.onLine || unmounted) return;
+            // Yönetim (#/admin) veya Üye (#/panel) ekranı açıkken Piyasa Canlı / Fiyat Alarmları taze kalsın
+            if (isInteractiveAdminOrMemberRoute()) {
+                refreshCore('live_rates').catch(() => {});
+            }
+            if (realtimeOk.current) return;
+            pollTicks++;
+            if (pollTicks % 4 === 0) {
                 Promise.all([
                     refreshCore('settings'),
                     refreshCore('rates'),
@@ -1438,17 +1517,23 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 ]).catch(() => {});
             }
             if (Date.now() >= nextReconnectAfterMs) {
-                disconnectedTicks = 0;
                 reconnectCoreChannel();
             }
         }, 15_000);
+
+        const handleHashRouteSync = () => {
+            if (!unmounted && navigator.onLine && isInteractiveAdminOrMemberRoute()) {
+                refreshCore('live_rates').catch(() => {});
+            }
+        };
+        window.addEventListener('hashchange', handleHashRouteSync);
 
         const handleNetworkOnline = () => {
             reconnectAttempt = 0;
             nextReconnectAfterMs = 0;
             refreshCore();
             if (!realtimeOk.current) {
-                disconnectedTicks = 0;
+                pollTicks = 0;
                 reconnectCoreChannel();
             }
         };
@@ -1459,6 +1544,10 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             if (livePatchTimer) {
                 clearTimeout(livePatchTimer);
                 livePatchTimer = null;
+            }
+            if (historyFlushTimer) {
+                clearTimeout(historyFlushTimer);
+                historyFlushTimer = null;
             }
             if (hourlyAlignTimer) {
                 clearTimeout(hourlyAlignTimer);
@@ -1473,6 +1562,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 activeChannelRef.current = null;
             }
             clearInterval(offlineWatchdogInterval);
+            window.removeEventListener('hashchange', handleHashRouteSync);
             window.removeEventListener('online', handleNetworkOnline);
         };
     }, [refreshCore, mapLiveRateRow, forceDropDeletedCurrentSession, refreshTables, runDeduped, fetchHistoryLogs, fetchLiveMarketRates]);
@@ -1892,6 +1982,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         const next: MemberShopPreferences = {
             ...base,
             ...updates,
+            displayFontSize: clampDisplayFontSize(updates.displayFontSize ?? base.displayFontSize ?? 100),
             qrUrl: normalizedMemberQr,
             rateOverrides: nextOverrides,
         };
@@ -2002,7 +2093,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         return { ok: true };
     }, [currentUser, memberPreferences, rates]);
 
-    // ─── Üyeler Yönetimi (Zorunlu Bcrypt Hash Koruması + ID Tabanlı Upsert & Silme) ───
+    // ─── Üyeler Yönetimi (Zorunlu Bcrypt Hash Koruması + ID Tabanlı Güvenli Upsert; Silme YALNIZCA deleteMembers ile yapılır!) ───
     const updateMembers = useCallback(async (newMembers: Member[]): Promise<boolean> => {
         if (!currentUser || (currentUser.role !== 'Admin' && currentUser.role !== 'Yönetici')) {
             alert('Üye yönetimi için Admin veya Yönetici yetkisi gereklidir.');
@@ -2018,10 +2109,6 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             }
             const existingIds = new Set<string>(
                 (existingRows ?? []).map((r: { id: string }) => r.id)
-            );
-            const keptIds = new Set(newMembers.map((m) => m.id).filter(Boolean));
-            const idsToDelete = Array.from(existingIds).filter(
-                (id) => !keptIds.has(id) && id !== currentUser.id
             );
 
             for (const m of newMembers) {
@@ -2117,32 +2204,16 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 );
             }
 
-            if (idsToDelete.length > 0) {
-                let deletedViaRpc = false;
-                if (typeof supabase.rpc === 'function') {
-                    const { error: rpcDelErr } = await supabase.rpc('delete_members_sync', {
-                        p_member_ids: idsToDelete,
-                    });
-                    if (!rpcDelErr) {
-                        deletedViaRpc = true;
-                    }
-                }
-                if (!deletedViaRpc) {
-                    const { error: delErr } = await supabase.from('members').delete().in('id', idsToDelete);
-                    if (delErr) {
-                        console.error('Error deleting removed members:', delErr);
-                    }
-                }
-            }
-
+            // O sırada /register üzerinden yeni kayıt olmuş üyeleri ezmemek için sunucudaki güncel listeyi çek
             setMembers(sanitizedNextMembers);
+            await fetchMembers().catch(() => {});
             return true;
         } catch (error) {
             console.error('Unexpected error updating members:', error);
             alert('Bir hata oluştu: ' + error);
             return false;
         }
-    }, [currentUser]);
+    }, [currentUser, fetchMembers]);
 
     // ─── Atomik 3 Taraflı Üye Silme (Local State + public.members + auth.users) ───
     const deleteMembers = useCallback(async (

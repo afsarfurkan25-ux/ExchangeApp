@@ -9,11 +9,16 @@ describe('Validation & Bcrypt Güvenlik Doğrulamaları', () => {
         expect(validateEmail('invalid-email')).toBe(false);
     });
 
-    it('should validate password strength', () => {
+    it('should validate password strength including Turkish uppercase/lowercase characters and 72-byte bcrypt ceiling', () => {
         expect(validatePasswordStrength('').isValid).toBe(false);
         expect(validatePasswordStrength('weak').isValid).toBe(false);
         expect(validatePasswordStrength('JustLetters').isValid).toBe(false);
         expect(validatePasswordStrength('StrongPass1!').isValid).toBe(true);
+        // Türkçe büyük/küçük harfler (Ş, İ, Ğ, Ü, Ö, Ç, ı) geçerli sayılmalı
+        expect(validatePasswordStrength('Şifremiz2026').isValid).toBe(true);
+        expect(validatePasswordStrength('İzmirşığ12').isValid).toBe(true);
+        // 72 baytı aşan şifreler Bcrypt sessiz kırpma riskine karşı reddedilmeli
+        expect(validatePasswordStrength('A1a' + 'x'.repeat(75)).isValid).toBe(false);
     });
 
     it('should hash passwords with pgcrypto-compatible $2a$ bcrypt prefix and never leave plaintext', async () => {

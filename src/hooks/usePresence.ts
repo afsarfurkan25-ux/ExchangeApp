@@ -14,10 +14,12 @@ export function usePresence(currentUser: Member | null, onInvalidMember?: () => 
         if (!memberId) return;
 
         let cancelled = false;
+        let inFlight = false;
         const normalizedRole = memberRole === 'Admin' ? 'admin' : memberRole === 'Yönetici' ? 'yonetici' : 'uye';
 
         const pingPresence = async () => {
-            if (cancelled || !navigator.onLine) return;
+            if (cancelled || inFlight || !navigator.onLine) return;
+            inFlight = true;
 
             try {
                 const { error } = await supabase.from('user_presence').upsert({
@@ -40,6 +42,8 @@ export function usePresence(currentUser: Member | null, onInvalidMember?: () => 
                 if (!cancelled && navigator.onLine) {
                     console.error('Ping error:', err);
                 }
+            } finally {
+                inFlight = false;
             }
         };
 

@@ -54,9 +54,7 @@ const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
             style={{
                 position: 'fixed',
                 inset: 0,
-                background: 'rgba(5, 8, 18, 0.78)',
-                backdropFilter: 'blur(8px)',
-                WebkitBackdropFilter: 'blur(8px)',
+                background: 'rgba(5, 8, 18, 0.9)',
                 zIndex: 10050,
                 display: 'flex',
                 alignItems: 'center',
