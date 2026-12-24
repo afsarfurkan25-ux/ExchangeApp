@@ -231,7 +231,7 @@ const BottomBarView: React.FC<BottomBarViewProps> = React.memo(({
                 ))}
             </div>
 
-            {/* Yalnızca USD/EURO dışında başka görünür alt bant öğesi varsa kayan yazı yuvasını aç (Mali TV GPU FBO tükenmesini önleyen maskesiz hafif kenar geçişi) */}
+            {/* Yalnızca USD/EURO dışında başka görünür alt bant öğesi varsa kayan yazı yuvasını aç (60 FPS translate3d üzerinde kardeş örtüşme / kOverlap GPU katman çoğalmasını önlemek için üst bindirme katmanı kullanılmaz) */}
             {hasScrollingRemainder && (
                 <div className="bottom-bar-ticker-slot" style={{
                     flex: 1,
@@ -241,30 +241,6 @@ const BottomBarView: React.FC<BottomBarViewProps> = React.memo(({
                     contain: 'content',
                 }}>
                     <Ticker />
-                    <div
-                        aria-hidden="true"
-                        style={{
-                            position: 'absolute',
-                            top: 0,
-                            bottom: 0,
-                            left: 0,
-                            width: '16px',
-                            background: 'linear-gradient(to right, rgba(13, 18, 34, 0.98), rgba(13, 18, 34, 0))',
-                            pointerEvents: 'none',
-                        }}
-                    />
-                    <div
-                        aria-hidden="true"
-                        style={{
-                            position: 'absolute',
-                            top: 0,
-                            bottom: 0,
-                            right: 0,
-                            width: '16px',
-                            background: 'linear-gradient(to left, rgba(10, 14, 26, 0.98), rgba(10, 14, 26, 0))',
-                            pointerEvents: 'none',
-                        }}
-                    />
                 </div>
             )}
 

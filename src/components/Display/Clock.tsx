@@ -30,9 +30,25 @@ const SVG_CLOCK_TICKS = Array.from({ length: 60 }, (_, i) => {
     );
 });
 
-// Saniyede bir 60 kadran çizgisinin ve radialGradient'in yeniden uzlaştırılmasını (SVG raster yükünü) sıfırlar
-const StaticClockDialFace = React.memo(() => (
-    <g>
+// Saniyede bir 60 kadran çizgisinin ve radialGradient'in yeniden uzlaştırılmasını ve Skia Ganesh FBO
+// yeniden pikselleştirilmesini (günde 86.400 kez!) sıfırlamak için statik kadran ayrı bir <svg> katmanıdır.
+const StaticClockDialSvg = React.memo(() => (
+    <svg
+        viewBox="0 0 200 200"
+        preserveAspectRatio="xMidYMid meet"
+        aria-hidden="true"
+        style={{
+            position: 'absolute',
+            top: 0,
+            right: 0,
+            bottom: 0,
+            left: 0,
+            width: '100%',
+            height: '100%',
+            display: 'block',
+            pointerEvents: 'none',
+        }}
+    >
         <defs>
             <radialGradient id="kurmatikClockFace" cx="40%" cy="35%" r="65%">
                 <stop offset="0%" stopColor="#1E2645" />
@@ -48,7 +64,7 @@ const StaticClockDialFace = React.memo(() => (
             strokeWidth="3.6"
         />
         {SVG_CLOCK_TICKS}
-    </g>
+    </svg>
 ));
 
 // 7/24 Stabilizasyon: Chromium <88 (Android 8-10 TV WebView) sürümlerinde aspectRatio eksikliğinden
@@ -175,20 +191,23 @@ const ClockView: React.FC<{ qrUrl?: string }> = React.memo(({ qrUrl }) => {
                     flex: '1 1 0',
                     minHeight: 0,
                     width: '100%',
+                    height: '100%',
+                    position: 'relative',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
                 }}>
+                    <StaticClockDialSvg />
                     <svg
                         viewBox="0 0 200 200"
                         preserveAspectRatio="xMidYMid meet"
                         style={{
+                            position: 'relative',
                             width: '100%',
                             height: '100%',
                             display: 'block',
                         }}
                     >
-                        <StaticClockDialFace />
                         {/* Akrep */}
                         <line
                             x1="100"
@@ -285,6 +304,7 @@ const ClockView: React.FC<{ qrUrl?: string }> = React.memo(({ qrUrl }) => {
                         flex: '1 1 0',
                         minHeight: 0,
                         width: '100%',
+                        height: '100%',
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',

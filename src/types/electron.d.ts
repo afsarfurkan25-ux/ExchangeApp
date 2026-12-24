@@ -24,6 +24,7 @@ declare global {
             installDownloadedUpdate: () => boolean;
             canAutoStartOnBoot?: () => boolean;
             requestAutoStartPermission?: () => boolean;
+            notifyShowcaseReady?: () => void;
         };
         __kurmatikHandleBack?: () => 'handled' | 'at_root';
     }

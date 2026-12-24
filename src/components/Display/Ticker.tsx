@@ -124,6 +124,7 @@ const TickerView: React.FC<{
         gap: '44px',
         justifyContent: 'space-around',
         whiteSpace: 'nowrap',
+        backfaceVisibility: 'hidden',
         animation: resolvedItems.length > 0 ? 'ticker-scroll 28s linear infinite' : 'none',
       }}>
         {resolvedItems.map((item, index) => (

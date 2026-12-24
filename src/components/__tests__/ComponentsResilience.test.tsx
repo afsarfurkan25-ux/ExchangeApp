@@ -1472,4 +1472,16 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
         });
         expect(validOverrideRes.ok).toBe(true);
     });
+
+    it('Clock statik kadran (<radialGradient> + 60 çizgi) ile dönen saniye ibresini iki ayrı <svg> katmanında tutarak Mali TV GPU FBO tükenmesini engeller', () => {
+        const ctx = createMockContext();
+        const { container } = renderWithProviders(<Clock />, ctx);
+
+        const clockFaceSvgs = container.querySelectorAll('.clock-inner-scale svg');
+        expect(clockFaceSvgs.length).toBe(2);
+        // 1. SVG yalnızca statik kadran radialGradient içerir, 2. SVG ise yalnızca 3 ibre + merkez noktasını içerir (radialGradient içermez!)
+        expect(clockFaceSvgs[0].querySelector('#kurmatikClockFace')).not.toBeNull();
+        expect(clockFaceSvgs[1].querySelector('#kurmatikClockFace')).toBeNull();
+        expect(clockFaceSvgs[1].querySelectorAll('line').length).toBe(3);
+    });
 });

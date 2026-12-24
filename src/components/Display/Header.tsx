@@ -106,7 +106,6 @@ const HeaderView: React.FC<HeaderProps & { core: ShowcaseCoreValue }> = React.me
                     alt="Kurmatik Logo"
                     className="header-logo"
                     style={{
-                        height: 'clamp(28px, min(5.2vh, 3.6vw), 50px)',
                         width: 'auto',
                         borderRadius: '7px',
                         objectFit: 'contain',
@@ -184,10 +183,8 @@ const HeaderView: React.FC<HeaderProps & { core: ShowcaseCoreValue }> = React.me
                     aria-label="Güncel Tarih"
                     style={{
                         fontFamily: "'Playfair Display', Georgia, 'Times New Roman', serif",
-                        fontSize: 'clamp(14px, min(2.55vw, 4.6vh), 46px)',
                         fontWeight: 900,
                         color: '#F5D56E',
-                        letterSpacing: 'clamp(0.5px, 0.2vw, 3px)',
                         fontVariantNumeric: 'lining-nums tabular-nums',
                         textShadow: 'none',
                         boxShadow: 'none',

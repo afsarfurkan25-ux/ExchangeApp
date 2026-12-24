@@ -216,6 +216,10 @@ const RateTableView: React.FC<RateTableViewProps> = React.memo(({
     // Split rates into gold and currency based on type and visibility
     const goldRates = rates.filter(r => r.type === 'gold' && r.isVisible !== false);
     const currencyRates = rates.filter(r => r.type === 'currency' && r.isVisible !== false);
+    const needsTableScroll = goldRates.length + currencyRates.length > 14;
+    const effectiveThStyle: React.CSSProperties = needsTableScroll
+        ? thStyle
+        : { ...thStyle, position: 'relative' };
 
     return (
         <div ref={tableWrapperRef} className="rate-table-wrapper" style={{
@@ -231,7 +235,8 @@ const RateTableView: React.FC<RateTableViewProps> = React.memo(({
         }}>
             <div className="rate-table-scroll" style={{
                 flex: 1,
-                overflow: 'auto',
+                overflowY: needsTableScroll ? 'auto' : 'hidden',
+                overflowX: 'hidden',
                 padding: 0,
                 display: 'flex',
                 flexDirection: 'column',
@@ -251,7 +256,7 @@ const RateTableView: React.FC<RateTableViewProps> = React.memo(({
                     </colgroup>
                     <thead>
                         <tr>
-                            <th style={{ ...thStyle, position: 'sticky' }} className="rt-th rt-cell">
+                            <th style={effectiveThStyle} className="rt-th rt-cell">
                                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
                                     <span>Ürün</span>
                                     {isOffline && (
@@ -283,8 +288,8 @@ const RateTableView: React.FC<RateTableViewProps> = React.memo(({
                                     />
                                 )}
                             </th>
-                            <th style={{ ...thStyle, ...thCenterStyle, color: '#F5D56E' }} className="rt-th rt-cell">Alış</th>
-                            <th style={{ ...thStyle, ...thCenterStyle, color: '#4ADE80', borderRight: 'none' }} className="rt-th rt-cell rt-cell-last">Satış</th>
+                            <th style={{ ...effectiveThStyle, ...thCenterStyle, color: '#F5D56E' }} className="rt-th rt-cell">Alış</th>
+                            <th style={{ ...effectiveThStyle, ...thCenterStyle, color: '#4ADE80', borderRight: 'none' }} className="rt-th rt-cell rt-cell-last">Satış</th>
                         </tr>
                     </thead>
                     <tbody>

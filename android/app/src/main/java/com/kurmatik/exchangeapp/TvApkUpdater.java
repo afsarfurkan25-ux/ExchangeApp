@@ -79,6 +79,27 @@ public class TvApkUpdater {
         webView.addJavascriptInterface(this, "KurmatikAndroidUpdater");
     }
 
+    public void detachFromWebView(WebView webView) {
+        if (webView != null) {
+            try {
+                webView.removeJavascriptInterface("KurmatikAndroidUpdater");
+            } catch (Throwable ignored) {
+            }
+            if (this.attachedWebView == webView) {
+                this.attachedWebView = null;
+            }
+        }
+    }
+
+    @JavascriptInterface
+    public void notifyShowcaseReady() {
+        mainHandler.post(() -> {
+            if (!activity.isFinishing() && !activity.isDestroyed()) {
+                activity.onJsShowcaseReady();
+            }
+        });
+    }
+
     public void scheduleSilentStartupPrefetch() {
         // TV açılışından 15 sn sonra yeni APK varsa arka planda sessizce önbelleğe indir (ekranı bölmez)
         mainHandler.postDelayed(() -> {
@@ -198,7 +219,10 @@ public class TvApkUpdater {
             WebView wv = attachedWebView;
             if (wv == null || activity.isFinishing() || activity.isDestroyed()) return;
             String js = "window.dispatchEvent(new CustomEvent('kurmatik-autostart-permission',{detail:{granted:" + granted + "}}));";
-            wv.evaluateJavascript(js, null);
+            try {
+                wv.evaluateJavascript(js, null);
+            } catch (Throwable ignored) {
+            }
         });
     }
 
@@ -632,7 +656,10 @@ public class TvApkUpdater {
             WebView wv = attachedWebView;
             if (wv == null || activity.isFinishing() || activity.isDestroyed()) return;
             String js = "window.dispatchEvent(new CustomEvent('kurmatik-apk-updater',{detail:" + payloadJson + "}));";
-            wv.evaluateJavascript(js, null);
+            try {
+                wv.evaluateJavascript(js, null);
+            } catch (Throwable ignored) {
+            }
         });
     }
 
