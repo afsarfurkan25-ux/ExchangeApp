@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useExchange } from '../../hooks/useExchange';
 import type { Rate, TickerItem } from '../../context/ExchangeContext';
-import { parseTurkishPrice, detectSuspiciousPriceDrops, isStaticUsdOrEurTickerItem, splitTickerBuySellValue, joinTickerBuySellValue, formatRatesForEditor } from '../../utils/priceGuard';
+import { parseTurkishPrice, detectSuspiciousPriceDrops, isStaticUsdOrEurTickerItem, splitTickerBuySellValue, joinTickerBuySellValue, formatRatesForEditor, DEFAULT_QR_URL } from '../../utils/priceGuard';
 import KarHesaplama from '../Admin/KarHesaplama';
 import HistoryPanel from '../Admin/HistoryPanel';
 import NotificationBell from '../Shared/NotificationBell';
@@ -1505,16 +1505,34 @@ const UserPanel: React.FC = () => {
                             </div>
 
                             <div style={{ marginBottom: '24px' }}>
-                                <label style={{
-                                    display: 'block', color: '#8B97B8', fontSize: '13px',
-                                    marginBottom: '8px', fontWeight: 600, textTransform: 'uppercase',
-                                    letterSpacing: '1px',
-                                }}>QR KOD LİNKİ (Bizi Takip Edin)</label>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', gap: '8px', flexWrap: 'wrap' }}>
+                                    <label style={{
+                                        display: 'block', color: '#8B97B8', fontSize: '13px',
+                                        marginBottom: 0, fontWeight: 600, textTransform: 'uppercase',
+                                        letterSpacing: '1px',
+                                    }}>QR KOD LİNKİ (Bizi Takip Edin)</label>
+                                    <button
+                                        type="button"
+                                        onClick={() => { setLocalQrUrl(DEFAULT_QR_URL); setSettingsDirty(true); }}
+                                        style={{
+                                            background: 'rgba(212, 167, 49, 0.12)',
+                                            border: '1px solid rgba(212, 167, 49, 0.3)',
+                                            color: '#F5D56E',
+                                            borderRadius: '6px',
+                                            padding: '4px 10px',
+                                            fontSize: '11.5px',
+                                            fontWeight: 700,
+                                            cursor: 'pointer',
+                                        }}
+                                    >
+                                        Varsayılan: www.kurmatik.net
+                                    </button>
+                                </div>
                                 <input
                                     type="text"
                                     value={localQrUrl}
                                     onChange={(e) => { setLocalQrUrl(e.target.value); setSettingsDirty(true); }}
-                                    placeholder="Örn: https://instagram.com/dukkanadi"
+                                    placeholder="Varsayılan: www.kurmatik.net (veya özel link: https://instagram.com/dukkanadi)"
                                     style={{
                                         width: '100%',
                                         padding: '14px 18px',

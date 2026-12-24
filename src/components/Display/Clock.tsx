@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { useExchange } from '../../hooks/useExchange';
 import { useOptionalShowcaseCore } from '../../context/ShowcaseContexts';
+import { normalizeQrUrl } from '../../utils/priceGuard';
 import {
     getSyncedNowMs,
     getTurkeyTimeParts,
@@ -57,8 +58,8 @@ const ClockView: React.FC<{ qrUrl?: string }> = React.memo(({ qrUrl }) => {
     const [nowMs, setNowMs] = useState<number>(() => getSyncedNowMs());
     const [showingClock, setShowingClock] = useState(true);
 
-    // Yalnızca geçerli http:// veya https:// QR adresi tanımlanmışsa saat <-> QR dönüşümü yap (SEC-09)
-    const rawQr = qrUrl?.trim() || '';
+    // Tüm kullanıcılar için varsayılan QR adresi https://www.kurmatik.net; manuel değiştirildiğinde özel link gösterilir (SEC-09)
+    const rawQr = normalizeQrUrl(qrUrl, true);
     const hasValidQr = /^https?:\/\/[^\s]+$/i.test(rawQr);
     const qrUrlToDisplay = rawQr.length > 500 ? rawQr.slice(0, 500) : rawQr;
     const effectiveShowClock = !hasValidQr || showingClock;

@@ -7,6 +7,7 @@ import {
     joinTickerBuySellValue,
     DEFAULT_RIGHT_PANEL_WIDTH,
     DEFAULT_PRODUCT_COL_WIDTH,
+    DEFAULT_QR_URL,
 } from '../../utils/priceGuard';
 import { playPriceUpdateChime } from '../../utils/soundChime';
 
@@ -248,13 +249,31 @@ const RateManagement: React.FC<RateManagementProps> = ({
                         />
                     </div>
                     <div>
-                        <label style={labelStyle}>QR KOD LİNKİ (Bizi Takip Edin)</label>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', gap: '8px', flexWrap: 'wrap' }}>
+                            <label style={{ ...labelStyle, marginBottom: 0 }}>QR KOD LİNKİ (Bizi Takip Edin)</label>
+                            <button
+                                type="button"
+                                onClick={() => { setLocalQrUrl(DEFAULT_QR_URL); markSettingsDirty(); }}
+                                style={{
+                                    background: 'rgba(212, 167, 49, 0.12)',
+                                    border: '1px solid rgba(212, 167, 49, 0.3)',
+                                    color: '#F5D56E',
+                                    borderRadius: '6px',
+                                    padding: '3px 10px',
+                                    fontSize: '11.5px',
+                                    fontWeight: 700,
+                                    cursor: 'pointer',
+                                }}
+                            >
+                                Varsayılan: www.kurmatik.net
+                            </button>
+                        </div>
                         <input
                             type="text"
                             style={inputStyle}
                             value={localQrUrl}
                             onChange={(e) => { setLocalQrUrl(e.target.value); markSettingsDirty(); }}
-                            placeholder="Örn: https://instagram.com/dukkanadi"
+                            placeholder="Varsayılan: www.kurmatik.net (veya özel link: https://instagram.com/dukkanadi)"
                         />
                     </div>
                     <div>

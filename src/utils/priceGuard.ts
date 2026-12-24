@@ -2,6 +2,34 @@ import type { Rate } from '../context/ExchangeContext';
 
 export const DEFAULT_RIGHT_PANEL_WIDTH = 25;
 export const DEFAULT_PRODUCT_COL_WIDTH = 36;
+export const DEFAULT_QR_URL = 'https://www.kurmatik.net';
+
+export function normalizeQrUrl(raw: string | null | undefined, fallbackToDefault = true): string {
+    const trimmed = String(raw ?? '').trim();
+    if (!trimmed) {
+        return fallbackToDefault ? DEFAULT_QR_URL : '';
+    }
+    if (/\s/.test(trimmed)) {
+        return fallbackToDefault ? DEFAULT_QR_URL : '';
+    }
+    if (/^https?:\/\/[^\s]+$/i.test(trimmed)) {
+        return trimmed;
+    }
+    // javascript:, data:, vbscript: gibi zararlı şemaları kesin engelle (SEC-09)
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
+        return fallbackToDefault ? DEFAULT_QR_URL : '';
+    }
+    // Şemasız alan adı girilmişse (örn. "www.kurmatik.net" veya "instagram.com/dukkan") otomatik https:// ekle
+    if (/^[a-zA-Z0-9][a-zA-Z0-9.-]*\.[a-zA-Z]{2,}(\/[^\s]*)?$/.test(trimmed)) {
+        return `https://${trimmed}`;
+    }
+    return fallbackToDefault ? DEFAULT_QR_URL : '';
+}
+
+export function isDefaultQrUrl(raw: string | null | undefined): boolean {
+    const norm = normalizeQrUrl(raw, true).replace(/\/+$/, '').toLowerCase();
+    return norm === 'https://www.kurmatik.net' || norm === 'https://kurmatik.net' || norm === 'http://www.kurmatik.net' || norm === 'http://kurmatik.net';
+}
 
 export function clampRightPanelWidth(val: unknown): number {
     const n = Number(val);

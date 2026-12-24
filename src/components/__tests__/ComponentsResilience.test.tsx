@@ -640,7 +640,7 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
         expect((screen.getByDisplayValue('YENİ SARRAF TASLAK') as HTMLInputElement).value).toBe('YENİ SARRAF TASLAK');
     });
 
-    it('RateTable sol üst Ürün başlığında CANLI / MANUEL MOD rozeti göstermez ve Clock boş QR linkinde yabancı site reklamı yapmaz', () => {
+    it('RateTable sol üst Ürün başlığında CANLI / MANUEL MOD rozeti göstermez ve Clock boş QR linkinde varsayılan www.kurmatik.net QR kodunu gösterir', () => {
         const manualCtx = createMockContext({
             displaySettings: {
                 ...createMockContext().displaySettings,
@@ -659,7 +659,7 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
 
         expect(screen.queryByText('CANLI')).toBeNull();
         expect(screen.queryByText('MANUEL MOD')).toBeNull();
-        expect(screen.queryByText(/Takip Edin/i)).not.toBeInTheDocument();
+        expect(screen.getByText(/Takip Edin/i)).toBeInTheDocument();
     });
 
     it('Gerçek ExchangeProvider entegrasyon testi: boş şifreli satırda auth bypass açığını (SEC-03) kesin reddeder ve 5 hatalı denemede brute-force kilidi (SEC-06) uygular', async () => {

@@ -9,6 +9,9 @@ import {
     applyMemberIsolationToRates,
     applyZeroMarginHasOnsOverlay,
     detectSuspiciousPriceDrops,
+    DEFAULT_QR_URL,
+    normalizeQrUrl,
+    isDefaultQrUrl,
     type MemberShopPreferences,
 } from './priceGuard';
 import type { Rate } from '../context/ExchangeContext';
@@ -208,5 +211,16 @@ describe('Price Guard — Sıfır Hata Matematiksel Fiyat Koruması', () => {
 
         const invertedEur = validateTickerItemValue({ name: 'EUR/TRY', value: '55,50 - 55,10' });
         expect(invertedEur.valid).toBe(false);
+    });
+
+    it('QR Kod adresi boş bırakıldığında tüm kullanıcılar için varsayılan https://www.kurmatik.net döner; manuel girilen özel linkleri (şemasız alan adı dahil) korur ve zararlı şemaları engeller', () => {
+        expect(normalizeQrUrl('')).toBe(DEFAULT_QR_URL);
+        expect(normalizeQrUrl(null)).toBe(DEFAULT_QR_URL);
+        expect(normalizeQrUrl('www.kurmatik.net')).toBe('https://www.kurmatik.net');
+        expect(isDefaultQrUrl('www.kurmatik.net')).toBe(true);
+        expect(normalizeQrUrl('www.instagram.com/dukkanadi')).toBe('https://www.instagram.com/dukkanadi');
+        expect(normalizeQrUrl('https://instagram.com/dukkanadi')).toBe('https://instagram.com/dukkanadi');
+        expect(isDefaultQrUrl('https://instagram.com/dukkanadi')).toBe(false);
+        expect(normalizeQrUrl('javascript:alert(1)')).toBe(DEFAULT_QR_URL);
     });
 });

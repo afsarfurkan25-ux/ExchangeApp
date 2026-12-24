@@ -16,6 +16,9 @@ import {
     isEmptySellValue,
     DEFAULT_RIGHT_PANEL_WIDTH,
     DEFAULT_PRODUCT_COL_WIDTH,
+    DEFAULT_QR_URL,
+    normalizeQrUrl,
+    isDefaultQrUrl,
     clampRightPanelWidth,
     clampProductColWidth,
     type MemberShopPreferences,
@@ -71,6 +74,7 @@ interface ParsedInfoPanelMetadata {
     chartItems: string[] | null;
     rightPanelWidth: number;
     productColWidth: number;
+    qrCustomized: boolean;
 }
 
 function parseInfoPanelMetadata(raw: unknown): ParsedInfoPanelMetadata {
@@ -78,6 +82,7 @@ function parseInfoPanelMetadata(raw: unknown): ParsedInfoPanelMetadata {
         chartItems: null,
         rightPanelWidth: DEFAULT_RIGHT_PANEL_WIDTH,
         productColWidth: DEFAULT_PRODUCT_COL_WIDTH,
+        qrCustomized: false,
     };
     if (typeof raw !== 'string' || !raw.startsWith(CHART_ITEMS_PREFIX)) return fallback;
     try {
@@ -101,6 +106,7 @@ function parseInfoPanelMetadata(raw: unknown): ParsedInfoPanelMetadata {
                 productColWidth: obj.productColWidth !== undefined
                     ? clampProductColWidth(obj.productColWidth)
                     : DEFAULT_PRODUCT_COL_WIDTH,
+                qrCustomized: obj.qrCustomized === true,
             };
         }
     } catch {
@@ -113,6 +119,7 @@ function serializeInfoPanelMetadata(
     items: string[] | null | undefined,
     rightPanelWidth: number | undefined,
     productColWidth: number | undefined,
+    qrCustomized: boolean | undefined,
     fallbackText = ''
 ): string {
     const existing = parseInfoPanelMetadata(fallbackText);
@@ -121,8 +128,9 @@ function serializeInfoPanelMetadata(
         : existing.chartItems;
     const rWidth = rightPanelWidth !== undefined ? clampRightPanelWidth(rightPanelWidth) : existing.rightPanelWidth;
     const pWidth = productColWidth !== undefined ? clampProductColWidth(productColWidth) : existing.productColWidth;
+    const isQrCustom = qrCustomized !== undefined ? qrCustomized : existing.qrCustomized;
 
-    const hasCustomLayout = rWidth !== DEFAULT_RIGHT_PANEL_WIDTH || pWidth !== DEFAULT_PRODUCT_COL_WIDTH;
+    const hasCustomLayout = rWidth !== DEFAULT_RIGHT_PANEL_WIDTH || pWidth !== DEFAULT_PRODUCT_COL_WIDTH || isQrCustom;
     if (!Array.isArray(resolvedItems) && !hasCustomLayout) {
         return fallbackText;
     }
@@ -130,6 +138,7 @@ function serializeInfoPanelMetadata(
         ...(Array.isArray(resolvedItems) ? { items: resolvedItems } : {}),
         rightPanelWidth: rWidth,
         productColWidth: pWidth,
+        qrCustomized: isQrCustom,
     })}`;
 }
 
@@ -268,7 +277,7 @@ const defaultSettings: Settings = {
     isApiMode: false,
     margin: 0,
     displayFontSize: 100,
-    qrUrl: '',
+    qrUrl: DEFAULT_QR_URL,
 };
 
 const defaultRates: Rate[] = [
@@ -383,22 +392,25 @@ function areLiveMarketListsEqual(a: LiveMarketRate[], b: LiveMarketRate[]): bool
 }
 
 function buildDefaultMemberPrefs(member: Member, baseSettings: Settings): MemberShopPreferences {
-    // Eski sürümden kalan localStorage kaydı varsa tek seferlik devral
+    // Tüm kullanıcılar için varsayılan QR kodu www.kurmatik.net olarak başlar;
+    // yalnızca üyenin kendisi manuel özel QR kaydettiyse (qrCustomized=true) devralınır
     let legacyScrolling = baseSettings.scrollingText;
-    let legacyQr = baseSettings.qrUrl || '';
+    let defaultQr = DEFAULT_QR_URL;
     try {
         const legacyRaw = localStorage.getItem(`userPanelSettings_${member.name}`);
         if (legacyRaw) {
             const parsed = JSON.parse(legacyRaw);
             if (parsed.scrollingText) legacyScrolling = parsed.scrollingText;
-            if (parsed.qrUrl) legacyQr = parsed.qrUrl;
+            if (parsed.qrCustomized === true && parsed.qrUrl) {
+                defaultQr = normalizeQrUrl(parsed.qrUrl, true);
+            }
         }
     } catch { /* ignore */ }
 
     return {
         shopName: member.shopName || `${member.name.toUpperCase()} SARRAFİYE`,
         scrollingText: legacyScrolling,
-        qrUrl: legacyQr,
+        qrUrl: defaultQr,
         displayFontSize: baseSettings.displayFontSize || 100,
         marginType: 'percent',
         marginBuy: 0,
@@ -510,14 +522,17 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
     // Üye rolündeki kuyumcu giriş yaptığında YALNIZCA kendi ekranı etkilenir (boş metin/QR temizlemesi merkez veriyi sızdırmaz).
     const displaySettings = useMemo<Settings>(() => {
         if (!currentUser || currentUser.role === 'Admin' || currentUser.role === 'Yönetici') {
-            return settings;
+            return {
+                ...settings,
+                qrUrl: normalizeQrUrl(settings.qrUrl, true),
+            };
         }
         const prefs = memberPreferences ?? buildDefaultMemberPrefs(currentUser, settings);
         return {
             ...settings,
             shopName: prefs.shopName || currentUser.shopName || settings.shopName,
             scrollingText: prefs.scrollingText ?? settings.scrollingText,
-            qrUrl: prefs.qrUrl ?? settings.qrUrl,
+            qrUrl: normalizeQrUrl(prefs.qrUrl, true),
             displayFontSize: prefs.displayFontSize || settings.displayFontSize,
         };
     }, [currentUser, settings, memberPreferences]);
@@ -571,8 +586,16 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
 
         const cached = await offlineCache.loadMemberPrefs(member.id);
         if (currentUserIdRef.current && currentUserIdRef.current !== member.id) return;
-        // Özel üye kaydı yoksa null bırak ki displaySettings canlı merkez duyuru/QR/punto güncellemelerini anında yansıtsın
-        setMemberPreferences(cached ?? null);
+        const sanitizedCached = cached
+            ? {
+                ...cached,
+                qrUrl: cached.rateOverrides?.__meta_qr_v1__?.isVisible === true
+                    ? normalizeQrUrl(cached.qrUrl, true)
+                    : DEFAULT_QR_URL,
+            }
+            : null;
+        // Özel üye kaydı yoksa null bırak ki displaySettings canlı merkez duyuru/punto güncellemelerini ve varsayılan www.kurmatik.net QR linkini yansıtsın
+        setMemberPreferences(sanitizedCached);
 
         try {
             const { data, error } = await supabase
@@ -583,20 +606,24 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
 
             if (!error && (!currentUserIdRef.current || currentUserIdRef.current === member.id)) {
                 if (data) {
-                    const fallback = cached ?? buildDefaultMemberPrefs(member, settingsRef.current);
+                    const fallback = sanitizedCached ?? buildDefaultMemberPrefs(member, settingsRef.current);
+                    const rawOverrides = (data.rate_overrides && typeof data.rate_overrides === 'object')
+                        ? (data.rate_overrides as MemberShopPreferences['rateOverrides'])
+                        : {};
+                    const hasMemberCustomQr = rawOverrides.__meta_qr_v1__?.isVisible === true;
                     const remotePrefs: MemberShopPreferences = {
                         shopName: data.shop_name || member.shopName || fallback.shopName,
                         scrollingText: data.scrolling_text ?? fallback.scrollingText,
-                        qrUrl: data.qr_url ?? fallback.qrUrl,
+                        qrUrl: hasMemberCustomQr ? normalizeQrUrl(data.qr_url, true) : DEFAULT_QR_URL,
                         displayFontSize: data.display_font_size || fallback.displayFontSize || 100,
                         marginType: data.margin_type === 'amount' ? 'amount' : 'percent',
                         marginBuy: Number(data.margin_buy) || 0,
                         marginSell: Number(data.margin_sell) || 0,
-                        rateOverrides: (data.rate_overrides && typeof data.rate_overrides === 'object') ? data.rate_overrides : {},
+                        rateOverrides: rawOverrides,
                     };
                     setMemberPreferences(remotePrefs);
                     await offlineCache.saveMemberPrefs(member.id, remotePrefs);
-                } else if (!cached) {
+                } else if (!sanitizedCached) {
                     setMemberPreferences(null);
                 }
             }
@@ -799,7 +826,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 isApiMode: Boolean(data.is_api_mode),
                 margin: Number(data.margin) || 0,
                 displayFontSize: data.display_font_size || 100,
-                qrUrl: data.qr_url || '',
+                qrUrl: meta.qrCustomized ? normalizeQrUrl(data.qr_url, true) : DEFAULT_QR_URL,
             };
             const didSettingsChange = !areSettingsEqual(settingsRef.current, loaded);
             if (didSettingsChange) {
@@ -1171,7 +1198,17 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     if (validCachedRates.length > 0) setRates(validCachedRates);
                 }
                 if (cached.tickerItems !== undefined) setTickerItems(cached.tickerItems);
-                if (cached.settings) setSettings(cached.settings);
+                if (cached.settings) {
+                    const cachedMeta = parseInfoPanelMetadata(cached.settings.infoPanelText);
+                    const hydratedSettings: Settings = {
+                        ...cached.settings,
+                        qrUrl: cachedMeta.qrCustomized
+                            ? normalizeQrUrl(cached.settings.qrUrl, true)
+                            : DEFAULT_QR_URL,
+                    };
+                    settingsRef.current = hydratedSettings;
+                    setSettings(hydratedSettings);
+                }
                 if (cached.liveMarketRates && cached.liveMarketRates.length > 0) setLiveMarketRates(cached.liveMarketRates);
                 if (cached.lastSyncedAt && !Number.isNaN(Date.parse(cached.lastSyncedAt))) {
                     setLastUpdated(new Date(cached.lastSyncedAt));
@@ -1448,15 +1485,25 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             return false;
         }
 
+        const normalizedQr = normalizeQrUrl(newSettings.qrUrl, true);
+        const prevMeta = parseInfoPanelMetadata(settingsRef.current.infoPanelText);
+        // Eğer Admin qrUrl alanını değiştirdiyse yeni duruma göre işaretle; başka bir ayar (örn. sadece grafik seçimi) kaydediliyorsa mevcut qrCustomized bayrağını koru
+        const qrWasTouched = newSettings.qrUrl !== undefined && normalizeQrUrl(newSettings.qrUrl, true) !== normalizeQrUrl(settingsRef.current.qrUrl, true);
+        const nextQrCustomized = qrWasTouched
+            ? !isDefaultQrUrl(normalizedQr)
+            : (prevMeta.qrCustomized && !isDefaultQrUrl(normalizedQr));
+
         const encodedInfoPanelText = serializeInfoPanelMetadata(
             newSettings.chartItems,
             newSettings.rightPanelWidth,
             newSettings.productColWidth,
+            nextQrCustomized,
             newSettings.infoPanelText
         );
         const parsedMeta = parseInfoPanelMetadata(encodedInfoPanelText);
         const normalizedSettings: Settings = {
             ...newSettings,
+            qrUrl: normalizedQr,
             infoPanelText: encodedInfoPanelText,
             chartItems: Array.isArray(newSettings.chartItems)
                 ? Array.from(new Set(newSettings.chartItems.map((v) => v.trim()).filter(Boolean)))
@@ -1833,10 +1880,20 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         }
 
         const base = memberPreferences ?? buildDefaultMemberPrefs(currentUser, settingsRef.current);
+        const normalizedMemberQr = updates.qrUrl !== undefined
+            ? normalizeQrUrl(updates.qrUrl, true)
+            : normalizeQrUrl(base.qrUrl, true);
+        const isMemberQrCustom = !isDefaultQrUrl(normalizedMemberQr);
+        const baseOverrides = updates.rateOverrides !== undefined ? updates.rateOverrides : base.rateOverrides;
+        const nextOverrides: MemberShopPreferences['rateOverrides'] = {
+            ...baseOverrides,
+            __meta_qr_v1__: { isVisible: isMemberQrCustom },
+        };
         const next: MemberShopPreferences = {
             ...base,
             ...updates,
-            rateOverrides: updates.rateOverrides !== undefined ? updates.rateOverrides : base.rateOverrides,
+            qrUrl: normalizedMemberQr,
+            rateOverrides: nextOverrides,
         };
 
         // 1. Dükkan genel marjının matematiksel kontrolü
@@ -1884,6 +1941,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 shopName: next.shopName,
                 scrollingText: next.scrollingText,
                 qrUrl: next.qrUrl,
+                qrCustomized: isMemberQrCustom,
             }));
         } catch { /* ignore */ }
 
