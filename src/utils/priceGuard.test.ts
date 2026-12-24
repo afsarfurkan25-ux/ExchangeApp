@@ -1,8 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import {
     parseTurkishPrice,
+    formatDisplayPrice,
     validateRateRow,
     validateRateList,
+    validateTickerItemValue,
     calculateMarginedPrice,
     applyMemberIsolationToRates,
     applyZeroMarginHasOnsOverlay,
@@ -118,16 +120,23 @@ describe('Price Guard — Sıfır Hata Matematiksel Fiyat Koruması', () => {
         expect(centralRates[0].sell).toBe('3100.00');
     });
 
-    it('STRESS-08: Tekil Türkçe binlik noktasını (51.500 -> 51.50 TL tuzağı) ve >%50 ani fiyat düşüşünü yakalar', () => {
+    it('STRESS-08 & Madde 7: Kuyumcu binlik nokta gösterimini (97.500 -> 97500) doğru okur, .00 ondalıklarını kaldırır ve >%50 ani fiyat düşüşünü yakalar', () => {
+        expect(parseTurkishPrice('97.500')).toBe(97500);
+        expect(parseTurkishPrice('5.950')).toBe(5950);
+        expect(parseTurkishPrice('100.500')).toBe(100500);
+        expect(parseTurkishPrice('51.75')).toBe(51.75);
+        expect(formatDisplayPrice('97500.00')).toBe('97.500');
+        expect(formatDisplayPrice('5950.00')).toBe('5.950');
+        expect(formatDisplayPrice('34.25')).toBe('34,25');
+
         const prev: Rate[] = [
             { id: 1, name: 'Tam Altın', buy: '50500.00', sell: '51500.00', type: 'gold' },
         ];
-        const dotTrap: Rate[] = [
+        const dotInput: Rate[] = [
             { id: 1, name: 'Tam Altın', buy: '50.500', sell: '51.500', type: 'gold' },
         ];
-        const warnings1 = detectSuspiciousPriceDrops(dotTrap, prev);
-        expect(warnings1.length).toBe(1);
-        expect(warnings1[0]).toContain('51.500');
+        const warnings1 = detectSuspiciousPriceDrops(dotInput, prev);
+        expect(warnings1.length).toBe(0);
 
         const missingZero: Rate[] = [
             { id: 1, name: 'Tam Altın', buy: '5050', sell: '5150', type: 'gold' },
@@ -176,5 +185,14 @@ describe('Price Guard — Sıfır Hata Matematiksel Fiyat Koruması', () => {
         expect(finalDisplay[2].buy).toBe('3615.22');
         expect(finalDisplay[2].sell).toBe('3615.72');
         expect(finalDisplay[2].change).toBe('-0.08');
+    });
+
+    it('Alt bant USD ve EURO için alış-satış aralığını (51,00 - 51,75) doğrular ve ters makası (52 - 51) reddeder', () => {
+        const okUsd = validateTickerItemValue({ name: 'USD/TRY', value: '51,00 - 51,75' });
+        expect(okUsd.valid).toBe(true);
+        expect(okUsd.formattedValue).toBe('51.00 - 51.75');
+
+        const invertedEur = validateTickerItemValue({ name: 'EUR/TRY', value: '55,50 - 55,10' });
+        expect(invertedEur.valid).toBe(false);
     });
 });

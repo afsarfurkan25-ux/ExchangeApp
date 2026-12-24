@@ -12,23 +12,53 @@ export const SOURCE_NAME = 'altinapi-rest';
  */
 export function createRestSource({ onQuotes, onFailure, onSuccess, shouldPoll }) {
     let timer = null;
+    let nextAllowedAt = 0;
 
     const poll = async () => {
         if (!shouldPoll()) return;
+        if (Date.now() < nextAllowedAt) return;
 
         try {
             const controller = new AbortController();
-            const t = setTimeout(() => controller.abort(), 15_000);
-            const res = await fetch(`${config.altinapi.url}/api/v1/prices`, {
+            const t = setTimeout(() => controller.abort(), 10_000);
+            // Resmi altinapi.com dokümantasyonu: ALTIN (HAS ALTIN) ve XAUUSD (ONS) MADEN kategorisindedir
+            let res = await fetch(`${config.altinapi.url}/api/v1/prices/category/MADEN`, {
                 headers: { 'X-API-Key': config.altinapi.key },
                 signal: controller.signal,
             });
+            if (res.status === 404) {
+                res = await fetch(`${config.altinapi.url}/api/v1/prices`, {
+                    headers: { 'X-API-Key': config.altinapi.key },
+                    signal: controller.signal,
+                });
+            }
             clearTimeout(t);
+
+            // Rate-limit koruması (Ücretsiz Deneme 1000/ay veya Starter 30/dk sınırına yaklaşıldığında 429'u önle)
+            const remainingHdr = res.headers.get('x-ratelimit-remaining');
+            const resetHdr = res.headers.get('x-ratelimit-reset');
+            if (res.status === 429) {
+                const resetSec = Number(resetHdr);
+                const waitMs = Number.isFinite(resetSec) && resetSec > 1e9
+                    ? Math.max(5_000, resetSec * 1000 - Date.now())
+                    : 60_000;
+                nextAllowedAt = Date.now() + Math.min(waitMs, 300_000);
+                throw new Error('HTTP 429 Rate Limit');
+            }
+            if (remainingHdr !== null && Number(remainingHdr) <= 2) {
+                nextAllowedAt = Date.now() + 15_000;
+            }
 
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
             const body = await res.json();
-            const { accepted, rejected } = normalizeBatch(body?.data, SOURCE_NAME);
+            const rows = Array.isArray(body?.data) ? body.data : (Array.isArray(body) ? body : []);
+            // Resmi REST yanıtında timestamp (epoch ms) döner; close alanı yoksa önceki kapanışı koru
+            const enrichedRows = rows.map((r) => ({
+                ...r,
+                timestamp: r.timestamp || body?.updatedAt || Date.now(),
+            }));
+            const { accepted, rejected } = normalizeBatch(enrichedRows, SOURCE_NAME);
 
             if (accepted.length === 0) throw new Error('kabul edilebilir satır yok');
 

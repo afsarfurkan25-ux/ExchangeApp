@@ -1,49 +1,37 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { useExchange } from '../../hooks/useExchange';
+import {
+    getSyncedNowMs,
+    getTurkeyTimeParts,
+    subscribeClockSync,
+    syncTurkeyClockFromApi,
+} from '../../utils/turkeyClock';
 
 const DAYS_TR = ['Pazar', 'Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi'];
 const MONTHS_TR = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık'];
 
-// Türkiye 2016'dan beri yıl boyu kalıcı olarak UTC+3 (Europe/Istanbul) saat dilimindedir.
-// Android TV emülatörü veya ayarlanmamış TV Box cihazları UTC+0'da kalsa bile her zaman gerçek Türkiye saatini üretir.
-const TURKEY_UTC_OFFSET_MS = 3 * 60 * 60 * 1000;
-
-function getTurkeyTimeParts(epochMs: number) {
-    const tr = new Date(epochMs + TURKEY_UTC_OFFSET_MS);
-    return {
-        hours: tr.getUTCHours(),
-        minutes: tr.getUTCMinutes(),
-        seconds: tr.getUTCSeconds(),
-        dayOfWeek: tr.getUTCDay(),
-        dayOfMonth: tr.getUTCDate(),
-        month: tr.getUTCMonth(),
-        year: tr.getUTCFullYear(),
-    };
-}
-
-// 08:00-20:00 (43.200 sn) boyunca her saniye 60 DOM düğümü yeniden tahsis edilmesini önler
-const CLOCK_MARKERS = Array.from({ length: 60 }, (_, i) => (
-    <div
-        key={i}
-        style={{
-            position: 'absolute',
-            top: '8px',
-            left: '50%',
-            transformOrigin: '0 67px',
-            width: i % 5 === 0 ? '3px' : '2px',
-            height: i % 5 === 0 ? '14px' : '10px',
-            background: i % 5 === 0 ? 'rgba(212, 167, 49, 0.75)' : 'rgba(212, 167, 49, 0.38)',
-            marginLeft: i % 5 === 0 ? '-1.5px' : '-1px',
-            transform: `rotate(${i * 6}deg)`
-        }}
-    />
-));
+// Saf vektörel (SVG) 60 kadran çizgisi — r=98 dış çembere sıfır boşlukla tam oturur
+const SVG_CLOCK_TICKS = Array.from({ length: 60 }, (_, i) => {
+    const isMajor = i % 5 === 0;
+    return (
+        <line
+            key={i}
+            x1="100"
+            y1={isMajor ? '6' : '8'}
+            x2="100"
+            y2={isMajor ? '23' : '17'}
+            stroke={isMajor ? 'rgba(212, 167, 49, 0.86)' : 'rgba(212, 167, 49, 0.4)'}
+            strokeWidth={isMajor ? '3.4' : '1.9'}
+            strokeLinecap="round"
+            transform={`rotate(${i * 6} 100 100)`}
+        />
+    );
+});
 
 const Clock: React.FC = () => {
     const { displaySettings } = useExchange();
-    const serverOffsetMsRef = useRef<number>(0);
-    const [nowMs, setNowMs] = useState<number>(() => Date.now());
+    const [nowMs, setNowMs] = useState<number>(() => getSyncedNowMs());
     const [showingClock, setShowingClock] = useState(true);
 
     // Yalnızca geçerli http:// veya https:// QR adresi tanımlanmışsa saat <-> QR dönüşümü yap (SEC-09)
@@ -52,45 +40,21 @@ const Clock: React.FC = () => {
     const qrUrlToDisplay = rawQr.length > 500 ? rawQr.slice(0, 500) : rawQr;
     const effectiveShowClock = !hasValidQr || showingClock;
 
-    // Cihazın kendi sistem saati yanlış ayarlanmış olsa bile sunucu HTTP Date başlığından gerçek zaman farkını senkronize et
     useEffect(() => {
-        const isTestMode = Boolean(import.meta.env.VITEST || import.meta.env.MODE === 'test');
-        if (isTestMode || typeof fetch !== 'function') return;
-
-        let cancelled = false;
-        const syncServerClock = async () => {
-            try {
-                const probeUrl = `https://kurmatik.net/indir/android-latest.json?clock=${Date.now()}`;
-                const t0 = Date.now();
-                const res = await fetch(probeUrl, { method: 'HEAD', cache: 'no-store' });
-                const t1 = Date.now();
-                const dateHeader = res.headers.get('Date') || res.headers.get('date');
-                if (!dateHeader || cancelled) return;
-
-                const serverEpoch = Date.parse(dateHeader);
-                if (!Number.isFinite(serverEpoch)) return;
-
-                const midpointLocal = (t0 + t1) / 2;
-                const drift = serverEpoch - midpointLocal;
-                // Yalnızca cihaz saati > 10 saniye kaymışsa düzelt (HTTP Date saniye çözünürlüğündedir)
-                serverOffsetMsRef.current = Math.abs(drift) > 10_000 ? drift : 0;
-                setNowMs(Date.now() + serverOffsetMsRef.current);
-            } catch {
-                // Çevrimdışıysa yerel saat + Türkiye UTC+3 dilimiyle kesintisiz çalışmaya devam et
-            }
-        };
-
-        syncServerClock();
-        const syncInterval = setInterval(syncServerClock, 15 * 60_000);
+        const unsub = subscribeClockSync(() => {
+            setNowMs(getSyncedNowMs());
+        });
+        syncTurkeyClockFromApi();
+        const syncInterval = setInterval(syncTurkeyClockFromApi, 5 * 60_000);
         return () => {
-            cancelled = true;
+            unsub();
             clearInterval(syncInterval);
         };
     }, []);
 
     useEffect(() => {
         const timer = setInterval(() => {
-            setNowMs(Date.now() + serverOffsetMsRef.current);
+            setNowMs(getSyncedNowMs());
         }, 1000);
         return () => clearInterval(timer);
     }, []);
@@ -111,164 +75,198 @@ const Clock: React.FC = () => {
 
     return (
         <div className="clock-card" style={{
-            background: 'linear-gradient(145deg, rgba(20, 28, 50, 0.86), rgba(13, 18, 36, 0.95))',
+            background: 'linear-gradient(145deg, rgba(20, 28, 50, 0.9), rgba(13, 18, 36, 0.97))',
             borderRadius: '10px',
-            border: '1px solid rgba(212, 167, 49, 0.22)',
-            padding: 'clamp(10px, 1.6vh, 18px)',
+            border: '1px solid rgba(212, 167, 49, 0.28)',
+            padding: 'clamp(4px, 0.65vh, 7px)',
             display: 'flex',
             flexDirection: 'column',
             alignItems: 'center',
             justifyContent: 'center',
-            flex: 1,
+            width: '100%',
+            height: '100%',
             position: 'relative',
             overflow: 'hidden',
-            minHeight: 'clamp(175px, 27vh, 240px)'
+            boxSizing: 'border-box',
         }}>
-            {/* Clock View */}
+            {/* Clock View — Bulunduğu kareye kenarlarda boşluk bırakmadan tam oturur */}
             <div className="clock-inner-scale" style={{
-                transition: 'opacity 0.5s ease-in-out, transform 0.5s ease-in-out',
+                transition: 'opacity 0.4s ease-in-out',
                 opacity: effectiveShowClock ? 1 : 0,
-                transform: effectiveShowClock ? 'scale(1)' : 'scale(0.95)',
                 position: effectiveShowClock ? 'relative' : 'absolute',
+                inset: effectiveShowClock ? undefined : 0,
                 display: 'flex',
                 flexDirection: 'column',
                 alignItems: 'center',
-                pointerEvents: effectiveShowClock ? 'auto' : 'none'
+                justifyContent: 'space-between',
+                width: '100%',
+                height: '100%',
+                minHeight: 0,
+                gap: 'clamp(2px, 0.4vh, 4px)',
+                pointerEvents: effectiveShowClock ? 'auto' : 'none',
             }}>
-                {/* Analog Clock */}
                 <div style={{
-                    width: '150px',
-                    height: '150px',
-                    borderRadius: '50%',
-                    background: 'radial-gradient(circle at 40% 35%, #1E2645, #0F1428)',
-                    border: '3px solid rgba(212, 167, 49, 0.35)',
-                    position: 'relative',
-                    boxShadow: '0 0 30px rgba(212, 167, 49, 0.08), inset 0 0 20px rgba(0,0,0,0.3)'
+                    flex: '1 1 0',
+                    minHeight: 0,
+                    width: '100%',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
                 }}>
-                    <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}>
-                        {CLOCK_MARKERS}
-                    </div>
-
-                    {/* Hour hand */}
-                    <div style={{
-                        position: 'absolute',
-                        bottom: '50%',
-                        left: '50%',
-                        transformOrigin: 'bottom center',
-                        borderRadius: '4px',
-                        width: '4px',
-                        height: '36px',
-                        background: '#E8D9A8',
-                        marginLeft: '-2px',
-                        transform: `rotate(${hourDeg}deg)`
-                    }} />
-
-                    {/* Minute hand */}
-                    <div style={{
-                        position: 'absolute',
-                        bottom: '50%',
-                        left: '50%',
-                        transformOrigin: 'bottom center',
-                        borderRadius: '4px',
-                        width: '3px',
-                        height: '50px',
-                        background: '#C8D4E8',
-                        marginLeft: '-1.5px',
-                        transform: `rotate(${minuteDeg}deg)`
-                    }} />
-
-                    {/* Second hand */}
-                    <div style={{
-                        position: 'absolute',
-                        bottom: '50%',
-                        left: '50%',
-                        transformOrigin: 'bottom center',
-                        borderRadius: '4px',
-                        width: '1.5px',
-                        height: '55px',
-                        background: '#EF4444',
-                        marginLeft: '-0.75px',
-                        transform: `rotate(${secondDeg}deg)`
-                    }} />
-
-                    {/* Center dot */}
-                    <div style={{
-                        position: 'absolute',
-                        top: '50%',
-                        left: '50%',
-                        transform: 'translate(-50%, -50%)',
-                        width: '10px',
-                        height: '10px',
-                        background: '#F5D56E',
-                        borderRadius: '50%',
-                        zIndex: 10
-                    }} />
+                    <svg
+                        viewBox="0 0 200 200"
+                        style={{
+                            height: '100%',
+                            width: 'auto',
+                            maxWidth: '100%',
+                            aspectRatio: '1 / 1',
+                            display: 'block',
+                        }}
+                    >
+                        <defs>
+                            <radialGradient id="kurmatikClockFace" cx="40%" cy="35%" r="65%">
+                                <stop offset="0%" stopColor="#1E2645" />
+                                <stop offset="100%" stopColor="#0E1326" />
+                            </radialGradient>
+                        </defs>
+                        <circle
+                            cx="100"
+                            cy="100"
+                            r="98"
+                            fill="url(#kurmatikClockFace)"
+                            stroke="rgba(212, 167, 49, 0.46)"
+                            strokeWidth="3.6"
+                        />
+                        {SVG_CLOCK_TICKS}
+                        {/* Akrep */}
+                        <line
+                            x1="100"
+                            y1="100"
+                            x2="100"
+                            y2="49"
+                            stroke="#E8D9A8"
+                            strokeWidth="5.8"
+                            strokeLinecap="round"
+                            transform={`rotate(${hourDeg} 100 100)`}
+                        />
+                        {/* Yelkovan */}
+                        <line
+                            x1="100"
+                            y1="100"
+                            x2="100"
+                            y2="29"
+                            stroke="#C8D4E8"
+                            strokeWidth="4"
+                            strokeLinecap="round"
+                            transform={`rotate(${minuteDeg} 100 100)`}
+                        />
+                        {/* Saniye */}
+                        <line
+                            x1="100"
+                            y1="113"
+                            x2="100"
+                            y2="23"
+                            stroke="#EF4444"
+                            strokeWidth="2.1"
+                            strokeLinecap="round"
+                            transform={`rotate(${secondDeg} 100 100)`}
+                        />
+                        <circle cx="100" cy="100" r="6.8" fill="#F5D56E" />
+                    </svg>
                 </div>
 
-                {/* Digital time (Türkiye UTC+3) */}
-                <div className="clock-digital-time" style={{
-                    marginTop: 'clamp(6px, 1.1vh, 12px)',
-                    fontFamily: "'JetBrains Mono', monospace",
-                    fontSize: 'clamp(20px, 2.6vh, 26px)',
-                    fontWeight: 700,
-                    color: '#F5D56E',
-                    letterSpacing: '2px',
-                    lineHeight: 1.15,
-                }}>
-                    {[hours, minutes, seconds].map(v => String(v).padStart(2, '0')).join(':')}
-                </div>
-
-                {/* Digital date & day */}
                 <div style={{
-                    fontFamily: "'DM Sans', sans-serif",
-                    fontSize: '12px',
-                    fontWeight: 600,
-                    color: '#94A3B8',
-                    marginTop: '3px',
-                    letterSpacing: '0.4px',
-                }}>
-                    {dayOfMonth} {MONTHS_TR[month]} {DAYS_TR[dayOfWeek]}
-                </div>
-            </div>
-
-            {/* QR Code View (yalnızca geçerli dükkan QR linki girilmişse render edilir) */}
-            {hasValidQr && (
-                <div style={{
-                    transition: 'opacity 0.5s ease-in-out, transform 0.5s ease-in-out',
-                    opacity: effectiveShowClock ? 0 : 1,
-                    transform: effectiveShowClock ? 'scale(0.95)' : 'scale(1)',
-                    position: effectiveShowClock ? 'absolute' : 'relative',
+                    flexShrink: 0,
                     display: 'flex',
                     flexDirection: 'column',
                     alignItems: 'center',
-                    justifyContent: 'center',
-                    pointerEvents: effectiveShowClock ? 'none' : 'auto',
-                    top: 0, left: 0, right: 0, bottom: 0,
+                    gap: '1px',
+                    width: '100%',
                 }}>
-                    <div style={{
-                        background: '#fff',
-                        padding: '8px',
-                        borderRadius: '8px',
-                        marginBottom: '12px',
-                        boxShadow: '0 4px 15px rgba(0,0,0,0.3)'
+                    <div className="clock-digital-time" style={{
+                        fontFamily: "'JetBrains Mono', monospace",
+                        fontVariantNumeric: 'tabular-nums',
+                        fontSize: 'clamp(14.5px, 2.25vh, 24px)',
+                        fontWeight: 800,
+                        color: '#F5D56E',
+                        letterSpacing: '1.6px',
+                        lineHeight: 1.05,
                     }}>
-                        <QRCodeSVG
-                            value={qrUrlToDisplay}
-                            size={128}
-                            level="M"
-                            includeMargin={false}
-                        />
+                        {[hours, minutes, seconds].map(v => String(v).padStart(2, '0')).join(':')}
                     </div>
                     <div style={{
-                        fontSize: '14px',
-                        color: '#F5D56E',
-                        fontWeight: 700,
-                        textAlign: 'center',
-                        lineHeight: '1.35',
-                        letterSpacing: '0.5px',
-                        textTransform: 'uppercase'
+                        fontFamily: "'DM Sans', sans-serif",
+                        fontSize: 'clamp(9.5px, 1.2vh, 12.5px)',
+                        fontWeight: 600,
+                        color: '#94A3B8',
+                        letterSpacing: '0.3px',
+                        lineHeight: 1.1,
                     }}>
-                        Bizi Telefondan<br />Takip Edin
+                        {dayOfMonth} {MONTHS_TR[month]} {DAYS_TR[dayOfWeek]}
+                    </div>
+                </div>
+            </div>
+
+            {/* QR Code View — Bulunduğu kareye kenarlarda boşluk kalmadan tam oturur */}
+            {hasValidQr && (
+                <div className="clock-qr-view" style={{
+                    transition: 'opacity 0.4s ease-in-out',
+                    opacity: effectiveShowClock ? 0 : 1,
+                    position: effectiveShowClock ? 'absolute' : 'relative',
+                    inset: effectiveShowClock ? 0 : undefined,
+                    width: '100%',
+                    height: '100%',
+                    minHeight: 0,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 'clamp(2px, 0.4vh, 4px)',
+                    padding: effectiveShowClock ? 'clamp(4px, 0.65vh, 7px)' : 0,
+                    boxSizing: 'border-box',
+                    pointerEvents: effectiveShowClock ? 'none' : 'auto',
+                }}>
+                    <div style={{
+                        flex: '1 1 0',
+                        minHeight: 0,
+                        width: '100%',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                    }}>
+                        <div style={{
+                            height: '100%',
+                            aspectRatio: '1 / 1',
+                            maxWidth: '100%',
+                            background: '#ffffff',
+                            padding: 'clamp(5px, 0.8vh, 9px)',
+                            borderRadius: '8px',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            boxSizing: 'border-box',
+                        }}>
+                            <QRCodeSVG
+                                value={qrUrlToDisplay}
+                                size={256}
+                                level="M"
+                                includeMargin={false}
+                                style={{ width: '100%', height: '100%', display: 'block' }}
+                            />
+                        </div>
+                    </div>
+                    <div style={{
+                        flexShrink: 0,
+                        fontSize: 'clamp(10px, 1.35vh, 13px)',
+                        color: '#F5D56E',
+                        fontWeight: 800,
+                        textAlign: 'center',
+                        lineHeight: 1.15,
+                        letterSpacing: '0.6px',
+                        textTransform: 'uppercase',
+                        whiteSpace: 'nowrap',
+                    }}>
+                        Bizi Telefondan Takip Edin
                     </div>
                 </div>
             )}
@@ -276,4 +274,4 @@ const Clock: React.FC = () => {
     );
 };
 
-export default Clock;
+export default React.memo(Clock);

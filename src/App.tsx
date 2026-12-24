@@ -64,12 +64,12 @@ const DisplayScreen: React.FC = () => {
   const navigate = useNavigate();
   const { displaySettings, displayRates, currentUser, refreshTables } = context;
 
-  // Oturum açık TV vitrinlerinde gerçek fiyat geçmişini (history_logs) yükle ki sağdaki grafik gerçek geçmişi çizsin
+  // Oturum açık TV vitrinlerinde gerçek fiyat geçmişini yalnızca ilk girişte yükle (her 3sn yenileme döngüsü yaratma!)
   useEffect(() => {
     if (currentUser) {
       refreshTables(['history_logs']);
     }
-  }, [currentUser, displayRates, refreshTables]);
+  }, [currentUser, refreshTables]);
 
   const goToLoginOrPanel = useCallback(() => {
     if (currentUser) {
@@ -101,6 +101,17 @@ const DisplayScreen: React.FC = () => {
     shopName: displaySettings.shopName,
     scrollingText: displaySettings.scrollingText,
   };
+
+  // Sağ panel kuyumcu adı ayrıştırma: "COSKUN" -> Üstte "COSKUN", altta "— KUYUMCULUK —"
+  // Eğer mağaza adının sonunda zaten "KUYUMCULUK" veya "SARRAFİYE" yazılıysa tekrarı önleyip alt satıra alır
+  const { mainBrandText, subBrandText, brandLenScale } = useMemo(() => {
+    const raw = (userSettings.shopName || 'KURMATİK').trim();
+    const suffixMatch = raw.match(/^(.*?)\s+(KUYUMCULUK|SARRAFİYE|SARRAFIYE|KUYUMCU)$/i);
+    const main = (suffixMatch ? suffixMatch[1].trim() : raw) || raw;
+    const sub = suffixMatch ? suffixMatch[2].toLocaleUpperCase('tr-TR') : 'KUYUMCULUK';
+    const scale = main.length > 7 ? Math.max(0.52, Number((7 / main.length).toFixed(3))) : 1;
+    return { mainBrandText: main, subBrandText: sub, brandLenScale: scale };
+  }, [userSettings.shopName]);
 
   // TV Mode & Ekran Uyku Engelleme (Wake Lock)
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -257,7 +268,7 @@ const DisplayScreen: React.FC = () => {
         zIndex: 10
       }} />
 
-      <Header shopName={userSettings.shopName} onLogoClick={goToLoginOrPanel} />
+      <Header bannerText={userSettings.scrollingText} onLogoClick={goToLoginOrPanel} />
 
       <div className="main-content" style={{
         flex: 1,
@@ -275,13 +286,13 @@ const DisplayScreen: React.FC = () => {
           onClick={() => setIsInfoPanelOpen(false)}
         />
 
-        {/* Right: Info Panel */}
+        {/* Right: Info Panel — Alt saat/QR kutusunun tam kareye boşluksuz oturması için dengeli sütun genişliği */}
         <div className={`info-panel-wrapper ${isInfoPanelOpen ? 'open' : ''}`} style={{
-          width: 'clamp(220px, 23vw, 310px)',
+          width: 'clamp(220px, 21.5vw, 290px)',
           flexShrink: 0,
           display: 'flex',
           flexDirection: 'column',
-          gap: 'clamp(6px, 1vh, 10px)',
+          gap: 'clamp(5px, 0.85vh, 9px)',
           height: '100%',
           minHeight: 0,
         }}>
@@ -303,38 +314,107 @@ const DisplayScreen: React.FC = () => {
               ✕ Kapat
             </button>
           </div>
-          {/* 1. Text Info Panel */}
-          <div className="info-text-card" style={{
-            background: 'linear-gradient(145deg, rgba(20, 28, 50, 0.8), rgba(15, 20, 40, 0.9))',
-            borderRadius: '10px',
-            border: '1px solid rgba(212, 167, 49, 0.14)',
-            padding: 'clamp(8px, 1.4vh, 16px)',
-            textAlign: 'center',
-            flexShrink: 0,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            minHeight: 'clamp(48px, 8vh, 88px)'
-          }}>
-            <div style={{
-              fontFamily: "'Playfair Display', serif",
-              fontSize: 'clamp(13px, 1.85vh, 17px)',
-              fontWeight: 700,
-              color: '#F5D56E',
-              lineHeight: 1.32,
-              whiteSpace: 'pre-wrap'
-            }}>
-              {userSettings.scrollingText || 'Soma Sarraf ve Kuyumcular Derneği'}
+          {/* 1. Sağ Panel Kuyumcu İsmi Kutusu (Madde 2: Üst banner ile yer değiştirdi, gölgesiz ve ekran boyutuna duyarlı) */}
+          <div
+            className="right-shop-card"
+            aria-label={userSettings.shopName || 'Kuyumcu Adı'}
+            style={{
+              background: 'linear-gradient(145deg, rgba(20, 28, 50, 0.88), rgba(13, 18, 36, 0.96))',
+              borderRadius: '10px',
+              border: '1px solid rgba(212, 167, 49, 0.34)',
+              padding: 'clamp(6px, 1.1vh, 14px) clamp(8px, 1vw, 14px)',
+              textAlign: 'center',
+              flexShrink: 0,
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 'clamp(2px, 0.35vh, 5px)',
+            }}
+          >
+            <div
+              className="right-shop-title"
+              style={{
+                fontFamily: "'Playfair Display', Georgia, 'Times New Roman', serif",
+                fontWeight: 900,
+                color: '#F5D56E',
+                letterSpacing: 'clamp(1.5px, 0.28vw, 4px)',
+                textTransform: 'uppercase',
+                textShadow: 'none',
+                boxShadow: 'none',
+                lineHeight: 1.02,
+                maxWidth: '100%',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                ['--brand-len-scale' as string]: String(brandLenScale),
+              }}
+            >
+              {mainBrandText}
+            </div>
+            <div
+              className="right-shop-subtitle"
+              style={{
+                fontSize: 'clamp(8.5px, min(1.2vh, 1vw), 11.5px)',
+                fontWeight: 700,
+                color: 'rgba(245, 213, 110, 0.7)',
+                letterSpacing: 'clamp(3px, 0.45vw, 6px)',
+                textTransform: 'uppercase',
+                textShadow: 'none',
+                lineHeight: 1.05,
+                whiteSpace: 'nowrap',
+              }}
+            >
+              — {subBrandText} —
             </div>
           </div>
 
-          {/* 2. Chart Component */}
-          <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+          {/* 2. Sağ Panel Güven Mesajı Kutusu (Madde 3: Büyük puntolu ve her ekran boyutuna duyarlı) */}
+          <div
+            className="right-trust-card"
+            style={{
+              background: 'linear-gradient(145deg, rgba(22, 31, 56, 0.92), rgba(13, 19, 38, 0.97))',
+              borderRadius: '10px',
+              border: '1px solid rgba(212, 167, 49, 0.32)',
+              padding: 'clamp(7px, 1.25vh, 16px) clamp(8px, 1vw, 14px)',
+              textAlign: 'center',
+              flexShrink: 0,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <div
+              className="right-trust-text"
+              style={{
+                fontFamily: "'Playfair Display', Georgia, 'Times New Roman', serif",
+                fontWeight: 800,
+                color: '#F8FAFC',
+                lineHeight: 1.3,
+                letterSpacing: '0.35px',
+                textShadow: 'none',
+                margin: 0,
+                maxWidth: '100%',
+              }}
+            >
+              {'BU EKRANIN AÇIK OLDUĞU\nİŞLETMELERDEN,\n'}
+              <span style={{ color: '#F5D56E' }}>{'GÜVENLE ALIŞVERİŞ\nYAPABİLİRSİNİZ.'}</span>
+            </div>
+          </div>
+
+          {/* 3. Tam Panel Grafik (Alış/Satış alt kutuları kaldırıldı, kalan tüm dikey alanı bütün olarak doldurur) */}
+          <div style={{ flex: '1 1 0', minHeight: 0, display: 'flex', flexDirection: 'column' }}>
             <InfoCarousel />
           </div>
 
-          {/* 3. Clock */}
-          <div style={{ flexShrink: 0 }}>
+          {/* 4. Küçültülmüş ve İçinde Bulunduğu Kareye Boşluksuz Tam Oturan Saat & QR Kutusu */}
+          <div style={{
+            flexShrink: 0,
+            width: '100%',
+            height: 'clamp(132px, min(19.8vw, 22.8vh), 246px)',
+            display: 'flex',
+            flexDirection: 'column',
+          }}>
             <Clock />
           </div>
         </div>

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { type Rate } from '../../context/ExchangeContext';
 import { useExchange } from '../../hooks/useExchange';
-import { parseTurkishPrice, isEmptySellValue } from '../../utils/priceGuard';
+import { parseTurkishPrice, isEmptySellValue, formatDisplayPrice } from '../../utils/priceGuard';
 
 interface RateTableProps {
     rates: Rate[];
@@ -9,12 +9,24 @@ interface RateTableProps {
 
 // Currency icon mapping
 const getCurrencyIcon = (name: string): { icon: string; iconClass: string } => {
+    const trimmed = (name || '').trim();
+    const lower = trimmed.toLocaleLowerCase('tr-TR');
+
+    if (lower === '1 gram' || lower === '1 gr' || lower === 'gram altın' || lower === 'gram') {
+        return { icon: 'G', iconClass: 'gold' };
+    }
+    if (lower.includes('yarım gram') || lower.includes('0.5 gram') || lower.includes('0,5 gram')) {
+        return { icon: 'YG', iconClass: 'gold' };
+    }
+
     const iconMap: { [key: string]: { icon: string; iconClass: string } } = {
         '24 Ayar (Has) Gram': { icon: '24', iconClass: 'gold' },
         '22 Ayar Bilezik': { icon: '22', iconClass: 'gold' },
         '18 Ayar': { icon: '18', iconClass: 'gold' },
         '14 Ayar': { icon: '14', iconClass: 'gold' },
-        'Gram Altın': { icon: 'gr', iconClass: 'gold' },
+        '1 Gram': { icon: 'G', iconClass: 'gold' },
+        'Yarım Gram': { icon: 'YG', iconClass: 'gold' },
+        'Gram Altın': { icon: 'G', iconClass: 'gold' },
         'Çeyrek Altın': { icon: '¼', iconClass: 'gold' },
         'Yarım Altın': { icon: '½', iconClass: 'gold' },
         'Tam Altın': { icon: 'T', iconClass: 'gold' },
@@ -26,7 +38,7 @@ const getCurrencyIcon = (name: string): { icon: string; iconClass: string } => {
         'Euro': { icon: '€', iconClass: 'green' },
         'İngiliz Sterlini': { icon: '£', iconClass: 'currency' },
     };
-    return iconMap[name] || { icon: name.substring(0, 2).toUpperCase(), iconClass: 'gold' };
+    return iconMap[trimmed] || { icon: trimmed.substring(0, 2).toLocaleUpperCase('tr-TR').trim(), iconClass: 'gold' };
 };
 
 const iconClassStyles: { [key: string]: React.CSSProperties } = {
@@ -37,11 +49,11 @@ const iconClassStyles: { [key: string]: React.CSSProperties } = {
 };
 
 const RateTable: React.FC<RateTableProps> = ({ rates }) => {
-    const { displaySettings, isOffline, isStaleOrOffline } = useExchange();
+    const { displaySettings, isOffline } = useExchange();
     const fontScale = (displaySettings.displayFontSize || 100) / 100;
     const previousRatesRef = useRef<{ [key: string]: { buy: string; sell: string } }>({});
     const [flashStates, setFlashStates] = useState<{ [key: string]: { buy?: 'up' | 'down'; sell?: 'up' | 'down' } }>({});
-    const isFirstRender = useRef(true);
+    const settledUpdatesCountRef = useRef(0);
     const clearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     useEffect(() => {
@@ -51,8 +63,10 @@ const RateTable: React.FC<RateTableProps> = ({ rates }) => {
     }, []);
 
     useEffect(() => {
-        if (isFirstRender.current) {
-            isFirstRender.current = false;
+        // İlk açılışta (varsayılan -> önbellek -> ilk ağ verisi geçişinde) ekranın parlayıp sönmesini önle;
+        // yalnızca ekran oturduktan sonra gerçek bir kur değişimi geldiğinde ilgili hücreyi vurgula
+        if (settledUpdatesCountRef.current < 2) {
+            settledUpdatesCountRef.current += 1;
             const initial: { [key: string]: { buy: string; sell: string } } = {};
             rates.forEach(rate => {
                 initial[rate.name] = { buy: rate.buy, sell: rate.sell };
@@ -104,31 +118,18 @@ const RateTable: React.FC<RateTableProps> = ({ rates }) => {
     const goldRates = rates.filter(r => r.type === 'gold' && r.isVisible !== false);
     const currencyRates = rates.filter(r => r.type === 'currency' && r.isVisible !== false);
 
-    // Otomatik beslenen satırların, API modunun ve ağ bağlantısının gerçek durumu (BUG-08)
-    const tracked = rates.filter(r => Boolean(r.liveSymbol) && !r.isManual);
-    const staleCount = tracked.filter(r => r.isStale).length;
-    const liveStatus =
-        isOffline ? { label: 'ÇEVRİMDIŞI — ÖNBELLEK', color: '#F59E0B', blink: true }
-        : isStaleOrOffline ? { label: 'PİYASA KAPALI / ÇEVRİMDIŞI', color: '#F59E0B', blink: false }
-        : !displaySettings.isApiMode ? { label: 'MANUEL MOD', color: '#8B97B8', blink: false }
-        : (tracked.length > 0 && staleCount === tracked.length) ? { label: 'PİYASA KAPALI / ÇEVRİMDIŞI', color: '#F59E0B', blink: false }
-        : staleCount > 0 ? { label: 'KISMİ GECİKME', color: '#F59E0B', blink: true }
-        : { label: 'CANLI', color: '#22C55E', blink: true };
-
     return (
         <div className="rate-table-wrapper" style={{
             flex: 1,
             display: 'flex',
             flexDirection: 'column',
-            background: 'linear-gradient(145deg, rgba(16, 23, 43, 0.96), rgba(11, 16, 32, 0.98))',
+            background: '#0E1529',
             borderRadius: '8px',
             border: '1px solid rgba(212, 167, 49, 0.52)',
-            boxShadow: '0 4px 20px rgba(0, 0, 0, 0.35)',
             overflow: 'hidden',
             marginRight: '6px',
             minHeight: 0,
         }}>
-            {/* Table — Ayrı ÜRÜN LİSTESİ bandı kaldırılıp CANLI rozeti sütun başlığına gömülerek TV dikey alanı kazanıldı */}
             <div className="rate-table-scroll" style={{
                 flex: 1,
                 overflow: 'auto',
@@ -148,43 +149,48 @@ const RateTable: React.FC<RateTableProps> = ({ rates }) => {
                             <th style={thStyle} className="rt-th rt-cell">
                                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
                                     <span>Ürün</span>
-                                    <span style={{
-                                        display: 'inline-flex',
-                                        alignItems: 'center',
-                                        gap: '5px',
-                                        fontSize: 'clamp(9.5px, 1.2vh, 11px)',
-                                        fontWeight: 700,
-                                        letterSpacing: '0.6px',
-                                        color: liveStatus.color,
-                                        background: 'rgba(10, 14, 26, 0.55)',
-                                        border: `1px solid ${liveStatus.color}44`,
-                                        padding: '1px 7px',
-                                        borderRadius: '999px',
-                                    }}>
+                                    {isOffline && (
                                         <span style={{
-                                            width: '6px',
-                                            height: '6px',
-                                            borderRadius: '50%',
-                                            background: liveStatus.color,
-                                            animation: liveStatus.blink ? 'blink 1.5s ease infinite' : 'none',
-                                            flexShrink: 0,
-                                        }} />
-                                        <span>{liveStatus.label}</span>
-                                    </span>
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: '5px',
+                                            fontSize: 'clamp(9.5px, 1.2vh, 11px)',
+                                            fontWeight: 700,
+                                            letterSpacing: '0.6px',
+                                            color: '#F59E0B',
+                                            background: 'rgba(10, 14, 26, 0.55)',
+                                            border: '1px solid rgba(245, 158, 11, 0.35)',
+                                            padding: '1px 7px',
+                                            borderRadius: '999px',
+                                        }}>
+                                            <span>ÇEVRİMDIŞI — ÖNBELLEK</span>
+                                        </span>
+                                    )}
                                 </div>
                             </th>
-                            <th style={{ ...thStyle, ...thCenterStyle, color: '#60A5FA' }} className="rt-th rt-cell">Alış</th>
-                            <th style={{ ...thStyle, ...thCenterStyle, color: '#F5D56E' }} className="rt-th rt-cell">Satış</th>
-                            <th style={{ ...thStyle, ...thCenterStyle, color: '#CBD5E1', borderRight: 'none' }} className="rt-th rt-cell rt-cell-last">Değişim</th>
+                            <th style={{ ...thStyle, ...thCenterStyle, color: '#F5D56E' }} className="rt-th rt-cell">Alış</th>
+                            <th style={{ ...thStyle, ...thCenterStyle, color: '#4ADE80', borderRight: 'none' }} className="rt-th rt-cell rt-cell-last">Satış</th>
                         </tr>
                     </thead>
                     <tbody>
-                        {goldRates.map((rate, index) => (
-                            <RateRow key={rate.id ?? `gold-${rate.name}-${index}`} rate={rate} rowIndex={index} flashStates={flashStates} fontScale={fontScale} />
-                        ))}
+                        {goldRates.map((rate, index) => {
+                            const nextRate = goldRates[index + 1];
+                            const curNorm = rate.name.trim().toLocaleLowerCase('tr-TR');
+                            const isThickAyarDivider = Boolean(nextRate) && curNorm.includes('14 ayar');
+                            return (
+                                <RateRow
+                                    key={rate.id ?? `gold-${rate.name}-${index}`}
+                                    rate={rate}
+                                    rowIndex={index}
+                                    flashStates={flashStates}
+                                    fontScale={fontScale}
+                                    thickDividerBottom={isThickAyarDivider}
+                                />
+                            );
+                        })}
                         {goldRates.length > 0 && currencyRates.length > 0 && (
                             <tr aria-hidden="true">
-                                <td colSpan={4} style={{
+                                <td colSpan={3} style={{
                                     padding: 0,
                                     height: '3px',
                                     background: 'linear-gradient(90deg, rgba(212, 167, 49, 0.45), rgba(245, 213, 110, 0.85), rgba(212, 167, 49, 0.45))',
@@ -202,38 +208,68 @@ const RateTable: React.FC<RateTableProps> = ({ rates }) => {
     );
 };
 
-const RateRow: React.FC<{ rate: Rate; rowIndex: number; flashStates: Record<string, { buy?: 'up' | 'down'; sell?: 'up' | 'down' }>; fontScale: number }> = ({ rate, rowIndex, flashStates, fontScale }) => {
+const THICK_DIVIDER_BORDER = '5px solid #F5D56E';
+
+const RateRow: React.FC<{
+    rate: Rate;
+    rowIndex: number;
+    flashStates: Record<string, { buy?: 'up' | 'down'; sell?: 'up' | 'down' }>;
+    fontScale: number;
+    thickDividerBottom?: boolean;
+}> = ({ rate, rowIndex, flashStates, fontScale, thickDividerBottom = false }) => {
     const { icon, iconClass } = getCurrencyIcon(rate.name);
+    const iconCharLen = Array.from(icon).length;
+    const iconFontSize =
+        iconCharLen >= 2 && icon.includes('½')
+            ? 'clamp(10px, 1.45vh, 15.5px)'
+            : iconCharLen >= 2
+                ? 'clamp(10.5px, 1.62vh, 17.5px)'
+                : 'clamp(12px, 1.88vh, 20px)';
     const flash = flashStates[rate.name] || {};
     const hasSell = !isEmptySellValue(rate.sell);
-    const parsedChange = parseFloat(String(rate.change ?? '0').replace('%', '').replace(',', '.'));
-    const changeVal = Number.isFinite(parsedChange) ? parsedChange : 0;
-    const changeClass = changeVal > 0 ? '#22C55E' : changeVal < 0 ? '#EF4444' : '#94A3B8';
-    const changeIcon = changeVal > 0 ? '▲' : changeVal < 0 ? '▼' : '—';
     const isEvenRow = rowIndex % 2 === 0;
-    const rowBg = isEvenRow ? 'rgba(17, 25, 46, 0.94)' : 'rgba(24, 34, 62, 0.94)';
+    // Yarı saydam rgba katman birleştirme yerine tam opak renkler — düşük RAM'li Smart TV GPU'larında titremeyi önler
+    const rowBg = isEvenRow ? '#11192E' : '#17223F';
+    const rowBottomBorder = thickDividerBottom ? THICK_DIVIDER_BORDER : CELL_BORDER;
 
     return (
-        <tr className="rt-row" style={{
+        <tr className={`rt-row${thickDividerBottom ? ' rt-row-ayar-divider' : ''}`} style={{
             background: rowBg,
-            transition: 'background 0.25s'
         }}>
-            <td style={tdStyle} className="rt-td rt-cell">
-                <div style={{ display: 'flex', alignItems: 'center', gap: 'clamp(5px, 0.6vw, 8px)' }} className="rt-name-cell">
+            <td style={{ ...tdStyle, borderBottom: rowBottomBorder }} className="rt-td rt-cell">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 'clamp(6px, 0.7vw, 10px)' }} className="rt-name-cell">
                     <span className="rt-icon" style={{
-                        width: 'clamp(19px, 2.75vh, 33px)',
-                        height: 'clamp(19px, 2.75vh, 33px)',
-                        borderRadius: '5px',
-                        display: 'flex',
+                        width: 'clamp(28px, 4.1vh, 44px)',
+                        height: 'clamp(22px, 3.25vh, 35px)',
+                        borderRadius: '6px',
+                        display: 'inline-flex',
                         alignItems: 'center',
                         justifyContent: 'center',
-                        fontSize: `calc(clamp(10px, 1.4vh, 13.5px) * ${fontScale})`,
+                        padding: 0,
+                        margin: 0,
+                        boxSizing: 'border-box',
+                        overflow: 'hidden',
+                        fontFamily: "'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif",
+                        fontVariantNumeric: 'lining-nums tabular-nums',
+                        fontSize: iconFontSize,
+                        lineHeight: 1,
+                        letterSpacing: 0,
+                        textAlign: 'center',
                         fontWeight: 800,
                         flexShrink: 0,
-                        border: '1px solid rgba(212, 167, 49, 0.28)',
+                        border: '1px solid rgba(212, 167, 49, 0.34)',
                         ...iconClassStyles[iconClass]
                     }}>
-                        {icon}
+                        <span style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            lineHeight: 1,
+                            letterSpacing: 0,
+                            textIndent: 0,
+                        }}>
+                            {icon}
+                        </span>
                     </span>
                     <span className="rt-name" style={{
                         color: '#E2E8F0',
@@ -247,40 +283,31 @@ const RateRow: React.FC<{ rate: Rate; rowIndex: number; flashStates: Record<stri
             <td style={{
                 ...tdStyle,
                 ...tdCenterStyle,
-                background: isEvenRow ? 'rgba(59, 130, 246, 0.045)' : 'rgba(59, 130, 246, 0.075)',
-                fontFamily: "'Times New Roman', Times, serif",
-                fontSize: `calc(clamp(15px, 2.7vh, 28px) * ${fontScale})`,
-                lineHeight: 1.08,
-                fontWeight: 900,
-                letterSpacing: '0.4px',
-                color: '#7EB8FF'
-            }} className={`rt-td rt-cell rt-val ${flash.buy ? `flash-${flash.buy}` : ''}`}>
-                {rate.buy}
-            </td>
-            <td style={{
-                ...tdStyle,
-                ...tdCenterStyle,
-                background: isEvenRow ? 'rgba(212, 167, 49, 0.05)' : 'rgba(212, 167, 49, 0.085)',
+                borderBottom: rowBottomBorder,
+                background: isEvenRow ? 'rgba(212, 167, 49, 0.05)' : 'rgba(212, 167, 49, 0.088)',
                 fontFamily: "'Times New Roman', Times, serif",
                 fontSize: `calc(clamp(15px, 2.7vh, 28px) * ${fontScale})`,
                 lineHeight: 1.08,
                 fontWeight: 900,
                 letterSpacing: '0.4px',
                 color: '#F5D56E'
-            }} className={`rt-td rt-cell rt-val ${flash.sell ? `flash-${flash.sell}` : ''}`}>
-                {hasSell ? rate.sell : ''}
+            }} className={`rt-td rt-cell rt-val ${flash.buy ? `flash-${flash.buy}` : ''}`}>
+                {formatDisplayPrice(rate.buy)}
             </td>
             <td style={{
                 ...tdStyle,
                 ...tdCenterStyle,
+                borderBottom: rowBottomBorder,
                 borderRight: 'none',
+                background: isEvenRow ? 'rgba(34, 197, 94, 0.05)' : 'rgba(34, 197, 94, 0.088)',
                 fontFamily: "'Times New Roman', Times, serif",
-                fontSize: `calc(clamp(11px, 1.55vh, 15.5px) * ${fontScale})`,
+                fontSize: `calc(clamp(15px, 2.7vh, 28px) * ${fontScale})`,
                 lineHeight: 1.08,
-                fontWeight: 700,
-                color: changeClass
-            }} className="rt-td rt-cell rt-cell-last rt-change">
-                {hasSell ? `${changeIcon} ${Math.abs(changeVal).toFixed(2)}%` : ''}
+                fontWeight: 900,
+                letterSpacing: '0.4px',
+                color: '#4ADE80'
+            }} className={`rt-td rt-cell rt-cell-last rt-val ${flash.sell ? `flash-${flash.sell}` : ''}`}>
+                {hasSell ? formatDisplayPrice(rate.sell) : ''}
             </td>
         </tr>
     );
@@ -319,4 +346,4 @@ const tdCenterStyle: React.CSSProperties = {
     textAlign: 'center'
 };
 
-export default RateTable;
+export default React.memo(RateTable);

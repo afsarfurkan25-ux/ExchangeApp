@@ -13,9 +13,12 @@ const ALLOWED_CORS_ORIGINS = new Set([
     'https://kurmatik.net',
     'https://www.kurmatik.net',
     'https://localhost',
+    'http://localhost',
     'capacitor://localhost',
     'http://localhost:5173',
     'http://127.0.0.1:5173',
+    'http://localhost:4173',
+    'http://127.0.0.1:4173',
     'null',
 ]);
 
@@ -50,17 +53,21 @@ const ingest = (quotes) => {
     return accepted;
 };
 
-// ─── Birincil Canlı Kaynak: Kapalıçarşı HAS ALTIN + Bankalararası ONS (3 sn) ─
+// ─── Yedek / Açık Canlı Kaynak: Kapalıçarşı HAS ALTIN + Bankalararası ONS (3 sn) ─
 const kapalicarsiSource = createKapalicarsiHasOnsSource({
     onQuotes: ingest,
     onSuccess: () => registry.reportSuccess('kapalicarsi-live'),
     onFailure: (err) => registry.reportFailure('kapalicarsi-live', err),
 });
+kapalicarsiSource.priority = 2;
 
 const sources = [kapalicarsiSource];
 let socketSource = null;
 
-// Opsiyonel: ALTINAPI_KEY girilmişse yalnızca HAS ve ONS için ek kaynak olarak bağla
+// ALTINAPI_KEY tanımlıysa altinapi.com birincil kaynak olur:
+// Öncelik 0: altinapi-socket (Pro/Enterprise <1sn WebSocket)
+// Öncelik 1: altinapi-rest   (Starter/Free REST API — MADEN: ALTIN & XAUUSD)
+// Öncelik 2: kapalicarsi-live (Kesintisiz yedek)
 if (config.altinapi.key) {
     socketSource = createSocketSource({
         onQuotes: (quotes) => {
@@ -80,9 +87,8 @@ if (config.altinapi.key) {
             Date.now() - lastSocketPayloadAt > config.staleMs,
     });
     socketSource.priority = 0;
-    restSource.priority = 2;
-    sources.unshift(socketSource);
-    sources.push(restSource);
+    restSource.priority = 1;
+    sources.unshift(socketSource, restSource);
 }
 
 for (const s of sources) registry.register(s.name, s.priority);
@@ -126,6 +132,7 @@ function applyCorsHeaders(req, res) {
     }
     res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept');
+    res.setHeader('Access-Control-Expose-Headers', 'Date');
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
 }
 
@@ -153,9 +160,11 @@ if (Number.isFinite(healthPort) && healthPort > 0) {
                     });
                 }
             }
+            const nowEpochMs = Date.now();
             res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
             res.end(JSON.stringify({
                 ok: true,
+                serverEpochMs: nowEpochMs,
                 marginApplied: 0,
                 onlySymbols: ['HAS', 'ONS'],
                 updatedAt: lastAnyQuoteAt > 0 ? new Date(lastAnyQuoteAt).toISOString() : new Date().toISOString(),

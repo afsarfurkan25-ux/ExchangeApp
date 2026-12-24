@@ -21,7 +21,7 @@ import DOMPurify from 'dompurify';
 import HistoryPanel from './HistoryPanel';
 import MemberManagement from './MemberManagement';
 import RateManagement from './RateManagement';
-import { validateRateList, parseTurkishPrice, detectSuspiciousPriceDrops, isEmptySellValue } from '../../utils/priceGuard';
+import { validateRateList, parseTurkishPrice, detectSuspiciousPriceDrops, isEmptySellValue, formatRatesForEditor } from '../../utils/priceGuard';
 
 const Dashboard: React.FC = () => {
     const navigate = useNavigate();
@@ -63,7 +63,7 @@ const Dashboard: React.FC = () => {
     const [localQrUrl, setLocalQrUrl] = useState(settings.qrUrl || "");
     const [localIsApiMode, setLocalIsApiMode] = useState<boolean>(Boolean(settings.isApiMode));
     const [localMargin, setLocalMargin] = useState<string>(String(settings.margin ?? 0));
-    const [localRates, setLocalRates] = useState(rates);
+    const [localRates, setLocalRates] = useState(() => formatRatesForEditor(rates));
     const [localChartItems, setLocalChartItems] = useState<string[]>(() => {
         const eligibleNames = rates
             .filter((r) => r.isVisible !== false && !isEmptySellValue(r.sell))
@@ -238,7 +238,7 @@ const Dashboard: React.FC = () => {
     if (prevRates !== rates) {
         setPrevRates(rates);
         if (!ratesDirty) {
-            setLocalRates(rates);
+            setLocalRates(formatRatesForEditor(rates));
             if (!settingsDirty) {
                 const eligibleNames = rates
                     .filter((r) => r.isVisible !== false && !isEmptySellValue(r.sell))
@@ -324,7 +324,7 @@ const Dashboard: React.FC = () => {
             if (!confirmed) return false;
         }
 
-        setLocalRates(check.sanitized);
+        setLocalRates(formatRatesForEditor(check.sanitized));
         const ok = await updateRates(check.sanitized, source);
         if (ok) {
             setRatesDirty(false);

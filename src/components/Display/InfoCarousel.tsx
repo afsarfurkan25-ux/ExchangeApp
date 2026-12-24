@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useExchange } from '../../hooks/useExchange';
-import { parseTurkishPrice, isEmptySellValue } from '../../utils/priceGuard';
+import { parseTurkishPrice, isEmptySellValue, formatDisplayPrice } from '../../utils/priceGuard';
 
 interface HistoryPoint {
     price: number;
@@ -64,6 +64,27 @@ const InfoCarousel: React.FC = () => {
     const [currentSlide, setCurrentSlide] = useState(0);
     const [liveRingBuffer, setLiveRingBuffer] = useState<Record<string, HistoryPoint[]>>(loadPersistedRing);
     const [prevDisplayRates, setPrevDisplayRates] = useState(displayRates);
+    const chartBoxRef = useRef<HTMLDivElement | null>(null);
+    const [chartSize, setChartSize] = useState<{ w: number; h: number }>({ w: 260, h: 280 });
+
+    useEffect(() => {
+        const el = chartBoxRef.current;
+        if (!el || typeof ResizeObserver === 'undefined') return;
+        const update = () => {
+            const rect = el.getBoundingClientRect();
+            const nextW = Math.max(160, Math.round(rect.width - 10));
+            const nextH = Math.max(96, Math.round(rect.height - 8));
+            setChartSize((prev) =>
+                Math.abs(prev.w - nextW) > 2 || Math.abs(prev.h - nextH) > 2
+                    ? { w: nextW, h: nextH }
+                    : prev
+            );
+        };
+        update();
+        const ro = new ResizeObserver(update);
+        ro.observe(el);
+        return () => ro.disconnect();
+    }, []);
 
     // Oturumsuz TV vitrinlerinde dahi gelen gerçek kur değişimlerini kalıcı 24 noktalık halkada biriktir
     if (prevDisplayRates !== displayRates) {
@@ -183,8 +204,8 @@ const InfoCarousel: React.FC = () => {
                 return {
                     title: rate.name,
                     icon: resolveProductIcon(rate.name, rate.type),
-                    buyPrice: rate.buy,
-                    currentPrice: rate.sell,
+                    buyPrice: formatDisplayPrice(rate.buy),
+                    currentPrice: formatDisplayPrice(rate.sell),
                     spreadPct,
                     change: `${isUp ? '+' : ''}${safeChange.toFixed(2)}%`,
                     changeVal: safeChange,
@@ -211,11 +232,11 @@ const InfoCarousel: React.FC = () => {
     if (!slide) return null;
 
     const renderChart = (pts: HistoryPoint[], changeVal: number, slideIdx: number) => {
-        const width = 260;
-        const height = 104;
-        const pad = { top: 10, right: 12, bottom: 18, left: 46 };
-        const chartW = width - pad.left - pad.right;
-        const chartH = height - pad.top - pad.bottom;
+        const width = chartSize.w;
+        const height = chartSize.h;
+        const pad = { top: 14, right: 12, bottom: 22, left: 48 };
+        const chartW = Math.max(60, width - pad.left - pad.right);
+        const chartH = Math.max(50, height - pad.top - pad.bottom);
 
         const values = pts.map((p) => p.price);
         const rawMin = Math.min(...values);
@@ -257,7 +278,7 @@ const InfoCarousel: React.FC = () => {
             <svg
                 viewBox={`0 0 ${width} ${height}`}
                 preserveAspectRatio="xMidYMid meet"
-                style={{ width: '100%', height: '100%', maxHeight: '115px', display: 'block' }}
+                style={{ width: '100%', height: '100%', display: 'block' }}
             >
                 <defs>
                     <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
@@ -278,11 +299,11 @@ const InfoCarousel: React.FC = () => {
                             strokeWidth="1"
                         />
                         <text
-                            x={pad.left - 5}
-                            y={tick.y + 3}
+                            x={pad.left - 6}
+                            y={tick.y + 3.5}
                             fill="#94A3B8"
-                            fontSize="8.5"
-                            fontWeight="600"
+                            fontSize="10.5"
+                            fontWeight="700"
                             textAnchor="end"
                             fontFamily="'JetBrains Mono', monospace"
                         >
@@ -294,9 +315,9 @@ const InfoCarousel: React.FC = () => {
                 {firstLabel && (
                     <text
                         x={pad.left}
-                        y={height - 3}
+                        y={height - 4}
                         fill="#64748B"
-                        fontSize="8"
+                        fontSize="10"
                         textAnchor="start"
                         fontFamily="'JetBrains Mono', monospace"
                     >
@@ -306,9 +327,9 @@ const InfoCarousel: React.FC = () => {
                 {lastLabel && (
                     <text
                         x={pad.left + chartW}
-                        y={height - 3}
+                        y={height - 4}
                         fill="#94A3B8"
-                        fontSize="8"
+                        fontSize="10"
                         fontWeight="700"
                         textAnchor="end"
                         fontFamily="'JetBrains Mono', monospace"
@@ -322,12 +343,12 @@ const InfoCarousel: React.FC = () => {
                     d={pathD}
                     fill="none"
                     stroke={lineColor}
-                    strokeWidth="2.2"
+                    strokeWidth="2.6"
                     strokeLinecap="round"
                     strokeLinejoin="round"
                 />
-                <circle cx={lastPt.x} cy={lastPt.y} r="3.5" fill={lineColor} />
-                <circle cx={lastPt.x} cy={lastPt.y} r="6.5" fill="none" stroke={lineColor} strokeWidth="1.2" opacity="0.45" />
+                <circle cx={lastPt.x} cy={lastPt.y} r="4.2" fill={lineColor} />
+                <circle cx={lastPt.x} cy={lastPt.y} r="8" fill="none" stroke={lineColor} strokeWidth="1.4" opacity="0.45" />
             </svg>
         );
     };
@@ -350,15 +371,14 @@ const InfoCarousel: React.FC = () => {
                 key={`${safeSlideIndex}-${slide.title}`}
                 className="carousel-slide-body"
                 style={{
-                    padding: 'clamp(8px, 1.2vh, 13px)',
+                    padding: 'clamp(6px, 1.05vh, 12px)',
                     flex: 1,
                     minHeight: 0,
                     display: 'flex',
                     flexDirection: 'column',
                     justifyContent: 'space-between',
-                    gap: '6px',
+                    gap: 'clamp(4px, 0.7vh, 8px)',
                     boxSizing: 'border-box',
-                    animation: 'kurmatikSlideIn 0.26s ease-out',
                 }}
             >
                 {/* Header */}
@@ -370,11 +390,11 @@ const InfoCarousel: React.FC = () => {
                     flexShrink: 0,
                 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0, flex: 1 }}>
-                        <span style={{ fontSize: '18px', flexShrink: 0 }}>{slide.icon}</span>
+                        <span style={{ fontSize: 'clamp(15px, 2.1vh, 21px)', flexShrink: 0 }}>{slide.icon}</span>
                         <div style={{ minWidth: 0 }}>
                             <div style={{
                                 fontFamily: "'Playfair Display', Georgia, serif",
-                                fontSize: '13.5px',
+                                fontSize: 'clamp(12px, 1.85vh, 17px)',
                                 fontWeight: 800,
                                 color: '#F5D56E',
                                 whiteSpace: 'nowrap',
@@ -382,7 +402,7 @@ const InfoCarousel: React.FC = () => {
                                 textOverflow: 'ellipsis',
                             }}>{slide.title}</div>
                             <div style={{
-                                fontSize: '9px',
+                                fontSize: 'clamp(8.5px, 1.1vh, 10.5px)',
                                 color: '#94A3B8',
                                 fontFamily: 'var(--font-mono)',
                                 whiteSpace: 'nowrap',
@@ -394,69 +414,32 @@ const InfoCarousel: React.FC = () => {
                     <div style={{ textAlign: 'right', flexShrink: 0 }}>
                         <div style={{
                             fontFamily: 'var(--font-mono)',
-                            fontSize: 'clamp(13px, 1.3vw, 15.5px)',
+                            fontSize: 'clamp(13px, 2.05vh, 19px)',
                             fontWeight: 800,
-                            color: '#F8FAFC',
+                            color: '#4ADE80',
                             whiteSpace: 'nowrap',
                         }}>₺{slide.currentPrice}</div>
-                        <div style={{
-                            fontFamily: 'var(--font-mono)',
-                            fontSize: '11px',
-                            fontWeight: 700,
-                            color: slide.changeVal > 0 ? '#22C55E' : slide.changeVal < 0 ? '#F87171' : '#94A3B8',
-                            whiteSpace: 'nowrap',
-                        }}>
-                            {slide.changeVal > 0 ? '▲' : slide.changeVal < 0 ? '▼' : '•'} {slide.change}
-                        </div>
                     </div>
                 </div>
 
-                {/* Responsive SVG Trend Chart */}
-                <div className="carousel-chart-box" style={{
-                    flex: 1,
-                    minHeight: 0,
-                    background: 'rgba(9, 13, 24, 0.72)',
-                    borderRadius: '8px',
-                    border: '1px solid rgba(212, 167, 49, 0.14)',
-                    padding: '4px 6px 2px 2px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                }}>
+                {/* Responsive Full-Panel SVG Trend Chart (Alış/Satış alt kutuları kaldırıldı — grafik tüm paneli doldurur) */}
+                <div
+                    ref={chartBoxRef}
+                    className="carousel-chart-box"
+                    style={{
+                        flex: 1,
+                        minHeight: 0,
+                        background: 'rgba(9, 13, 24, 0.76)',
+                        borderRadius: '8px',
+                        border: '1px solid rgba(212, 167, 49, 0.16)',
+                        padding: '4px',
+                        display: 'flex',
+                        alignItems: 'stretch',
+                        justifyContent: 'stretch',
+                        overflow: 'hidden',
+                    }}
+                >
                     {renderChart(slide.points, slide.changeVal, safeSlideIndex)}
-                </div>
-
-                {/* Alt Kompakt Alış / Satış / Makas Özeti */}
-                <div style={{
-                    display: 'grid',
-                    gridTemplateColumns: '1fr 1fr',
-                    gap: '6px',
-                    flexShrink: 0,
-                }}>
-                    <div style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        padding: '4px 8px',
-                        borderRadius: '6px',
-                        background: 'rgba(59, 130, 246, 0.1)',
-                        border: '1px solid rgba(59, 130, 246, 0.22)',
-                    }}>
-                        <span style={{ fontSize: '9.5px', fontWeight: 700, color: '#93C5FD' }}>ALIŞ</span>
-                        <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11.5px', fontWeight: 700, color: '#E2E8F0' }}>{slide.buyPrice}</span>
-                    </div>
-                    <div style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        padding: '4px 8px',
-                        borderRadius: '6px',
-                        background: 'rgba(245, 213, 110, 0.1)',
-                        border: '1px solid rgba(245, 213, 110, 0.24)',
-                    }}>
-                        <span style={{ fontSize: '9.5px', fontWeight: 700, color: '#F5D56E' }}>MAKAS</span>
-                        <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11.5px', fontWeight: 700, color: '#F5D56E' }}>%{slide.spreadPct}</span>
-                    </div>
                 </div>
             </div>
 
@@ -492,15 +475,8 @@ const InfoCarousel: React.FC = () => {
                     />
                 ))}
             </div>
-
-            <style>{`
-                @keyframes kurmatikSlideIn {
-                    from { opacity: 0.6; transform: translateY(3px); }
-                    to   { opacity: 1; transform: translateY(0); }
-                }
-            `}</style>
         </div>
     );
 };
 
-export default InfoCarousel;
+export default React.memo(InfoCarousel);

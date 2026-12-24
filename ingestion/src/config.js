@@ -27,7 +27,7 @@ export const config = {
     altinapi: {
         url: (process.env.ALTINAPI_URL || 'https://altinapi.com').replace(/\/+$/, ''),
         key: (process.env.ALTINAPI_KEY || '').trim(),
-        categories: (process.env.ALTINAPI_CATEGORIES || 'MADEN,GRAM ALTIN')
+        categories: (process.env.ALTINAPI_CATEGORIES || 'MADEN')
             .split(',').map((s) => s.trim()).filter(Boolean),
     },
 
@@ -35,7 +35,7 @@ export const config = {
     maxSpreadPct: num('MAX_SPREAD_PCT', 5),
     maxJumpPct: num('MAX_JUMP_PCT', 15),
     writeIntervalMs: num('WRITE_INTERVAL_MS', 2500),
-    restPollMs: num('REST_POLL_MS', 30_000),
+    restPollMs: num('REST_POLL_MS', 3000),
     configRefreshMs: num('CONFIG_REFRESH_MS', 30_000),
     statusLogMs: num('STATUS_LOG_MS', 60_000),
     rateSyncMs: num('RATE_SYNC_MS', 3000),

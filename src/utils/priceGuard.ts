@@ -23,6 +23,89 @@ export function isEmptySellValue(val: string | number | null | undefined): boole
     return str === '' || str === '-' || str === '—';
 }
 
+export function isStaticUsdOrEurTickerItem(item: { name?: string | null; liveSymbol?: string | null }): boolean {
+    const upperSym = (item.liveSymbol || '').trim().toUpperCase();
+    if (upperSym === 'USD' || upperSym === 'EUR') return true;
+    const cleanedName = (item.name || '')
+        .trim()
+        .toLocaleUpperCase('tr-TR')
+        .replace(/[/_().-]/g, ' ');
+    return /\b(USD|EUR|EURO|DOLAR|DOLARI)\b/.test(cleanedName);
+}
+
+/**
+ * Alt bant USD / EURO alış-satış metnini ("51.00 - 51.75" veya "51,00 / 51,75")
+ * düzenleme kutuları için { buy, sell } parçalarına ayırır.
+ */
+export function splitTickerBuySellValue(rawVal: string | null | undefined): { buy: string; sell: string } {
+    const raw = String(rawVal ?? '');
+    if (raw.includes('|')) {
+        const [b = '', s = ''] = raw.split('|');
+        return { buy: b.trim(), sell: s.trim() };
+    }
+    const dashMatch = raw.match(/^(.*?)\s+[-/]\s+(.*)$/) || raw.match(/^([^-/]+)[-/]([^-/]*)$/);
+    if (dashMatch) {
+        return { buy: dashMatch[1].trim(), sell: dashMatch[2].trim() };
+    }
+    return { buy: raw.trim(), sell: '' };
+}
+
+export function joinTickerBuySellValue(buy: string, sell: string): string {
+    const b = buy.trim();
+    const s = sell.trim();
+    if (!b && !s) return '';
+    if (b && !s) return `${b} | `;
+    return `${b} - ${s}`;
+}
+
+export function validateTickerItemValue(
+    item: { name?: string | null; value?: string | null; liveSymbol?: string | null }
+): { valid: boolean; formattedValue?: string; error?: string } {
+    const label = item.name?.trim() || 'Alt bant öğesi';
+    const raw = String(item.value ?? '').trim();
+
+    if (isStaticUsdOrEurTickerItem(item)) {
+        const { buy, sell } = splitTickerBuySellValue(raw);
+        const buyNum = parseTurkishPrice(buy);
+        if (buyNum === null || buyNum <= 0) {
+            return { valid: false, error: `"${label}" alış fiyatı geçerli bir pozitif sayı olmalıdır (${buy || 'boş'}).` };
+        }
+        const rBuy = roundHalfUp(buyNum, 2);
+        if (rBuy <= 0) {
+            return { valid: false, error: `"${label}" alış fiyatı en az 0.01 olmalıdır.` };
+        }
+
+        if (!sell || sell === '-' || sell === '—') {
+            return { valid: true, formattedValue: rBuy.toFixed(2) };
+        }
+
+        const sellNum = parseTurkishPrice(sell);
+        if (sellNum === null || sellNum <= 0) {
+            return { valid: false, error: `"${label}" satış fiyatı geçerli bir pozitif sayı olmalıdır (${sell}).` };
+        }
+        const rSell = roundHalfUp(sellNum, 2);
+        if (rSell <= 0) {
+            return { valid: false, error: `"${label}" satış fiyatı en az 0.01 olmalıdır.` };
+        }
+        if (buyNum > sellNum || rBuy > rSell) {
+            return {
+                valid: false,
+                error: `"${label}" alış fiyatı (${rBuy.toFixed(2)}) satış fiyatından (${rSell.toFixed(2)}) büyük olamaz!`,
+            };
+        }
+        return {
+            valid: true,
+            formattedValue: `${rBuy.toFixed(2)} - ${rSell.toFixed(2)}`,
+        };
+    }
+
+    const single = parseTurkishPrice(raw);
+    if (single === null || single < 0) {
+        return { valid: false, error: `"${label}" alt bant değeri geçerli bir pozitif sayı olmalıdır (${raw}).` };
+    }
+    return { valid: true, formattedValue: raw };
+}
+
 /**
  * Safely parses Turkish ("3.076,50" or "34,25") and standard ("3076.50" or "1,234.56") price inputs.
  * Rejects internal spaces ("34.25 34.35"), double-dot/comma typos ("3076..50", "34,,25"),
@@ -62,7 +145,12 @@ export function parseTurkishPrice(val: string | number | null | undefined): numb
         }
     } else if (lastDot !== -1) {
         const dotCount = (str.match(/\./g) || []).length;
-        if (dotCount > 1) {
+        if (dotCount === 1) {
+            // Kuyumcu binlik nokta gösterimi: "5.950", "97.500", "100.500" -> noktadan sonra tam 3 rakam (ve başta 0. yok)
+            if (/^[+-]?[1-9]\d{0,2}\.\d{3}$/.test(str)) {
+                str = str.replace('.', '');
+            }
+        } else if (dotCount > 1) {
             if (!/^[+-]?\d{1,3}(\.\d{3})+$/.test(str)) return null;
             str = str.replace(/\./g, '');
         }
@@ -93,30 +181,45 @@ export function formatSafePrice(num: number, decimals = 2): string {
 }
 
 /**
- * STRESS-08: Kuyumcunun Türkçe binlik nokta alışkanlığıyla "51.500" yazıp 51,50 TL yayınlamasını
- * veya eksik sıfır ("51500" yerine "5150") nedeniyle >%50 ani fiyat çöküşünü yakalar.
+ * Vitrin ve Fiyat Yönetimi için Türkçe binlik noktalı fiyat formatlayıcı:
+ * - Tam sayılarda sağdaki .00 kısmını tamamen kaldırır ve binlik nokta koyar ("97500.00" -> "97.500", "5950.00" -> "5.950")
+ * - Kuruşlu değerlerde virgüllü kuruşu korur ("34.25" -> "34,25", "6024.51" -> "6.024,51")
+ */
+export function formatDisplayPrice(val: string | number | null | undefined): string {
+    if (isEmptySellValue(val)) return '';
+    const num = parseTurkishPrice(val);
+    if (num === null || !Number.isFinite(num) || num <= 0) {
+        return String(val ?? '').trim();
+    }
+    const rounded = roundHalfUp(num, 2);
+    const [intPart, decPart] = rounded.toFixed(2).split('.');
+    const groupedInt = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+    return decPart === '00' ? groupedInt : `${groupedInt},${decPart}`;
+}
+
+export function formatRatesForEditor(list: Rate[]): Rate[] {
+    return list.map((r) => ({
+        ...r,
+        buy: formatDisplayPrice(r.buy),
+        sell: isEmptySellValue(r.sell) ? '' : formatDisplayPrice(r.sell),
+    }));
+}
+
+/**
+ * STRESS-08: Eksik sıfır ("51500" yerine "5150") nedeniyle >%50 ani fiyat çöküşünü yakalar.
+ * Not: "97.500" şeklindeki tekil binlik noktalar artık parseTurkishPrice tarafından doğrudan 97500 olarak okunur.
  */
 export function detectSuspiciousPriceDrops(
     nextRates: Array<Pick<Rate, 'id' | 'name' | 'buy' | 'sell'>>,
     prevRates: Array<Pick<Rate, 'id' | 'name' | 'buy' | 'sell'>> = []
 ): string[] {
     const warnings: string[] = [];
-    const singleThousandDotRe = /^\d{1,3}\.\d{3}$/;
 
     for (const row of nextRates) {
         const label = row.name?.trim() || 'İsimsiz Ürün';
         const rawBuy = String(row.buy ?? '').trim();
         const rawSell = String(row.sell ?? '').trim();
         const prev = prevRates.find((p) => (row.id !== undefined && p.id === row.id) || p.name === row.name);
-
-        if (singleThousandDotRe.test(rawBuy) || singleThousandDotRe.test(rawSell)) {
-            const sample = singleThousandDotRe.test(rawSell) ? rawSell : rawBuy;
-            const parsed = parseTurkishPrice(sample);
-            warnings.push(
-                `"${label}" satırında "${sample}" girdiniz — tek nokta ondalık ayracı sayıldığı için ${parsed?.toFixed(2) ?? sample} TL olarak okunur (binlik fiyat için "${sample.replace('.', '')}" yazın).`
-            );
-            continue;
-        }
 
         if (prev) {
             const oldSell = parseTurkishPrice(prev.sell);

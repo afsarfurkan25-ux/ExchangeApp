@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { useExchange } from '../../hooks/useExchange';
 import type { LiveMarketRate, Rate, TickerItem } from '../../context/ExchangeContext';
+import { isStaticUsdOrEurTickerItem } from '../../utils/priceGuard';
 
 function resolveZeroMarginTickerQuote(
   item: TickerItem,
@@ -36,7 +37,10 @@ const Ticker: React.FC = () => {
   const { tickerItems, displayRates, displaySettings, liveMarketRates } = useExchange();
 
   const resolvedItems = useMemo(() => {
-    const visible = tickerItems.filter((item) => item.isVisible !== false);
+    // USD ve EURO artık kayan yazı yerine BottomBar içinde sabit gösterilir
+    const visible = tickerItems.filter(
+      (item) => item.isVisible !== false && !isStaticUsdOrEurTickerItem(item)
+    );
 
     return visible.map((item) => {
       const directZeroMargin = resolveZeroMarginTickerQuote(item, liveMarketRates, displaySettings.isApiMode);
@@ -70,6 +74,10 @@ const Ticker: React.FC = () => {
     });
   }, [tickerItems, displayRates, displaySettings.isApiMode, liveMarketRates]);
 
+  if (resolvedItems.length === 0) {
+    return null;
+  }
+
   return (
     <div style={{
       flex: 1,
@@ -97,9 +105,6 @@ const Ticker: React.FC = () => {
             <span style={{ fontWeight: 600, color: '#C8D4E8' }}>{item.name}</span>
             <span style={{ fontFamily: 'var(--font-mono)', color: '#F5D56E', fontWeight: 600 }}>
               {item.value}
-            </span>
-            <span style={{ color: item.isUp ? '#22C55E' : '#EF4444' }}>
-              {item.change}
             </span>
           </div>
         ))}

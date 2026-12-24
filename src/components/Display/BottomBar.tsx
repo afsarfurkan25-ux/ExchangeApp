@@ -1,5 +1,8 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import Ticker from './Ticker';
+import { isStaticUsdOrEurTickerItem, splitTickerBuySellValue } from '../../utils/priceGuard';
+import { useExchange } from '../../hooks/useExchange';
+import type { Rate, TickerItem } from '../../context/ExchangeContext';
 
 interface BottomBarProps {
     hasValue?: string;
@@ -11,40 +14,92 @@ interface BottomBarProps {
     onOpenInfoPanel?: () => void;
 }
 
+interface StaticBottomQuote {
+    key: string;
+    label: string;
+    value: string;
+}
+
+function formatStaticUsdEurDisplay(rawValue: string): string {
+    const { buy, sell } = splitTickerBuySellValue(rawValue);
+    if (buy && sell) return `${buy} - ${sell}`;
+    if (buy) return buy;
+    return '—';
+}
+
+function resolveCurrencyTickerQuote(
+    item: TickerItem,
+    displayRates: Rate[],
+    isApiMode: boolean
+): StaticBottomQuote {
+    if (isApiMode && item.liveSymbol) {
+        const matched = displayRates.find((r) => r.liveSymbol === item.liveSymbol);
+        if (matched) {
+            const val = matched.sell?.trim()
+                ? `${matched.buy} - ${matched.sell}`
+                : matched.buy;
+            return {
+                key: `ticker-${item.id ?? item.name}`,
+                label: item.name,
+                value: val,
+            };
+        }
+    }
+
+    return {
+        key: `ticker-${item.id ?? item.name}`,
+        label: item.name,
+        value: formatStaticUsdEurDisplay(item.value),
+    };
+}
+
 const BottomBar: React.FC<BottomBarProps> = ({
     hasValue = '—',
-    hasChange = '0.00',
     onsValue = '—',
-    onsChange = '0.00',
     isFullscreen = false,
     onToggleFullscreen,
     onOpenInfoPanel,
 }) => {
+    const { tickerItems, displayRates, displaySettings } = useExchange();
     // Native Android TV APK zaten kalıcı donanım tam ekran modunda çalışır
     const isNativeTvApk = typeof window !== 'undefined' && Boolean(window.KurmatikAndroidUpdater);
 
-    const getChangeColor = (changeStr: string) => {
-        const val = parseFloat(changeStr);
-        if (isNaN(val) || val === 0) return '#C8D4E8';
-        return val > 0 ? '#22C55E' : '#EF4444';
-    };
+    const { staticQuotes, hasScrollingRemainder } = useMemo(() => {
+        const visibleTicker = tickerItems.filter((item) => item.isVisible !== false);
+        const usdEurItems = visibleTicker.filter(isStaticUsdOrEurTickerItem);
+        const otherItems = visibleTicker.filter((item) => !isStaticUsdOrEurTickerItem(item));
 
-    const getChangeBg = (changeStr: string) => {
-        const val = parseFloat(changeStr);
-        if (isNaN(val) || val === 0) return 'rgba(139, 151, 184, 0.1)';
-        return val > 0 ? 'rgba(34, 197, 94, 0.1)' : 'rgba(239, 68, 68, 0.1)';
-    };
+        const items: StaticBottomQuote[] = [
+            {
+                key: 'live-has',
+                label: 'HAS',
+                value: hasValue,
+            },
+            {
+                key: 'live-ons',
+                label: 'ONS',
+                value: onsValue,
+            },
+            ...usdEurItems.map((it) => resolveCurrencyTickerQuote(it, displayRates, displaySettings.isApiMode)),
+        ];
+
+        return {
+            staticQuotes: items,
+            hasScrollingRemainder: otherItems.length > 0,
+        };
+    }, [tickerItems, displayRates, displaySettings.isApiMode, hasValue, onsValue]);
 
     return (
         <div className="bottom-bar-wrapper" style={{
             flexShrink: 0,
             display: 'flex',
             alignItems: 'center',
-            padding: 'clamp(3px, 0.5vh, 6px) 14px',
-            background: 'linear-gradient(135deg, rgba(16, 23, 42, 0.97), rgba(9, 13, 24, 0.98))',
-            borderTop: '1px solid rgba(212, 167, 49, 0.22)',
-            gap: '14px',
-            minHeight: 'clamp(28px, 4.2vh, 38px)',
+            justifyContent: 'space-between',
+            padding: 'clamp(4px, 0.65vh, 8px) clamp(12px, 1.4vw, 20px)',
+            background: 'linear-gradient(135deg, rgba(16, 23, 42, 0.98), rgba(9, 13, 24, 0.99))',
+            borderTop: '1.5px solid rgba(212, 167, 49, 0.34)',
+            gap: 'clamp(10px, 1.3vw, 20px)',
+            minHeight: 'clamp(36px, 5.4vh, 52px)',
         }}>
             {/* Mobil / Dar Ekranda Sağ Paneli Açma Butonu */}
             {onOpenInfoPanel && (
@@ -71,90 +126,82 @@ const BottomBar: React.FC<BottomBarProps> = ({
                 </button>
             )}
 
-            {/* Live Data Block (Has & ONS) */}
-            <div className="bottom-bar-live-data" style={{ display: 'flex', alignItems: 'center', gap: '14px', flexShrink: 0 }}>
-                {/* Has value */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <span className="bottom-bar-label" style={{
-                        fontSize: 'clamp(9.5px, 1.2vh, 11px)',
-                        fontWeight: 700,
-                        color: 'rgba(212, 167, 49, 0.65)',
-                        textTransform: 'uppercase',
-                        letterSpacing: '1px'
-                    }}>
-                        Has
-                    </span>
-                    <span className="bottom-bar-val" style={{
-                        fontFamily: "'JetBrains Mono', monospace",
-                        fontSize: 'clamp(12.5px, 1.7vh, 15px)',
-                        fontWeight: 700,
-                        color: '#F5D56E'
-                    }}>
-                        {hasValue}
-                    </span>
-                    <span className="bottom-bar-change" style={{
-                        fontFamily: "'JetBrains Mono', monospace",
-                        fontSize: 'clamp(9.5px, 1.15vh, 10.5px)',
-                        fontWeight: 600,
-                        color: getChangeColor(hasChange),
-                        background: getChangeBg(hasChange),
-                        padding: '1px 4px',
-                        borderRadius: '4px'
-                    }}>
-                        {hasChange}%
-                    </span>
-                </div>
-
-                {/* Vertical Divider */}
-                <div style={{ width: '1px', height: '13px', background: 'rgba(212, 167, 49, 0.22)' }} />
-
-                {/* ONS value */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <span className="bottom-bar-label" style={{
-                        fontSize: 'clamp(9.5px, 1.2vh, 11px)',
-                        fontWeight: 700,
-                        color: 'rgba(212, 167, 49, 0.65)',
-                        textTransform: 'uppercase',
-                        letterSpacing: '1px'
-                    }}>
-                        ONS
-                    </span>
-                    <span className="bottom-bar-val" style={{
-                        fontFamily: "'JetBrains Mono', monospace",
-                        fontSize: 'clamp(12.5px, 1.7vh, 15px)',
-                        fontWeight: 700,
-                        color: '#F5D56E'
-                    }}>
-                        {onsValue}
-                    </span>
-                    <span className="bottom-bar-change" style={{
-                        fontFamily: "'JetBrains Mono', monospace",
-                        fontSize: 'clamp(9.5px, 1.15vh, 10.5px)',
-                        fontWeight: 600,
-                        color: getChangeColor(onsChange),
-                        background: getChangeBg(onsChange),
-                        padding: '1px 4px',
-                        borderRadius: '4px'
-                    }}>
-                        {onsChange}%
-                    </span>
-                </div>
+            {/* Sabit Alt Bant Verileri: HAS, ONS, USD ve EURO (% değişim oranları inaktif) */}
+            <div
+                className="bottom-bar-live-data"
+                style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: hasScrollingRemainder ? 'flex-start' : 'space-around',
+                    gap: 'clamp(12px, 1.8vw, 32px)',
+                    flex: hasScrollingRemainder ? '0 0 auto' : 1,
+                    minWidth: 0,
+                }}
+            >
+                {staticQuotes.map((q, idx) => (
+                    <React.Fragment key={q.key}>
+                        {idx > 0 && (
+                            <div
+                                aria-hidden="true"
+                                style={{
+                                    width: '1.5px',
+                                    height: 'clamp(16px, 2.5vh, 24px)',
+                                    background: 'rgba(212, 167, 49, 0.3)',
+                                    flexShrink: 0,
+                                }}
+                            />
+                        )}
+                        <div
+                            className="bottom-bar-static-item"
+                            style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: 'clamp(6px, 0.75vw, 11px)',
+                                whiteSpace: 'nowrap',
+                            }}
+                        >
+                            <span className="bottom-bar-label" style={{
+                                fontSize: 'clamp(13px, 1.9vh, 20px)',
+                                fontWeight: 800,
+                                color: '#E5BC4A',
+                                textTransform: 'uppercase',
+                                letterSpacing: '0.7px',
+                                lineHeight: 1,
+                            }}>
+                                {q.label}
+                            </span>
+                            <span className="bottom-bar-val" style={{
+                                fontFamily: "'JetBrains Mono', monospace",
+                                fontVariantNumeric: 'tabular-nums',
+                                fontSize: 'clamp(16px, 2.65vh, 26px)',
+                                fontWeight: 800,
+                                color: '#F5D56E',
+                                letterSpacing: '-0.3px',
+                                lineHeight: 1,
+                            }}>
+                                {q.value}
+                            </span>
+                        </div>
+                    </React.Fragment>
+                ))}
             </div>
 
-            {/* Ticker - Kalan yatay alanı doldurur */}
-            <div className="bottom-bar-ticker-slot" style={{
-                flex: 1,
-                minWidth: 0,
-                overflow: 'hidden',
-                position: 'relative',
-                contain: 'content',
-                WebkitMaskImage: 'linear-gradient(to right, transparent 0px, #000 16px, #000 calc(100% - 16px), transparent 100%)',
-                maskImage: 'linear-gradient(to right, transparent 0px, #000 16px, #000 calc(100% - 16px), transparent 100%)',
-            }}>
-                <Ticker />
-            </div>
+            {/* Yalnızca USD/EURO dışında başka görünür alt bant öğesi varsa kayan yazı yuvasını aç */}
+            {hasScrollingRemainder && (
+                <div className="bottom-bar-ticker-slot" style={{
+                    flex: 1,
+                    minWidth: 0,
+                    overflow: 'hidden',
+                    position: 'relative',
+                    contain: 'content',
+                    WebkitMaskImage: 'linear-gradient(to right, transparent 0px, #000 16px, #000 calc(100% - 16px), transparent 100%)',
+                    maskImage: 'linear-gradient(to right, transparent 0px, #000 16px, #000 calc(100% - 16px), transparent 100%)',
+                }}>
+                    <Ticker />
+                </div>
+            )}
 
-            {/* Sağ Blok: Bilgi Notu + Marka + Web Tam Ekran Butonu (Tek Barda Birleştirildi) */}
+            {/* Sağ Blok: Bilgi Notu + Marka + Web Tam Ekran Butonu */}
             <div className="bottom-bar-right" style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -224,4 +271,4 @@ const BottomBar: React.FC<BottomBarProps> = ({
     );
 };
 
-export default BottomBar;
+export default React.memo(BottomBar);

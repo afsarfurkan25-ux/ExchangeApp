@@ -9,11 +9,13 @@ import RateTable from '../Display/RateTable';
 import InfoCarousel from '../Display/InfoCarousel';
 import Header from '../Display/Header';
 import Clock from '../Display/Clock';
+import BottomBar from '../Display/BottomBar';
 import Login from '../Admin/Login';
 import UserPanel from '../User/UserPanel';
 import Dashboard from '../Admin/Dashboard';
 import HistoryPanel from '../Admin/HistoryPanel';
 import { useTvNavigation } from '../../hooks/useTvNavigation';
+import { recordServerEpochSample, resetServerClockOffsetForTests } from '../../utils/turkeyClock';
 
 // Supabase ağ isteklerini izole et (gerçek veritabanına dokunmadan çökmezlik ve güvenlik testi)
 const mockRpc = vi.fn();
@@ -99,9 +101,11 @@ function createMockContext(overrides: Partial<ExchangeContextType> = {}): Exchan
         qrUrl: 'https://kurmatik.net',
     };
 
-    const baseRates: Rate[] = [
+        const baseRates: Rate[] = [
         { id: 1, name: 'Gram Altın', buy: '3076.00', sell: '3082.00', type: 'gold', change: '+1.20', isVisible: true, isStale: false },
         { id: 2, name: '22 Ayar Bilezik', buy: '2820.00', sell: '2950.00', type: 'gold', change: '+0.85', isVisible: true, isStale: false },
+        { id: 21, name: '14 Ayar', buy: '3300.00', sell: '', type: 'gold', change: '0.00', isVisible: true, isStale: false },
+        { id: 22, name: '1 Gram', buy: '5450.00', sell: '5800.00', type: 'gold', change: '-0.10', isVisible: true, isStale: false },
         { id: 3, name: 'Çeyrek Altın', buy: '5050.00', sell: '5150.00', type: 'gold', change: '-0.40', isVisible: true, isStale: false },
         { id: 4, name: 'Amerikan Doları', buy: '34.25', sell: '34.35', type: 'currency', change: '+0.15', isVisible: true, isStale: false },
         { id: 5, name: 'Euro', buy: '36.80', sell: '36.95', type: 'currency', change: '-0.10', isVisible: true, isStale: false },
@@ -185,10 +189,16 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
             offlineCtx
         );
 
-        expect(screen.getByText('MERKEZ SARRAFİYE')).toBeInTheDocument();
+        expect(screen.getByText('TEST KAYAN YAZI')).toBeInTheDocument();
+        const headerDateEl = screen.getByLabelText('Güncel Tarih');
+        expect(headerDateEl).toBeInTheDocument();
+        expect(headerDateEl.textContent).toMatch(/^\d{2}\.\d{2}\.\d{4}$/);
+        expect(headerDateEl).toHaveStyle({ textShadow: 'none', boxShadow: 'none' });
         expect(screen.getByText(/Piyasa Kapalı \/ Çevrimdışı/i)).toBeInTheDocument();
         expect(screen.getByText('ÇEVRİMDIŞI — ÖNBELLEK')).toBeInTheDocument();
         expect(screen.getByText('Gram Altın')).toBeInTheDocument();
+        const ayarRow = screen.getByText('14 Ayar').closest('tr');
+        expect(ayarRow).toHaveClass('rt-row-ayar-divider');
         expect(screen.getByText('Amerikan Doları')).toBeInTheDocument();
     });
 
@@ -532,10 +542,10 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
                 });
             }
 
-            // Akşam 20:00:00 kapanış anında saat, slayt ve son fiyatlar sıfır hatayla ekranda olmalı
+            // Akşam 20:00:00 kapanış anında saat, slayt ve son fiyatlar (.00 olmadan binlik noktalı) sıfır hatayla ekranda olmalı
             expect(screen.getByText('20:00:00')).toBeInTheDocument();
-            expect(screen.getByText('3124.00')).toBeInTheDocument();
-            expect(screen.getByText('CANLI')).toBeInTheDocument();
+            expect(screen.getByText('3.124')).toBeInTheDocument();
+            expect(screen.queryByText('CANLI')).toBeNull();
 
             view.unmount();
         } finally {
@@ -578,7 +588,7 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
         expect((screen.getByDisplayValue('YENİ SARRAF TASLAK') as HTMLInputElement).value).toBe('YENİ SARRAF TASLAK');
     });
 
-    it('RateTable manuel modda (isApiMode=false) yanıltıcı CANLI yerine MANUEL MOD rozeti gösterir ve Clock boş QR linkinde yabancı site reklamı yapmaz', () => {
+    it('RateTable sol üst Ürün başlığında CANLI / MANUEL MOD rozeti göstermez ve Clock boş QR linkinde yabancı site reklamı yapmaz', () => {
         const manualCtx = createMockContext({
             displaySettings: {
                 ...createMockContext().displaySettings,
@@ -595,7 +605,8 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
             manualCtx
         );
 
-        expect(screen.getByText('MANUEL MOD')).toBeInTheDocument();
+        expect(screen.queryByText('CANLI')).toBeNull();
+        expect(screen.queryByText('MANUEL MOD')).toBeNull();
         expect(screen.queryByText(/Takip Edin/i)).not.toBeInTheDocument();
     });
 
@@ -1185,5 +1196,68 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
         } finally {
             delete window.electronAPI;
         }
+    });
+
+    it('Android TV sistem saati saatlerce kaymış olsa dahi JSON serverEpochMs ile Clock ve Header gerçek Türkiye (UTC+3) saatine anında kilitlenir', () => {
+        resetServerClockOffsetForTests();
+        // Simüle edilen bozuk TV sistem saati: 24 Aralık 2026 07:10:00 UTC (Türkiye'de 10:10 görünecekti)
+        const brokenTvUtcMs = Date.UTC(2026, 11, 24, 7, 10, 0);
+        // Gerçek sunucu saati: 24 Aralık 2026 11:58:42 UTC (= Türkiye saatiyle 14:58:42)
+        const realServerUtcMs = Date.UTC(2026, 11, 24, 11, 58, 42);
+        const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(brokenTvUtcMs);
+
+        try {
+            const ctx = createMockContext();
+            renderWithProviders(
+                <>
+                    <Header shopName="COSKUN" />
+                    <Clock />
+                </>,
+                ctx
+            );
+
+            // Henüz sunucu yanıtı gelmeden bozuk TV saati (10:10:00)
+            expect(screen.getByText('10:10:00')).toBeInTheDocument();
+
+            // CORS-açık /api/live-quotes JSON yanıtından serverEpochMs geldiği anda 1 sn bile beklemeden 14:58:42 olmalı
+            act(() => {
+                recordServerEpochSample(realServerUtcMs, brokenTvUtcMs);
+            });
+
+            expect(screen.getByText('14:58:42')).toBeInTheDocument();
+            expect(screen.getByLabelText('Güncel Tarih').textContent).toBe('24.12.2026');
+        } finally {
+            nowSpy.mockRestore();
+            resetServerClockOffsetForTests();
+        }
+    });
+
+    it('BottomBar alt bandında USD ve EURO alış-satış fiyatıyla sabit render olur ve yanında değişim yüzdesi göstermez', () => {
+        const ctx = createMockContext({
+            tickerItems: [
+                { id: 9, name: 'USD/TRY', value: '51.00 - 51.75', change: '+6.13%', isUp: true, isVisible: true },
+                { id: 10, name: 'EUR/TRY', value: '54.50 - 55.25', change: '-1.27%', isUp: false, isVisible: true },
+            ],
+        });
+
+        const { container } = renderWithProviders(
+            <BottomBar hasValue="6024.51" hasChange="1.04" onsValue="3645.45" onsChange="0.75" />,
+            ctx
+        );
+
+        const staticBlock = container.querySelector('.bottom-bar-live-data');
+        expect(staticBlock).toBeTruthy();
+        expect(staticBlock?.textContent).toContain('HAS');
+        expect(staticBlock?.textContent).toContain('6024.51');
+        expect(staticBlock?.textContent).toContain('ONS');
+        expect(staticBlock?.textContent).toContain('3645.45');
+        expect(staticBlock?.textContent).toContain('USD/TRY');
+        expect(staticBlock?.textContent).toContain('51.00 - 51.75');
+        expect(staticBlock?.textContent).not.toContain('6.13%');
+        expect(staticBlock?.textContent).toContain('EUR/TRY');
+        expect(staticBlock?.textContent).toContain('54.50 - 55.25');
+        expect(staticBlock?.textContent).not.toContain('1.27%');
+        // Kayan yazı (marquee) yuvası açılmamalı
+        expect(container.querySelector('.ticker-container')).toBeNull();
     });
 });

@@ -162,6 +162,7 @@ function createWindow() {
             contextIsolation: true,
             sandbox: true,
             webSecurity: true,
+            backgroundThrottling: false,
             devTools: isDev,
             preload: path.join(__dirname, 'preload.js'),
         },

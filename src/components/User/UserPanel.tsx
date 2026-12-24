@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useExchange } from '../../hooks/useExchange';
 import type { Rate, TickerItem } from '../../context/ExchangeContext';
-import { parseTurkishPrice, detectSuspiciousPriceDrops } from '../../utils/priceGuard';
+import { parseTurkishPrice, detectSuspiciousPriceDrops, isStaticUsdOrEurTickerItem, splitTickerBuySellValue, joinTickerBuySellValue, formatRatesForEditor } from '../../utils/priceGuard';
 import KarHesaplama from '../Admin/KarHesaplama';
 import HistoryPanel from '../Admin/HistoryPanel';
 import NotificationBell from '../Shared/NotificationBell';
@@ -66,7 +66,7 @@ const UserPanel: React.FC = () => {
     const canEdit = currentUser?.role === 'Admin' || currentUser?.role === 'Yönetici';
     const effectiveSourceRates = canEdit ? rates : displayRates;
 
-    const [localRates, setLocalRates] = useState<Rate[]>(effectiveSourceRates);
+    const [localRates, setLocalRates] = useState<Rate[]>(() => formatRatesForEditor(effectiveSourceRates));
     const [hasChanges, setHasChanges] = useState(false);
     const [settingsDirty, setSettingsDirty] = useState(false);
     const [dropdownOpen, setDropdownOpen] = useState(false);
@@ -97,7 +97,7 @@ const UserPanel: React.FC = () => {
     if (prevEffectiveRates !== effectiveSourceRates) {
         setPrevEffectiveRates(effectiveSourceRates);
         if (!hasChanges) {
-            setLocalRates(effectiveSourceRates);
+            setLocalRates(formatRatesForEditor(effectiveSourceRates));
         }
     }
 
@@ -1179,8 +1179,8 @@ const UserPanel: React.FC = () => {
                                             <tr>
                                                 <th style={{ ...panelThStyle, width: '40px' }}></th>
                                                 <th style={panelThStyle}>{activeRightTab === 'currency' ? 'Döviz' : 'Başlık'}</th>
-                                                <th style={panelThStyle}>{activeRightTab === 'currency' ? 'Alış ₺' : 'Değer'}</th>
-                                                <th style={panelThStyle}>{activeRightTab === 'currency' ? 'Satış ₺' : 'Değişim'}</th>
+                                                <th style={panelThStyle}>{activeRightTab === 'currency' ? 'Alış ₺' : 'Değer / Alış - Satış'}</th>
+                                                {activeRightTab === 'currency' && <th style={panelThStyle}>Satış ₺</th>}
                                                 {canEdit && <th style={{ ...panelThStyle, width: '60px', textAlign: 'center' }}>Görünür</th>}
                                                 {canEdit && <th style={{ ...panelThStyle, width: '40px' }}></th>}
                                             </tr>
@@ -1290,7 +1290,10 @@ const UserPanel: React.FC = () => {
                                                 ))
                                             ) : (
                                                 // Ticker Rows
-                                                localTickerItems.map((item, index) => (
+                                                localTickerItems.map((item, index) => {
+                                                    const isUsdEur = isStaticUsdOrEurTickerItem(item);
+                                                    const pair = isUsdEur ? splitTickerBuySellValue(item.value) : null;
+                                                    return (
                                                     <tr key={index} style={{ borderBottom: '1px solid rgba(255,255,255,0.03)' }}>
                                                         <td style={{ padding: '8px', textAlign: 'center', whiteSpace: 'nowrap' }}>
                                                             {canEdit && (
@@ -1338,43 +1341,32 @@ const UserPanel: React.FC = () => {
                                                         </td>
                                                         <td style={panelTdStyle}>
                                                             {canEdit ? (
-                                                                <input type="text" style={{ ...editableInputStyle }} value={item.value}
-                                                                    onChange={(e) => handleTickerChange(index, 'value', e.target.value)}
-                                                                    onFocus={(e) => e.target.style.borderColor = '#D4A731'}
-                                                                    onBlur={(e) => e.target.style.borderColor = 'rgba(255, 255, 255, 0.08)'} />
+                                                                isUsdEur && pair ? (
+                                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                                                        <input
+                                                                            type="text"
+                                                                            placeholder="Alış"
+                                                                            style={{ ...editableInputStyle, width: '84px', color: '#4ADE80' }}
+                                                                            value={pair.buy}
+                                                                            onChange={(e) => handleTickerChange(index, 'value', joinTickerBuySellValue(e.target.value, pair.sell))}
+                                                                        />
+                                                                        <span style={{ color: '#8B97B8', fontWeight: 700 }}>-</span>
+                                                                        <input
+                                                                            type="text"
+                                                                            placeholder="Satış"
+                                                                            style={{ ...editableInputStyle, width: '84px', color: '#F5D56E' }}
+                                                                            value={pair.sell}
+                                                                            onChange={(e) => handleTickerChange(index, 'value', joinTickerBuySellValue(pair.buy, e.target.value))}
+                                                                        />
+                                                                    </div>
+                                                                ) : (
+                                                                    <input type="text" style={{ ...editableInputStyle }} value={item.value}
+                                                                        onChange={(e) => handleTickerChange(index, 'value', e.target.value)}
+                                                                        onFocus={(e) => e.target.style.borderColor = '#D4A731'}
+                                                                        onBlur={(e) => e.target.style.borderColor = 'rgba(255, 255, 255, 0.08)'} />
+                                                                )
                                                             ) : (
                                                                 <span style={{ color: '#F5D56E', fontWeight: 600 }}>{item.value}</span>
-                                                            )}
-                                                        </td>
-                                                        <td style={panelTdStyle}>
-                                                            {canEdit ? (
-                                                                <select
-                                                                    value={item.isUp ? 'up' : 'down'}
-                                                                    onChange={(e) => handleTickerChange(index, 'isUp', e.target.value === 'up')}
-                                                                    style={{
-                                                                        ...editableInputStyle,
-                                                                        width: 'auto',
-                                                                        padding: '6px 8px',
-                                                                        color: item.isUp ? '#4ADE80' : '#F87171',
-                                                                        fontWeight: 700,
-                                                                        background: 'rgba(255, 255, 255, 0.04)',
-                                                                        border: '1px solid rgba(255, 255, 255, 0.08)',
-                                                                        borderRadius: '8px',
-                                                                        appearance: 'none',
-                                                                        cursor: 'pointer',
-                                                                    }}
-                                                                >
-                                                                    <option value="up" style={{ background: '#0a0e1a' }}>Yukarı (▲)</option>
-                                                                    <option value="down" style={{ background: '#0a0e1a' }}>Aşağı (▼)</option>
-                                                                </select>
-                                                            ) : (
-                                                                <span style={{
-                                                                    color: item.isUp ? '#4ADE80' : '#F87171',
-                                                                    fontWeight: 600,
-                                                                    fontSize: '13px'
-                                                                }}>
-                                                                    {item.change}
-                                                                </span>
                                                             )}
                                                         </td>
                                                         {canEdit && (
@@ -1411,7 +1403,8 @@ const UserPanel: React.FC = () => {
                                                             </>
                                                         )}
                                                     </tr>
-                                                ))
+                                                    );
+                                                })
                                             )}
                                         </tbody>
                                     </table>

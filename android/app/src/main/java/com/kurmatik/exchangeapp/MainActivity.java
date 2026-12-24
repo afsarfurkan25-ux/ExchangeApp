@@ -4,6 +4,8 @@ import android.annotation.SuppressLint;
 import android.annotation.TargetApi;
 import android.content.ComponentCallbacks2;
 import android.content.Context;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -32,6 +34,7 @@ import com.getcapacitor.BridgeWebViewClient;
  */
 public class MainActivity extends BridgeActivity {
     private static final String TAG = "KurmatikTV";
+    private static final int DARK_SHOWCASE_BG = Color.parseColor("#0A0E1A");
     private static final long WATCHDOG_INTERVAL_MS = 300_000L; // 5 dakika
     private static final long BACK_EXIT_CONFIRM_WINDOW_MS = 2_500L;
     private static final long[] CRASH_BACKOFF_MS = {500L, 2_000L, 5_000L, 15_000L, 30_000L};
@@ -59,7 +62,7 @@ public class MainActivity extends BridgeActivity {
                 }
                 mainFrameRetryCount = 0;
                 getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                applyImmersiveFullscreen();
+                // Her 5 dakikada WindowInsets sistem çubuğu çağrısı yaparak 100vh zıplaması (git-gel) tetikleme!
                 ensureCpuWakeLock();
                 watchdogHandler.postDelayed(this, WATCHDOG_INTERVAL_MS);
             }
@@ -101,6 +104,7 @@ public class MainActivity extends BridgeActivity {
         // WebView.loadUrl() çağrılmadan ÖNCE JS arayüzünü bağla (soğuk açılışta race condition'ı sıfırlar)
         WebView preLoadWebView = findViewById(com.getcapacitor.android.R.id.webview);
         if (preLoadWebView != null) {
+            preLoadWebView.setBackgroundColor(DARK_SHOWCASE_BG);
             preLoadWebView.getSettings().setJavaScriptEnabled(true);
             if (tvApkUpdater == null) {
                 tvApkUpdater = new TvApkUpdater(this);
@@ -114,7 +118,9 @@ public class MainActivity extends BridgeActivity {
     @Override
     @SuppressWarnings("deprecation")
     protected void onCreate(Bundle savedInstanceState) {
+        getWindow().setBackgroundDrawable(new ColorDrawable(DARK_SHOWCASE_BG));
         super.onCreate(savedInstanceState);
+        getWindow().getDecorView().setBackgroundColor(DARK_SHOWCASE_BG);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true);
@@ -239,17 +245,13 @@ public class MainActivity extends BridgeActivity {
     @SuppressWarnings("deprecation")
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
-        // TRIM_MEMORY_UI_HIDDEN (20) normal ekran gizlenmesidir; yalnızca gerçek bellek baskısında temizle
-        boolean isRunningLow = level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
-                || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL;
-        boolean isBackgroundPressure = level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND;
-
-        if (isRunningLow || isBackgroundPressure) {
+        // Ön planda açık vitrin çalışırken clearCache çağırıp font/görsel kaplamalarını düşürme (git-gel'i önler);
+        // yalnızca uygulama gerçekten arka plana atılmışsa geçici RAM önbelleğini temizle.
+        if (!isActivityResumed && level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
             runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) return;
+                if (isFinishing() || isDestroyed() || isActivityResumed) return;
                 Bridge currentBridge = getBridge();
                 if (currentBridge != null && currentBridge.getWebView() != null) {
-                    Log.i(TAG, "Android TV RAM basıncı (level=" + level + "), geçici WebView RAM önbelleği boşaltılıyor.");
                     currentBridge.getWebView().clearCache(false);
                 }
             });
@@ -263,6 +265,13 @@ public class MainActivity extends BridgeActivity {
 
         final WebView webView = currentBridge.getWebView();
         webView.setKeepScreenOn(true);
+        webView.setBackgroundColor(DARK_SHOWCASE_BG);
+
+        // Android 8.0+ (API 26): İşletim sistemine bu WebView sürecinin ön plan TV vitrini olduğunu bildir;
+        // düşük RAM'li Smart TV'lerde arka plan bellek temizleyicisinin WebView'ı öldürüp beyaz ekrana düşürmesini engeller!
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+        }
 
         if (tvApkUpdater == null) {
             tvApkUpdater = new TvApkUpdater(this);
@@ -317,7 +326,8 @@ public class MainActivity extends BridgeActivity {
                 mainFrameRetryCount++;
 
                 Log.w(TAG, "Ana çerçeve yükleme hatası (kod=" + errCode + "), " + delayMs + "ms sonra yerel vitrin kurtarılıyor...");
-                view.loadUrl("about:blank");
+                // ASLA about:blank yükleyip ekranı beyaza/boşa düşürme; koyu tuval üzerinde doğrudan yerel vitrini yeniden yükle
+                view.setBackgroundColor(DARK_SHOWCASE_BG);
                 watchdogHandler.removeCallbacks(mainFrameReloadRunnable);
                 watchdogHandler.postDelayed(mainFrameReloadRunnable, delayMs);
             }

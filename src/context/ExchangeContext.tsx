@@ -8,6 +8,7 @@ import { hashPasswordBcrypt } from '../utils/validation';
 import {
     validateRateList,
     validateRateRow,
+    validateTickerItemValue,
     calculateMarginedPrice,
     applyMemberIsolationToRates,
     applyZeroMarginHasOnsOverlay,
@@ -16,6 +17,7 @@ import {
     type MemberShopPreferences,
 } from '../utils/priceGuard';
 import { offlineCache } from '../utils/offlineCache';
+import { recordServerEpochSample } from '../utils/turkeyClock';
 import { initAudioUnlockListeners, playPriceUpdateChime, claimNewBatchNotification, markBatchChimeSeenSilently } from '../utils/soundChime';
 
 export interface Rate {
@@ -238,6 +240,82 @@ function stripSensitiveMemberFields(member: Member): Member {
     return { ...member, password: '' };
 }
 
+function areSettingsEqual(a: Settings, b: Settings): boolean {
+    return (
+        a.shopName === b.shopName &&
+        a.scrollingText === b.scrollingText &&
+        a.infoPanelText === b.infoPanelText &&
+        a.isApiMode === b.isApiMode &&
+        a.margin === b.margin &&
+        a.displayFontSize === b.displayFontSize &&
+        (a.qrUrl || '') === (b.qrUrl || '') &&
+        JSON.stringify(a.chartItems ?? null) === JSON.stringify(b.chartItems ?? null)
+    );
+}
+
+function areRateListsEqual(a: Rate[], b: Rate[]): boolean {
+    if (a === b) return true;
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+        const x = a[i];
+        const y = b[i];
+        if (
+            x.id !== y.id ||
+            x.name !== y.name ||
+            x.buy !== y.buy ||
+            x.sell !== y.sell ||
+            x.type !== y.type ||
+            (x.isVisible !== false) !== (y.isVisible !== false) ||
+            Boolean(x.isStale) !== Boolean(y.isStale) ||
+            (x.liveSymbol ?? null) !== (y.liveSymbol ?? null) ||
+            Boolean(x.isManual) !== Boolean(y.isManual) ||
+            (x.marginType ?? null) !== (y.marginType ?? null) ||
+            (x.marginBuy ?? null) !== (y.marginBuy ?? null) ||
+            (x.marginSell ?? null) !== (y.marginSell ?? null)
+        ) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function areTickerListsEqual(a: TickerItem[], b: TickerItem[]): boolean {
+    if (a === b) return true;
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+        const x = a[i];
+        const y = b[i];
+        if (
+            x.id !== y.id ||
+            x.name !== y.name ||
+            x.value !== y.value ||
+            (x.isVisible !== false) !== (y.isVisible !== false) ||
+            (x.liveSymbol ?? null) !== (y.liveSymbol ?? null)
+        ) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function areLiveMarketListsEqual(a: LiveMarketRate[], b: LiveMarketRate[]): boolean {
+    if (a === b) return true;
+    if (a.length !== b.length) return false;
+    const bySymA = new Map(a.map((q) => [q.symbol, q]));
+    for (const y of b) {
+        const x = bySymA.get(y.symbol);
+        if (!x) return false;
+        if (
+            x.bid.toFixed(2) !== y.bid.toFixed(2) ||
+            x.ask.toFixed(2) !== y.ask.toFixed(2) ||
+            Boolean(x.is_stale) !== Boolean(y.is_stale)
+        ) {
+            return false;
+        }
+    }
+    return true;
+}
+
 function buildDefaultMemberPrefs(member: Member, baseSettings: Settings): MemberShopPreferences {
     // Eski sürümden kalan localStorage kaydı varsa tek seferlik devral
     let legacyScrolling = baseSettings.scrollingText;
@@ -367,6 +445,8 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         };
     }, [currentUser, settings, memberPreferences]);
 
+    const prevStableDisplayRatesRef = useRef<Rate[]>(defaultRates);
+
     const displayRates = useMemo<Rate[]>(() => {
         // Sunucudan bozuk veri gelse bile vitrinde NaN / <=0 / alış > satış gösterilmesini kesin engelle,
         // ancak Admin panelindeki ham 'rates' dizisini koru ki geçici hatalı satır kayıtta kalıcı silinmesin (BUG-06).
@@ -376,8 +456,15 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             : applyMemberIsolationToRates(baseValid, memberPreferences).filter((r) => validateRateRow(r).valid);
 
         // Yalnızca HAS ALTIN ve ONS satırları (açıkça isimlendirilmiş veya kilitsiz API modunda) %0 marj ile anlık yansır
-        return applyZeroMarginHasOnsOverlay(isolated, liveMarketRates, settings.isApiMode)
+        const nextDisplay = applyZeroMarginHasOnsOverlay(isolated, liveMarketRates, settings.isApiMode)
             .filter((r) => validateRateRow(r).valid);
+
+        // Fiyat değişikliği yoksa aynı referansı koru — ana tablo ve grafik gereksiz yenilenmesin!
+        if (areRateListsEqual(prevStableDisplayRatesRef.current, nextDisplay)) {
+            return prevStableDisplayRatesRef.current;
+        }
+        prevStableDisplayRatesRef.current = nextDisplay;
+        return nextDisplay;
     }, [currentUser, rates, memberPreferences, liveMarketRates, settings.isApiMode]);
 
     // İlk açılışta veritabanındaki eski manuel batch kimliğini sessizce kaydet ki sayfa yenilemede eski kur için zil çalmasın
@@ -614,10 +701,10 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         const { data, error } = await supabase.from('settings').select('*').limit(1).maybeSingle();
         if (error) {
             console.error('Error fetching settings:', error);
-            setFetchFailed(true);
+            setFetchFailed((prev) => (prev ? prev : true));
             return;
         }
-        setFetchFailed(false);
+        setFetchFailed((prev) => (prev ? false : prev));
         if (data) {
             const loaded: Settings = {
                 shopName: data.shop_name,
@@ -629,7 +716,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 displayFontSize: data.display_font_size || 100,
                 qrUrl: data.qr_url || '',
             };
-            setSettings(loaded);
+            setSettings((prev) => (areSettingsEqual(prev, loaded) ? prev : loaded));
             await offlineCache.saveCore('settings', loaded);
         }
     }, []);
@@ -638,10 +725,10 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         const { data, error } = await supabase.from('rates').select('*').order('order_index');
         if (error) {
             console.error('Error fetching rates:', error);
-            setFetchFailed(true);
+            setFetchFailed((prev) => (prev ? prev : true));
             return;
         }
-        setFetchFailed(false);
+        setFetchFailed((prev) => (prev ? false : prev));
         if (data && data.length > 0) {
             // Admin tarafından kur güncellendiğinde source alanında gelen "manuel:<batchId>" imzasını yakala
             let detectedManualBatchId: string | null = null;
@@ -723,13 +810,16 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     }
                 }
 
-                ratesRef.current = mapped;
-                setRates(mapped);
-                setLastUpdated(new Date(nowIso));
-                const validForCache = mapped.filter((r) => validateRateRow(r).valid);
-                if (validForCache.length > 0) {
-                    await offlineCache.saveCore('rates', validForCache);
-                    await offlineCache.saveCore('lastSyncedAt', nowIso);
+                const didRatesChange = !areRateListsEqual(ratesRef.current, mapped);
+                if (didRatesChange) {
+                    ratesRef.current = mapped;
+                    setRates(mapped);
+                    setLastUpdated(new Date(nowIso));
+                    const validForCache = mapped.filter((r) => validateRateRow(r).valid);
+                    if (validForCache.length > 0) {
+                        await offlineCache.saveCore('rates', validForCache);
+                        await offlineCache.saveCore('lastSyncedAt', nowIso);
+                    }
                 }
             }
         }
@@ -756,7 +846,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     isVisible: t.is_visible !== false,
                     liveSymbol: (t.live_symbol as string | null) ?? null,
                 }));
-                setTickerItems(mapped);
+                setTickerItems((prev) => (areTickerListsEqual(prev, mapped) ? prev : mapped));
                 await offlineCache.saveCore('tickerItems', mapped);
             }
         }
@@ -783,24 +873,33 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
     const lastLiveCacheSaveRef = useRef<number>(0);
 
     const fetchLiveMarketRates = useCallback(async () => {
-        // 1. Birincil Kaynak: Kapalıçarşı HAS ALTIN & ONS %0 Marjlı 3sn Canlı Akış Uç Noktası
+        // 1. Birincil Kaynak: Kapalıçarşı HAS ALTIN & ONS %0 Marjlı 3sn Canlı Akış Uç Noktası (+ Milisaniye Sunucu Saati Senkronu)
         if (!IS_TEST_ENV && typeof fetch === 'function') {
             const controller = new AbortController();
             const timeoutId = setTimeout(() => controller.abort(), 4000);
             try {
+                const reqStartMs = Date.now();
                 const res = await fetch(LIVE_QUOTES_API_URL, {
                     method: 'GET',
                     cache: 'no-store',
                     signal: controller.signal,
                 });
+                const reqEndMs = Date.now();
                 if (res.ok) {
-                    const payload = (await res.json()) as { ok?: boolean; quotes?: Record<string, unknown>[] };
+                    const payload = (await res.json()) as {
+                        ok?: boolean;
+                        serverEpochMs?: number;
+                        quotes?: Record<string, unknown>[];
+                    };
+                    if (typeof payload?.serverEpochMs === 'number' && Number.isFinite(payload.serverEpochMs)) {
+                        recordServerEpochSample(payload.serverEpochMs, (reqStartMs + reqEndMs) / 2);
+                    }
                     if (payload?.ok && Array.isArray(payload.quotes)) {
                         const typed: LiveMarketRate[] = payload.quotes
                             .map(mapLiveRateRow)
                             .filter((r): r is LiveMarketRate => r !== null && (r.symbol === 'HAS' || r.symbol === 'ONS'));
                         if (typed.length > 0) {
-                            setLiveMarketRates(typed);
+                            setLiveMarketRates((prev) => (areLiveMarketListsEqual(prev, typed) ? prev : typed));
                             const nowMs = Date.now();
                             if (nowMs - lastLiveCacheSaveRef.current >= 30_000) {
                                 lastLiveCacheSaveRef.current = nowMs;
@@ -827,7 +926,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             const typed: LiveMarketRate[] = (data as Record<string, unknown>[])
                 .map(mapLiveRateRow)
                 .filter((r): r is LiveMarketRate => r !== null && (IS_TEST_ENV || r.symbol === 'HAS' || r.symbol === 'ONS'));
-            setLiveMarketRates(typed);
+            setLiveMarketRates((prev) => (areLiveMarketListsEqual(prev, typed) ? prev : typed));
             await offlineCache.saveCore('liveMarketRates', typed);
         }
     }, [mapLiveRateRow]);
@@ -867,9 +966,16 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 const dbRows = data as HistoryLog[];
                 const dbIds = new Set(dbRows.map((r) => r.id));
                 const liveOnly = prev.filter((p) => p.source === 'api_otomatik' && String(p.id).startsWith('live-') && !dbIds.has(p.id));
-                return [...liveOnly, ...dbRows]
+                const merged = [...liveOnly, ...dbRows]
                     .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
                     .slice(0, 500);
+                if (
+                    merged.length === prev.length &&
+                    merged.every((m, idx) => m.id === prev[idx]?.id)
+                ) {
+                    return prev;
+                }
+                return merged;
             });
         }
     }, []);
@@ -1410,20 +1516,26 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             return false;
         }
 
+        const sanitizedItems: TickerItem[] = [];
         for (const item of newItems) {
             if (!item.name || !item.name.trim()) {
                 alert('Alt bant ürün adı boş bırakılamaz.');
                 return false;
             }
-            const parsed = parseTurkishPrice(item.value);
-            if (parsed === null || parsed < 0) {
-                alert(`"${item.name}" alt bant değeri geçerli bir pozitif sayı olmalıdır (${item.value}).`);
+            const check = validateTickerItemValue(item);
+            if (!check.valid) {
+                alert(check.error || `"${item.name}" alt bant değeri geçersiz (${item.value}).`);
                 return false;
             }
+            sanitizedItems.push({
+                ...item,
+                name: item.name.trim(),
+                value: check.formattedValue ?? String(item.value).trim(),
+            });
         }
 
         const historyInserts: Record<string, unknown>[] = [];
-        newItems.forEach(newI => {
+        sanitizedItems.forEach(newI => {
             const oldI = tickerItems.find(i => i.id === newI.id || (i.name === newI.name && newI.id === undefined));
             if (oldI && oldI.value !== newI.value) {
                 historyInserts.push({
@@ -1453,7 +1565,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             }
             const existingIds = (existingItems ?? []).map((t: { id: number }) => t.id);
             const existingIdSet = new Set<number>(existingIds);
-            const keptIds = newItems
+            const keptIds = sanitizedItems
                 .map(t => t.id)
                 .filter((id): id is number => id !== undefined && existingIdSet.has(id));
             const idsToDelete = existingIds.filter(id => !keptIds.includes(id));
@@ -1461,7 +1573,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             const existingRows: Record<string, unknown>[] = [];
             const newRows: Record<string, unknown>[] = [];
 
-            newItems.forEach((item, index) => {
+            sanitizedItems.forEach((item, index) => {
                 const payload = {
                     name: item.name.trim(),
                     value: String(item.value).trim(),

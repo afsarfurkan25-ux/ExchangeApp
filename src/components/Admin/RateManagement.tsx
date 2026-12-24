@@ -1,6 +1,11 @@
 import React, { useRef } from 'react';
 import type { Rate, TickerItem } from '../../context/ExchangeContext';
-import { isEmptySellValue } from '../../utils/priceGuard';
+import {
+    isEmptySellValue,
+    isStaticUsdOrEurTickerItem,
+    splitTickerBuySellValue,
+    joinTickerBuySellValue,
+} from '../../utils/priceGuard';
 import { playPriceUpdateChime } from '../../utils/soundChime';
 
 // ─── Shared styles ─────────────────────────────────────────────────────────
@@ -435,7 +440,6 @@ const RateManagement: React.FC<RateManagementProps> = ({
                                             </div>
                                         </div>
                                     </th>
-                                    <th style={{ ...thStyle, color: '#F5D56E', width: '80px' }}>DEĞİŞİM</th>
                                     <th style={{ ...thStyle, textAlign: 'center', color: '#F5D56E', width: '60px' }}>GÖRÜNÜR</th>
                                     <th style={{ ...thStyle, textAlign: 'center', color: '#F5D56E', width: '64px' }} title="Sağ Grafik Barında Göster">GRAFİK</th>
                                     <th style={{ ...thStyle, width: '40px' }}></th>
@@ -497,13 +501,6 @@ const RateManagement: React.FC<RateManagementProps> = ({
                                                 placeholder=""
                                                 onChange={(e) => handleRateChange(index, 'sell', e.target.value)}
                                             />
-                                        </td>
-                                        <td style={{ padding: '12px', fontSize: '13px', fontWeight: 600 }}>
-                                            {rate.sell && rate.sell.trim() !== '' ? (
-                                                <span style={{ color: (parseFloat(rate.change || '0') > 0) ? '#4ADE80' : (parseFloat(rate.change || '0') < 0) ? '#F87171' : '#8B97B8' }}>
-                                                    %{rate.change || '0.00'}
-                                                </span>
-                                            ) : null}
                                         </td>
                                         <td style={{ padding: '12px', textAlign: 'center' }}>
                                             <input
@@ -736,15 +733,16 @@ const RateManagement: React.FC<RateManagementProps> = ({
                             <tr>
                                 <th style={{ ...thStyle, width: '40px' }}></th>
                                 <th style={thStyle}>Ürün Adı</th>
-                                <th style={thStyle}>Değer</th>
-                                <th style={thStyle}>Değişim (%)</th>
-                                <th style={thStyle}>Yön</th>
+                                <th style={thStyle}>Değer / Alış - Satış</th>
                                 <th style={{ ...thStyle, textAlign: 'center', width: '60px' }}>Görünür</th>
                                 <th style={{ ...thStyle, width: '40px' }}></th>
                             </tr>
                         </thead>
                         <tbody>
-                            {localTickerItems.map((item, index) => (
+                            {localTickerItems.map((item, index) => {
+                                const isUsdEur = isStaticUsdOrEurTickerItem(item);
+                                const pair = isUsdEur ? splitTickerBuySellValue(item.value) : null;
+                                return (
                                 <tr key={index}>
                                     <td style={{ padding: '8px', textAlign: 'center', whiteSpace: 'nowrap' }}>
                                         <div style={{ display: 'flex', gap: '8px', justifyContent: 'center' }}>
@@ -766,25 +764,29 @@ const RateManagement: React.FC<RateManagementProps> = ({
                                         <input type="text" style={{ ...inputStyle, padding: '8px 12px' }} value={item.name} onChange={(e) => handleTickerChange(index, 'name', e.target.value)} />
                                     </td>
                                     <td style={{ padding: '12px' }}>
-                                        <input type="text" style={{ ...inputStyle, padding: '8px 12px' }} value={item.value} onChange={(e) => handleTickerChange(index, 'value', e.target.value)} />
-                                    </td>
-                                    <td style={{ padding: '12px' }}>
-                                        <input
-                                            type="text"
-                                            style={{ ...inputStyle, padding: '8px 12px' }}
-                                            value={item.change}
-                                            onChange={(e) => handleTickerChange(index, 'change', e.target.value)}
-                                        />
-                                    </td>
-                                    <td style={{ padding: '12px' }}>
-                                        <select
-                                            style={{ ...inputStyle, padding: '8px 12px', color: item.isUp ? '#4ADE80' : '#F87171', fontWeight: 600, cursor: 'pointer' }}
-                                            value={item.isUp ? 'true' : 'false'}
-                                            onChange={(e) => handleTickerChange(index, 'isUp', e.target.value === 'true')}
-                                        >
-                                            <option value="true" style={{ background: '#0a0e1a', color: '#4ADE80' }}>Yukarı (▲)</option>
-                                            <option value="false" style={{ background: '#0a0e1a', color: '#F87171' }}>Aşağı (▼)</option>
-                                        </select>
+                                        {isUsdEur && pair ? (
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                                <input
+                                                    type="text"
+                                                    aria-label={`${item.name} Alış`}
+                                                    placeholder="Alış (örn: 51.00)"
+                                                    style={{ ...inputStyle, padding: '8px 10px', borderColor: 'rgba(96, 165, 250, 0.35)' }}
+                                                    value={pair.buy}
+                                                    onChange={(e) => handleTickerChange(index, 'value', joinTickerBuySellValue(e.target.value, pair.sell))}
+                                                />
+                                                <span style={{ color: '#8B97B8', fontWeight: 700 }}>-</span>
+                                                <input
+                                                    type="text"
+                                                    aria-label={`${item.name} Satış`}
+                                                    placeholder="Satış (örn: 51.75)"
+                                                    style={{ ...inputStyle, padding: '8px 10px', borderColor: 'rgba(212, 167, 49, 0.4)' }}
+                                                    value={pair.sell}
+                                                    onChange={(e) => handleTickerChange(index, 'value', joinTickerBuySellValue(pair.buy, e.target.value))}
+                                                />
+                                            </div>
+                                        ) : (
+                                            <input type="text" style={{ ...inputStyle, padding: '8px 12px' }} value={item.value} onChange={(e) => handleTickerChange(index, 'value', e.target.value)} />
+                                        )}
                                     </td>
                                     <td style={{ padding: '12px', textAlign: 'center' }}>
                                         <input type="checkbox" checked={item.isVisible !== false} onChange={() => handleToggleTickerItemVisibility(index)} style={{ width: '18px', height: '18px', cursor: 'pointer', accentColor: '#D4A731' }} />
@@ -797,7 +799,8 @@ const RateManagement: React.FC<RateManagementProps> = ({
                                         >🗑</button>
                                     </td>
                                 </tr>
-                            ))}
+                                );
+                            })}
                         </tbody>
                     </table>
                 </div>
