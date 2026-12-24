@@ -4,7 +4,7 @@ import { normalizeRow, normalizeBatch } from '../../ingestion/src/normalize.js';
 // @ts-expect-error ESM ingestion module imported for verification
 import { Registry } from '../../ingestion/src/registry.js';
 // @ts-expect-error ESM ingestion module imported for verification
-import { salvageTruncgilPayload } from '../../ingestion/src/sources/kapalicarsiHasOns.js';
+import { parseTrNumber, salvageTruncgilPayload } from '../../ingestion/src/sources/kapalicarsiHasOns.js';
 
 describe('Ingestion Veri Doğrulama, Anomali Engelleme ve Bayatlık (Stale) Koruması', () => {
     it('Geçerli ham piyasa verisini doğru kanonik sembole dönüştürür', () => {
@@ -97,5 +97,13 @@ describe('Ingestion Veri Doğrulama, Anomali Engelleme ve Bayatlık (Stale) Koru
         expect(salvaged.ons.Selling).toBe('3.643,50');
         expect(salvaged['gram-has-altin'].Buying).toBe('6.018,40');
         expect(salvaged['gram-has-altin'].Selling).toBe('6.024,90');
+    });
+
+    it('parseTrNumber virgüllü, noktalı ve binlik nokta gruplu Türkçe tam sayıları hatasız ayrıştırır', () => {
+        expect(parseTrNumber('6.018,40')).toBe(6018.4);
+        expect(parseTrNumber('51,65')).toBe(51.65);
+        expect(parseTrNumber('3645.45')).toBe(3645.45);
+        expect(parseTrNumber('6.025')).toBe(6025);
+        expect(parseTrNumber('109.980')).toBe(109980);
     });
 });

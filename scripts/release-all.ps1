@@ -41,7 +41,7 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     $targetCode = if ($Version -ne $currentVersion) { $currentCode + 1 } else { $currentCode }
     Write-Host "[1/6] Surum guncelleniyor: v$currentVersion (code=$currentCode) -> v$targetVersion (code=$targetCode)" -ForegroundColor Green
 
-    $pkgUpdated = [regex]::Replace($pkgText, '"version"\s*:\s*"[^"]+"', "`"version`": `"$targetVersion`"")
+    $pkgUpdated = ([regex]'"version"\s*:\s*"[^"]+"').Replace($pkgText, "`"version`": `"$targetVersion`"", 1)
     [System.IO.File]::WriteAllText($pkgPath, $pkgUpdated, $utf8NoBom)
 
     $gradleUpdated = [regex]::Replace($gradleText, 'versionCode\s+\d+', "versionCode $targetCode")

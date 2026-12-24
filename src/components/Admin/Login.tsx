@@ -20,6 +20,18 @@ const Login: React.FC = () => {
     // Forgot Password Info Modal State (Yerel Sunucu / Yönetim Paneli Şifre Sıfırlama)
     const [showForgotPw, setShowForgotPw] = useState(false);
 
+    useEffect(() => {
+        if (!showForgotPw) return;
+        const handleEsc = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                setShowForgotPw(false);
+            }
+        };
+        window.addEventListener('keydown', handleEsc);
+        return () => window.removeEventListener('keydown', handleEsc);
+    }, [showForgotPw]);
+
     const navigate = useNavigate();
     const { currentUser, isAuthChecking, authenticateUser } = useExchange();
 
@@ -99,8 +111,7 @@ const Login: React.FC = () => {
 
             <div className="auth-card" style={{
                 position: 'relative',
-                background: 'rgba(20, 28, 50, 0.8)',
-                backdropFilter: 'blur(10px)',
+                background: 'rgba(20, 28, 50, 0.94)',
                 padding: '48px 40px',
                 borderRadius: '20px',
                 border: '1px solid rgba(212, 167, 49, 0.2)',
@@ -343,11 +354,11 @@ const Login: React.FC = () => {
                     role="dialog"
                     aria-modal="true"
                     aria-labelledby="forgot-pw-title"
+                    onClick={() => setShowForgotPw(false)}
                     style={{
                         position: 'fixed',
                         top: 0, left: 0, right: 0, bottom: 0,
-                        background: 'rgba(0,0,0,0.8)',
-                        backdropFilter: 'blur(4px)',
+                        background: 'rgba(0,0,0,0.85)',
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
@@ -355,7 +366,7 @@ const Login: React.FC = () => {
                         zIndex: 100
                     }}
                 >
-                    <div className="auth-modal-card" style={{
+                    <div className="auth-modal-card" onClick={(e) => e.stopPropagation()} style={{
                         background: '#141C32',
                         padding: '40px',
                         borderRadius: '24px',

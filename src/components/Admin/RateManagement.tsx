@@ -8,6 +8,7 @@ import {
     DEFAULT_RIGHT_PANEL_WIDTH,
     DEFAULT_PRODUCT_COL_WIDTH,
     DEFAULT_QR_URL,
+    clampDisplayFontSize,
 } from '../../utils/priceGuard';
 import { playPriceUpdateChime } from '../../utils/soundChime';
 
@@ -338,7 +339,7 @@ const RateManagement: React.FC<RateManagementProps> = ({
                                 <button
                                     type="button"
                                     onClick={() => {
-                                        const newVal = Math.max(50, localFontSize - 5);
+                                        const newVal = clampDisplayFontSize(localFontSize - 5);
                                         setLocalFontSize(newVal);
                                         markSettingsDirty();
                                     }}
@@ -347,7 +348,7 @@ const RateManagement: React.FC<RateManagementProps> = ({
                                 <button
                                     type="button"
                                     onClick={() => {
-                                        const newVal = Math.min(200, localFontSize + 5);
+                                        const newVal = clampDisplayFontSize(localFontSize + 5);
                                         setLocalFontSize(newVal);
                                         markSettingsDirty();
                                     }}

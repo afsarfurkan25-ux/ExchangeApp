@@ -638,15 +638,11 @@ public class TvApkUpdater {
 
     /**
      * Ana iş parçacığını CountDownLatch ile bloklamadan (ANR/kilitlenme sıfır) son doğrulanmış
-     * ana çerçeve adresini kontrol eder.
+     * ana çerçeve adresinin kesinlikle yerel vitrin (localhost) olduğunu doğrular.
      */
     private boolean isTrustedLocalWebViewOrigin() {
         if (attachedWebView == null) return false;
-        String url = lastMainFrameUrl;
-        return url == null
-                || url.startsWith("https://localhost")
-                || url.startsWith("http://localhost")
-                || url.startsWith("capacitor://localhost");
+        return MainActivity.isTrustedShowcaseUrl(lastMainFrameUrl);
     }
 
     private static String bytesToHex(byte[] bytes) {

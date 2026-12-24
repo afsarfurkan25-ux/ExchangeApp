@@ -27,6 +27,7 @@ const mockSignInWithPassword = vi.fn().mockResolvedValue({ data: { user: null, s
 const mockSignUp = vi.fn().mockResolvedValue({ data: { user: null }, error: null });
 const mockMembersInsert = vi.fn();
 const mockMemberLookupRow = { current: null as Record<string, unknown> | null };
+const mockRatesRows = { current: null as Record<string, unknown>[] | null };
 const mockMemberSettingsResult = { current: { data: [{ member_id: '1' }] as unknown[], error: null as { code?: string; message?: string } | null } };
 
 vi.mock('../../supabaseClient', () => {
@@ -61,6 +62,9 @@ vi.mock('../../supabaseClient', () => {
             then: (resolve: (val: { data: unknown[]; error: { code?: string; message?: string } | null }) => void) => {
                 if (table === 'member_settings') {
                     return resolve(mockMemberSettingsResult.current);
+                }
+                if (table === 'rates' && mockRatesRows.current) {
+                    return resolve({ data: mockRatesRows.current, error: null });
                 }
                 return resolve({ data: [{ id: 1 }], error: null });
             },
@@ -177,6 +181,7 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
         mockSignInWithPassword.mockReset();
         mockSignInWithPassword.mockResolvedValue({ data: { user: null, session: null }, error: null });
         mockMemberLookupRow.current = null;
+        mockRatesRows.current = null;
         mockMemberSettingsResult.current = { data: [{ member_id: '1' }], error: null };
         vi.spyOn(window, 'alert').mockImplementation(() => {});
     });
@@ -1390,5 +1395,81 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
 
         expect(updateMembersSpy).toHaveBeenCalledTimes(1);
         expect(updateRatesSpy).not.toHaveBeenCalled();
+    });
+
+    it('Login "Şifremi Unuttum" penceresi Android TV kumandası Geri (Escape) tuşu ve arka plan tıklamasıyla kilitlenmeden kapanır', () => {
+        const ctx = createMockContext();
+        renderWithProviders(<Login />, ctx);
+
+        fireEvent.click(screen.getByRole('button', { name: /Şifremi unuttum/i }));
+        expect(screen.getByRole('dialog')).toBeInTheDocument();
+
+        fireEvent.keyDown(window, { key: 'Escape' });
+        expect(screen.queryByRole('dialog')).toBeNull();
+    });
+
+    it('updateMemberPreferences satış fiyatı boş (18/14 Ayar) satırlarda negatif alış marjını reddeder ve geçerli özel alış fiyatını kabul eder', async () => {
+        const savedMember: Member = {
+            id: '33333333-3333-3333-3333-333333333333',
+            name: 'Test Üye',
+            username: 'testuye',
+            password: '',
+            role: 'Üye',
+            status: 'Aktif',
+            shopName: 'TEST SARRAFİYE',
+        };
+        localStorage.setItem('currentUser', JSON.stringify(savedMember));
+        localStorage.setItem('kurmatik_session_persistent', 'true');
+        sessionStorage.setItem('kurmatik_tab_alive', '1');
+        mockGetSession.mockResolvedValueOnce({ data: { session: { access_token: 'valid-member-jwt' } }, error: null });
+        mockMemberLookupRow.current = { ...savedMember };
+        mockRatesRows.current = [
+            { id: 3, name: '18 Ayar', buy: '3900.00', sell: null, type: 'gold', is_visible: true },
+        ];
+        mockMemberSettingsResult.current = { data: [{ member_id: savedMember.id }], error: null };
+
+        const box = { ctx: null as ExchangeContextType | null };
+        const MemberPrefProbe: React.FC = () => {
+            const ctx = useExchange();
+            React.useEffect(() => {
+                box.ctx = ctx;
+            }, [ctx]);
+            return <div data-testid="pref-user">{ctx.currentUser?.username || 'none'}</div>;
+        };
+
+        render(
+            <ExchangeProvider>
+                <MemberPrefProbe />
+            </ExchangeProvider>
+        );
+
+        await waitFor(() => {
+            expect(screen.getByTestId('pref-user').textContent).toBe('testuye');
+        });
+
+        // 1. Aşırı sabit TL alış marjı (ör. 5000 TL) fiyatı negatif yaptığı için reddedilmeli
+        let badMarginRes: { ok: boolean; error?: string } = { ok: true };
+        await act(async () => {
+            badMarginRes = await box.ctx!.updateMemberPreferences({
+                marginType: 'amount',
+                marginBuy: 5000,
+                marginSell: 0,
+            });
+        });
+        expect(badMarginRes.ok).toBe(false);
+
+        // 2. Satışı boş bırakılmış özel satır alış fiyatı (customBuy: '2400.00', customSell tanımsız) sıfır hatayla kabul edilmeli
+        let validOverrideRes: { ok: boolean; error?: string } = { ok: false };
+        await act(async () => {
+            validOverrideRes = await box.ctx!.updateMemberPreferences({
+                marginType: 'percent',
+                marginBuy: 0,
+                marginSell: 0,
+                rateOverrides: {
+                    '18 Ayar': { customBuy: '2400.00', customSell: '' },
+                },
+            });
+        });
+        expect(validOverrideRes.ok).toBe(true);
     });
 });

@@ -52,19 +52,20 @@ const StaticClockDialFace = React.memo(() => (
 ));
 
 // 7/24 Stabilizasyon: Chromium <88 (Android 8-10 TV WebView) sürümlerinde aspectRatio eksikliğinden
-// kaynaklanan tam genişlik beyaz kutu flaşını önlemek için QR beyaz çerçevesini doğrudan SVG içine gömer!
+// kaynaklanan tam genişlik beyaz kutu flaşını önler; #F8FAFC yumuşak kırık beyaz zemin (>16:1 kontrast)
+// agresif dinamik arka aydınlatmalı TV panellerinde parlaklık çökmesini (kararma) sıfırlar!
 const FrozenQrCodeMatrix = React.memo(({ value }: { value: string }) => (
     <svg
         viewBox="0 0 280 280"
         preserveAspectRatio="xMidYMid meet"
         style={{ width: '100%', height: '100%', display: 'block' }}
     >
-        <rect x="0" y="0" width="280" height="280" rx="14" ry="14" fill="#ffffff" />
+        <rect x="0" y="0" width="280" height="280" rx="14" ry="14" fill="#F8FAFC" />
         <g transform="translate(12, 12)">
             <QRCodeSVG
                 value={value}
                 size={256}
-                bgColor="#ffffff"
+                bgColor="#F8FAFC"
                 fgColor="#000000"
                 level="M"
                 includeMargin={false}
@@ -89,6 +90,7 @@ const Clock: React.FC = () => {
 const ClockView: React.FC<{ qrUrl?: string }> = React.memo(({ qrUrl }) => {
     const [nowMs, setNowMs] = useState<number>(() => getSyncedNowMs());
     const [showingClock, setShowingClock] = useState(true);
+    const isNativeTv = typeof window !== 'undefined' && Boolean(window.KurmatikAndroidUpdater);
 
     // Tüm kullanıcılar için varsayılan QR adresi https://www.kurmatik.net; manuel değiştirildiğinde özel link gösterilir (SEC-09)
     const rawQr = normalizeQrUrl(qrUrl, true);
@@ -147,13 +149,17 @@ const ClockView: React.FC<{ qrUrl?: string }> = React.memo(({ qrUrl }) => {
             overflow: 'hidden',
             boxSizing: 'border-box',
         }}>
-            {/* Clock View — Sabit position:absolute (30sn geçişinde relative<->absolute düzen sıçraması/beyaz flaş sıfır!) */}
+            {/* Clock View — Sabit position:absolute (Chromium 60+ uyumlu top/right/bottom/left:0; TV'de FBO katman sıçramasız geçiş) */}
             <div className="clock-inner-scale" style={{
-                transition: 'opacity 0.4s ease-in-out',
+                transition: isNativeTv ? 'none' : 'opacity 0.4s ease-in-out',
                 opacity: effectiveShowClock ? 1 : 0,
+                visibility: isNativeTv ? (effectiveShowClock ? 'visible' : 'hidden') : 'visible',
                 position: 'absolute',
-                inset: 0,
-                padding: 'clamp(4px, 0.65vh, 7px)',
+                top: 0,
+                right: 0,
+                bottom: 0,
+                left: 0,
+                padding: '6px',
                 boxSizing: 'border-box',
                 display: 'flex',
                 flexDirection: 'column',
@@ -255,11 +261,15 @@ const ClockView: React.FC<{ qrUrl?: string }> = React.memo(({ qrUrl }) => {
             {/* QR Code View — Sabit position:absolute ve saf SVG ölçekleme ile her WebView sürümünde sıfır taşma */}
             {hasValidQr && (
                 <div className="clock-qr-view" style={{
-                    transition: 'opacity 0.4s ease-in-out',
+                    transition: isNativeTv ? 'none' : 'opacity 0.4s ease-in-out',
                     opacity: effectiveShowClock ? 0 : 1,
+                    visibility: isNativeTv ? (effectiveShowClock ? 'hidden' : 'visible') : 'visible',
                     position: 'absolute',
-                    inset: 0,
-                    padding: 'clamp(4px, 0.65vh, 7px)',
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                    left: 0,
+                    padding: '6px',
                     boxSizing: 'border-box',
                     width: '100%',
                     height: '100%',

@@ -450,11 +450,10 @@ const DisplayScreenCore: React.FC<{ core: ShowcaseCoreValue }> = React.memo(({ c
         {/* Right: Info Panel — Genişliği hem sürükle-bırak hem de ayar çubuğuyla dinamik olarak ayarlanabilir */}
         <div className={`info-panel-wrapper ${isInfoPanelOpen ? 'open' : ''}`} style={{
           ['--right-panel-vw' as string]: `${effectiveRightPanelWidth}vw`,
-          width: `clamp(220px, ${effectiveRightPanelWidth}vw, 720px)`,
           flexShrink: 0,
           display: 'flex',
           flexDirection: 'column',
-          gap: 'clamp(5px, 0.85vh, 9px)',
+          gap: '6px',
           height: '100%',
           minHeight: 0,
         }}>
@@ -572,10 +571,9 @@ const DisplayScreenCore: React.FC<{ core: ShowcaseCoreValue }> = React.memo(({ c
           </div>
 
           {/* 4. Küçültülmüş ve İçinde Bulunduğu Kareye Boşluksuz Tam Oturan Saat & QR Kutusu */}
-          <div style={{
+          <div className="clock-slot-box" style={{
             flexShrink: 0,
             width: '100%',
-            height: `clamp(136px, min(23.5vh, calc(${effectiveRightPanelWidth}vw * 0.85)), 256px)`,
             display: 'flex',
             flexDirection: 'column',
           }}>

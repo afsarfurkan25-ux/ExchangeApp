@@ -1,7 +1,18 @@
 import React, { useState, useEffect } from 'react';
 import { useExchange } from '../../hooks/useExchange';
 import type { Rate, TickerItem } from '../../context/ExchangeContext';
-import { parseTurkishPrice, detectSuspiciousPriceDrops, isStaticUsdOrEurTickerItem, splitTickerBuySellValue, joinTickerBuySellValue, formatRatesForEditor, DEFAULT_QR_URL } from '../../utils/priceGuard';
+import {
+    parseTurkishPrice,
+    detectSuspiciousPriceDrops,
+    isStaticUsdOrEurTickerItem,
+    splitTickerBuySellValue,
+    joinTickerBuySellValue,
+    formatRatesForEditor,
+    DEFAULT_QR_URL,
+    clampDisplayFontSize,
+    validateTickerItemValue,
+    isEmptySellValue,
+} from '../../utils/priceGuard';
 import KarHesaplama from '../Admin/KarHesaplama';
 import HistoryPanel from '../Admin/HistoryPanel';
 import NotificationBell from '../Shared/NotificationBell';
@@ -80,6 +91,18 @@ const UserPanel: React.FC = () => {
     const [localMarginSell, setLocalMarginSell] = useState<string>(String(memberPreferences?.marginSell ?? 0));
     const [localTickerItems, setLocalTickerItems] = useState(tickerItems);
     const [showAnnouncementsPopup, setShowAnnouncementsPopup] = useState(false);
+
+    useEffect(() => {
+        if (!showAnnouncementsPopup) return;
+        const handleEsc = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                setShowAnnouncementsPopup(false);
+            }
+        };
+        window.addEventListener('keydown', handleEsc);
+        return () => window.removeEventListener('keydown', handleEsc);
+    }, [showAnnouncementsPopup]);
 
     // Piyasa verisi live_rates tablosundan realtime geliyor
     const validMarketTimestamps = liveMarketRates
@@ -323,7 +346,44 @@ const UserPanel: React.FC = () => {
 
     const handleSaveRates = async () => {
         if (!canEdit) return;
-        const dropWarnings = detectSuspiciousPriceDrops(localRates, rates);
+        for (const item of localTickerItems) {
+            if (!item.name || !item.name.trim()) {
+                alert('Alt bant ürün adı boş bırakılamaz.');
+                return;
+            }
+            const tCheck = validateTickerItemValue(item);
+            if (!tCheck.valid) {
+                alert(tCheck.error || `"${item.name}" alt bant değeri geçersiz (${item.value}).`);
+                return;
+            }
+        }
+        const calculatedRates = localRates.map((newRate) => {
+            const oldRate = rates.find((r) => r.id === newRate.id);
+            let change = newRate.change || '0.00';
+            if (oldRate) {
+                if (!isEmptySellValue(newRate.sell) && !isEmptySellValue(oldRate.sell)) {
+                    const oldSell = parseTurkishPrice(oldRate.sell) ?? 0;
+                    const newSell = parseTurkishPrice(newRate.sell) ?? 0;
+                    if (oldSell !== newSell && oldSell !== 0) {
+                        change = (((newSell - oldSell) / oldSell) * 100).toFixed(2);
+                    } else {
+                        change = oldRate.change || '0.00';
+                    }
+                } else {
+                    const oldBuy = parseTurkishPrice(oldRate.buy) ?? 0;
+                    const newBuy = parseTurkishPrice(newRate.buy) ?? 0;
+                    if (oldBuy !== newBuy && oldBuy !== 0) {
+                        change = (((newBuy - oldBuy) / oldBuy) * 100).toFixed(2);
+                    } else if (isEmptySellValue(newRate.sell) !== isEmptySellValue(oldRate.sell)) {
+                        change = '0.00';
+                    } else {
+                        change = oldRate.change || '0.00';
+                    }
+                }
+            }
+            return { ...newRate, change };
+        });
+        const dropWarnings = detectSuspiciousPriceDrops(calculatedRates, rates);
         if (dropWarnings.length > 0) {
             const confirmed = window.confirm(
                 '⚠️ ŞÜPHELİ FİYAT / BİNLİK NOKTA UYARISI:\n\n• ' +
@@ -332,7 +392,7 @@ const UserPanel: React.FC = () => {
             );
             if (!confirmed) return;
         }
-        const ok = await updateRates(localRates);
+        const ok = await updateRates(calculatedRates);
         if (ok) {
             const tickerOk = await updateTickerItems(localTickerItems);
             if (!tickerOk) return;
@@ -344,7 +404,7 @@ const UserPanel: React.FC = () => {
     const handleSaveSettings = async () => {
         if (!currentUser?.name) return;
 
-        const clampedFont = Math.max(70, Math.min(150, Number(localFontSize) || 100));
+        const clampedFont = clampDisplayFontSize(localFontSize);
 
         // Admin veya Yönetici /panel üzerinden genel ayar kaydettiğinde merkez ayarları güncelle (BUG-07)
         if (canEdit) {
@@ -1738,19 +1798,24 @@ const UserPanel: React.FC = () => {
 
             {/* Announcements Popup */}
             {showAnnouncementsPopup && (
-                <div style={{
-                    position: 'fixed',
-                    top: 0, left: 0, right: 0, bottom: 0,
-                    background: 'rgba(5, 8, 15, 0.85)',
-                    backdropFilter: 'blur(10px)',
-                    zIndex: 9999,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    padding: '24px',
-                    animation: 'fadeIn 0.2s ease'
-                }}>
-                    <div style={{
+                <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label="Duyuru Yönetimi"
+                    onClick={() => setShowAnnouncementsPopup(false)}
+                    style={{
+                        position: 'fixed',
+                        top: 0, left: 0, right: 0, bottom: 0,
+                        background: 'rgba(5, 8, 15, 0.92)',
+                        zIndex: 9999,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        padding: '24px',
+                        animation: 'fadeIn 0.2s ease'
+                    }}
+                >
+                    <div onClick={(e) => e.stopPropagation()} style={{
                         background: '#0B0F19',
                         border: '1px solid rgba(212, 167, 49, 0.2)',
                         borderRadius: '16px',

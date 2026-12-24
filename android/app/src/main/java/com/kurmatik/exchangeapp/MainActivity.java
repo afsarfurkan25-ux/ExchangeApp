@@ -5,8 +5,10 @@ import android.annotation.TargetApi;
 import android.content.ComponentCallbacks2;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -14,7 +16,6 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.util.Log;
-import android.view.Display;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -38,41 +39,46 @@ import com.getcapacitor.BridgeWebChromeClient;
 import com.getcapacitor.BridgeWebViewClient;
 
 /**
- * Kurmatik Exchange — Android TV 7/24 Kesintisiz Vitrin & HDMI Sinyal Koruma Motoru
+ * Kurmatik Exchange — Android TV 7/24 Kesintisiz Vitrin & Sinyal Koruma Motoru
  *
- * Beyaz-siyah ekran ve görüntü kaybına karşı 5 katmanlı donanım koruması:
- * 1. HDMI Yenileme Hızı Kilidi (lockHdmiDisplayMode): 0-1Hz saat ile 60Hz animasyon geçişlerinde
- *    Android TV "Match Content Frame Rate" özelliğinin HDMI sinyalini 1-3 sn kesmesini (siyah ekran) önler.
- * 2. Koyu Lacivert (#0A0E1A) Kurtarma Perdesi (recoveryCurtainView): İlk açılışta ve WebView alt süreci
- *    yenilendiğinde yalnızca gerçek DOM pikselleri çizildiğinde (onPageCommitVisible) kalkar; tek kare bile
- *    beyaz/bozuk tampon görünmez.
- * 3. Activity.recreate() YERİNE Yerinde (In-Place) WebView Kurtarma: WebView renderer çökerse veya
- *    arka planda Android System WebView güncellenirse pencereyi/HDMI yüzeyini yıkmadan yeni WebView takar.
- * 4. Yazılımsal Çizim Yedeği (LAYER_TYPE_SOFTWARE): Arızalı TV GPU sürücüsü >=2 kez çökerse donanım
- *    ivmesini otomatik devre dışı bırakıp 7/24 kesintisiz yazılımsal çizime geçer.
- * 5. DOM Kalp Atışı (Heartbeat): 5 dakikada bir #root ağacının canlı olduğunu doğrular.
+ * Beyaz-siyah ekran ve görüntü kaybına karşı doğrulanmış donanım kalkanları:
+ * 1. Doğal HDMI EDID Koruması: Pencere üzerinde yapay yenileme hızı (preferredRefreshRate / modeId)
+ *    zorlaması yapılmaz; sabah şalter açılışında veya TV kumandadan kapatılıp açıldığında (HDMI hotplug)
+ *    EDID el sıkışması kesintisiz korunur.
+ * 2. Güvenilir Origin Kilitli Koyu Perde (#0A0E1A recoveryCurtainView): about:blank veya geçici
+ *    chrome-error:// geçişlerinde perde ASLA erken açılmaz; yalnızca gerçek vitrin (https://localhost)
+ *    hatasız çizildiğinde kalkar.
+ * 3. Yerinde (In-Place) Ölü-Yüzeysiz WebView Kurtarma: onRenderProcessGone anında ölü (beyaz) WebView
+ *    yüzeyini hemen söküp imha eder; Google Play arka planda Android System WebView güncellerken
+ *    new WebView() geçici hata fırlatsa bile 3 sn aralıkla otomatik yeniden dener.
+ * 4. 8 sn Zaman Aşımlı DOM Kalp Atışı: Hem boş #root ağacını hem de kilitlenmiş JS iş parçacığını yakalar.
  */
 public class MainActivity extends BridgeActivity {
     private static final String TAG = "KurmatikTV";
     private static final int DARK_SHOWCASE_BG = Color.parseColor("#0A0E1A");
     private static final long WATCHDOG_INTERVAL_MS = 300_000L; // 5 dakika
-    private static final long CURTAIN_FAILSAFE_MS = 2_600L;
+    private static final long CURTAIN_FAILSAFE_MS = 12_000L;
+    private static final long HEARTBEAT_CALLBACK_TIMEOUT_MS = 8_000L;
     private static final long BACK_EXIT_CONFIRM_WINDOW_MS = 2_500L;
     private static final long[] CRASH_BACKOFF_MS = {400L, 1_500L, 4_000L, 10_000L, 25_000L};
 
     private static int consecutiveCrashCount = 0;
     private static long lastCrashElapsedMs = 0L;
-    private static volatile boolean forceSoftwareLayer = false;
 
     private PowerManager.WakeLock cpuWakeLock;
     private TvApkUpdater tvApkUpdater;
     private WebView activeWebView;
+    private boolean bridgeWebViewReplaced = false;
+    private ViewGroup cachedWebViewParent;
+    private ViewGroup.LayoutParams cachedWebViewLayoutParams;
+    private int cachedWebViewIndex = 0;
     private View recoveryCurtainView;
     private final Handler watchdogHandler = new Handler(Looper.getMainLooper());
     private boolean crashGuardAttached = false;
     private boolean isActivityResumed = false;
     private boolean needsWebViewRecoveryOnResume = false;
     private volatile boolean initialLoadCompleted = false;
+    private volatile boolean mainFrameErrorPending = false;
     private int mainFrameRetryCount = 0;
     private int emptyDomStrikeCount = 0;
     private long lastRootBackPressElapsedMs = 0L;
@@ -80,7 +86,23 @@ public class MainActivity extends BridgeActivity {
     private final Runnable hideCurtainFailsafeRunnable = new Runnable() {
         @Override
         public void run() {
-            hideRecoveryCurtain();
+            // Arka planda halen aktif bir kurtarma veya hata yeniden yüklemesi bekliyorsa perdeyi erken kaldırma!
+            if (activeWebView != null && !mainFrameErrorPending) {
+                hideRecoveryCurtain();
+            }
+        }
+    };
+
+    private final Runnable domHeartbeatTimeoutRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (isFinishing() || isDestroyed() || !isActivityResumed) return;
+            emptyDomStrikeCount++;
+            Log.w(TAG, "DOM kalp atışı 8 sn içinde yanıt vermedi (JS donması şüphesi, strike=" + emptyDomStrikeCount + ")");
+            if (emptyDomStrikeCount >= 2) {
+                emptyDomStrikeCount = 0;
+                recoverWebViewInPlace();
+            }
         }
     };
 
@@ -120,17 +142,38 @@ public class MainActivity extends BridgeActivity {
             if (wv != null) {
                 wv.setBackgroundColor(DARK_SHOWCASE_BG);
                 wv.loadUrl(resolveLocalAppUrl());
+            } else {
+                recoverWebViewInPlace();
             }
         }
     };
+
+    static boolean isTrustedShowcaseUrl(String url) {
+        if (url == null || url.isEmpty()) return false;
+        try {
+            Uri uri = Uri.parse(url);
+            String scheme = uri.getScheme();
+            String host = uri.getHost();
+            if (scheme == null || host == null) return false;
+            boolean validScheme = "https".equalsIgnoreCase(scheme)
+                    || "http".equalsIgnoreCase(scheme)
+                    || "capacitor".equalsIgnoreCase(scheme);
+            return validScheme && "localhost".equalsIgnoreCase(host);
+        } catch (Exception e) {
+            return false;
+        }
+    }
 
     private WebView getActiveWebView() {
         if (activeWebView != null) {
             return activeWebView;
         }
-        Bridge currentBridge = getBridge();
-        if (currentBridge != null && currentBridge.getWebView() != null) {
-            activeWebView = currentBridge.getWebView();
+        // Ölü başlangıç WebView'ı bir kez söküldükten sonra Bridge içindeki eski referansa ASLA geri dönme!
+        if (!bridgeWebViewReplaced) {
+            Bridge currentBridge = getBridge();
+            if (currentBridge != null && currentBridge.getWebView() != null) {
+                activeWebView = currentBridge.getWebView();
+            }
         }
         return activeWebView;
     }
@@ -149,12 +192,26 @@ public class MainActivity extends BridgeActivity {
         return "https://localhost";
     }
 
+    private void cacheParentSlotIfAvailable(WebView view) {
+        if (view == null) return;
+        if (view.getLayoutParams() != null) {
+            cachedWebViewLayoutParams = view.getLayoutParams();
+        }
+        if (view.getParent() instanceof ViewGroup) {
+            ViewGroup parent = (ViewGroup) view.getParent();
+            parent.setBackgroundColor(DARK_SHOWCASE_BG);
+            cachedWebViewParent = parent;
+            cachedWebViewIndex = Math.max(0, parent.indexOfChild(view));
+        }
+    }
+
     @Override
     @SuppressLint("SetJavaScriptEnabled")
     protected void load() {
         WebView preLoadWebView = findViewById(com.getcapacitor.android.R.id.webview);
         if (preLoadWebView != null) {
             activeWebView = preLoadWebView;
+            cacheParentSlotIfAvailable(preLoadWebView);
             configureWebViewSurface(preLoadWebView);
             preLoadWebView.getSettings().setJavaScriptEnabled(true);
             if (tvApkUpdater == null) {
@@ -178,8 +235,7 @@ public class MainActivity extends BridgeActivity {
         getWindow().getDecorView().setBackgroundColor(DARK_SHOWCASE_BG);
 
         installRecoveryCurtain();
-        showRecoveryCurtain();
-        lockHdmiDisplayMode();
+        showRecoveryCurtain(0L);
 
         boolean isBootLaunch = isBootLaunchIntent(getIntent());
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
@@ -223,54 +279,13 @@ public class MainActivity extends BridgeActivity {
         return intent != null && intent.getBooleanExtra(BootReceiver.EXTRA_BOOT_LAUNCH, false);
     }
 
-    /**
-     * Android TV'lerde 1Hz saat ile 60Hz kayan yazı/animasyon arasında geçiş olurken
-     * işletim sisteminin HDMI yenileme hızını (50Hz <-> 60Hz <-> 24Hz) değiştirip TV ekranında
-     * 1-3 saniyelik siyah "Sinyal Yok / Görüntü Kaybı" oluşturmasını engeller.
-     */
-    @SuppressWarnings("deprecation")
-    private void lockHdmiDisplayMode() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
-        try {
-            Display display = null;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                display = getDisplay();
-            }
-            if (display == null) {
-                WindowManager wm = getWindowManager();
-                if (wm != null) {
-                    display = wm.getDefaultDisplay();
-                }
-            }
-            if (display == null) return;
-
-            Display.Mode currentMode = display.getMode();
-            if (currentMode != null) {
-                WindowManager.LayoutParams params = getWindow().getAttributes();
-                boolean updated = false;
-                if (params.preferredDisplayModeId != currentMode.getModeId()) {
-                    params.preferredDisplayModeId = currentMode.getModeId();
-                    updated = true;
-                }
-                if (params.preferredRefreshRate != currentMode.getRefreshRate()) {
-                    params.preferredRefreshRate = currentMode.getRefreshRate();
-                    updated = true;
-                }
-                if (updated) {
-                    getWindow().setAttributes(params);
-                }
-            }
-        } catch (Exception e) {
-            Log.w(TAG, "HDMI ekran modu sabitlenemedi: " + e.getMessage());
-        }
-    }
-
     private void installRecoveryCurtain() {
         if (recoveryCurtainView != null) return;
         View content = findViewById(android.R.id.content);
         if (!(content instanceof ViewGroup)) return;
 
         ViewGroup rootGroup = (ViewGroup) content;
+        rootGroup.setBackgroundColor(DARK_SHOWCASE_BG);
         View curtain = new View(this);
         curtain.setBackgroundColor(DARK_SHOWCASE_BG);
         curtain.setClickable(false);
@@ -283,7 +298,7 @@ public class MainActivity extends BridgeActivity {
         recoveryCurtainView = curtain;
     }
 
-    private void showRecoveryCurtain() {
+    private void showRecoveryCurtain(long extraDelayMs) {
         installRecoveryCurtain();
         if (recoveryCurtainView != null) {
             recoveryCurtainView.bringToFront();
@@ -291,7 +306,7 @@ public class MainActivity extends BridgeActivity {
             recoveryCurtainView.setVisibility(View.VISIBLE);
         }
         watchdogHandler.removeCallbacks(hideCurtainFailsafeRunnable);
-        watchdogHandler.postDelayed(hideCurtainFailsafeRunnable, CURTAIN_FAILSAFE_MS);
+        watchdogHandler.postDelayed(hideCurtainFailsafeRunnable, Math.max(0L, extraDelayMs) + CURTAIN_FAILSAFE_MS);
     }
 
     private void hideRecoveryCurtain() {
@@ -306,9 +321,6 @@ public class MainActivity extends BridgeActivity {
         webView.setBackgroundColor(DARK_SHOWCASE_BG);
         webView.setKeepScreenOn(true);
         webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        if (forceSoftwareLayer) {
-            webView.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
-        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
         }
@@ -323,13 +335,54 @@ public class MainActivity extends BridgeActivity {
         settings.setMediaPlaybackRequiresUserGesture(false);
     }
 
+    private void detachAndDestroyWebView(WebView deadView) {
+        if (deadView == null) return;
+        cacheParentSlotIfAvailable(deadView);
+        bridgeWebViewReplaced = true;
+        if (activeWebView == deadView) {
+            activeWebView = null;
+        }
+        try {
+            deadView.setVisibility(View.GONE);
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (deadView.getParent() instanceof ViewGroup) {
+                ((ViewGroup) deadView.getParent()).removeView(deadView);
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            deadView.stopLoading();
+        } catch (Throwable ignored) {
+        }
+        try {
+            deadView.removeAllViews();
+            deadView.destroy();
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void verifyDomHeartbeat() {
         final WebView wv = getActiveWebView();
-        if (wv == null || !initialLoadCompleted) return;
+        if (wv == null || !initialLoadCompleted) {
+            emptyDomStrikeCount++;
+            Log.w(TAG, "DOM kalp atışı: WebView hazır değil (strike=" + emptyDomStrikeCount + ")");
+            if (emptyDomStrikeCount >= 2) {
+                emptyDomStrikeCount = 0;
+                recoverWebViewInPlace();
+            }
+            return;
+        }
+
+        watchdogHandler.removeCallbacks(domHeartbeatTimeoutRunnable);
+        watchdogHandler.postDelayed(domHeartbeatTimeoutRunnable, HEARTBEAT_CALLBACK_TIMEOUT_MS);
+
         try {
             wv.evaluateJavascript(
                     "(function(){var r=document.getElementById('root');return r&&r.childElementCount>0?'ok':'empty';})()",
                     result -> {
+                        watchdogHandler.removeCallbacks(domHeartbeatTimeoutRunnable);
                         if (isFinishing() || isDestroyed() || !isActivityResumed) return;
                         if (result != null && result.contains("ok")) {
                             emptyDomStrikeCount = 0;
@@ -338,14 +391,17 @@ public class MainActivity extends BridgeActivity {
                             Log.w(TAG, "DOM kalp atışı boş döndü (strike=" + emptyDomStrikeCount + ")");
                             if (emptyDomStrikeCount >= 2) {
                                 emptyDomStrikeCount = 0;
-                                showRecoveryCurtain();
+                                initialLoadCompleted = false;
+                                mainFrameRetryCount = 0;
+                                showRecoveryCurtain(0L);
                                 wv.loadUrl(resolveLocalAppUrl());
                             }
                         }
                     }
             );
-        } catch (Exception e) {
-            Log.w(TAG, "DOM kalp atışı kontrolü başarısız: " + e.getMessage());
+        } catch (Throwable t) {
+            watchdogHandler.removeCallbacks(domHeartbeatTimeoutRunnable);
+            Log.w(TAG, "DOM kalp atışı kontrolü başarısız: " + t.getMessage());
         }
     }
 
@@ -400,13 +456,12 @@ public class MainActivity extends BridgeActivity {
         isActivityResumed = true;
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        lockHdmiDisplayMode();
         applyImmersiveFullscreen();
         ensureCpuWakeLock();
 
-        if (needsWebViewRecoveryOnResume) {
+        if (needsWebViewRecoveryOnResume || (bridgeWebViewReplaced && activeWebView == null)) {
             needsWebViewRecoveryOnResume = false;
-            showRecoveryCurtain();
+            showRecoveryCurtain(0L);
             watchdogHandler.post(this::recoverWebViewInPlace);
         }
 
@@ -422,10 +477,19 @@ public class MainActivity extends BridgeActivity {
     public void onPause() {
         isActivityResumed = false;
         watchdogHandler.removeCallbacks(screenWatchdog);
+        watchdogHandler.removeCallbacks(domHeartbeatTimeoutRunnable);
         watchdogHandler.removeCallbacks(inPlaceRecoveryRunnable);
         watchdogHandler.removeCallbacks(mainFrameReloadRunnable);
         releaseCpuWakeLock();
         super.onPause();
+    }
+
+    @Override
+    public void onDetachedFromWindow() {
+        try {
+            super.onDetachedFromWindow();
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override
@@ -435,6 +499,9 @@ public class MainActivity extends BridgeActivity {
         if (tvApkUpdater != null) {
             tvApkUpdater.shutdown();
             tvApkUpdater = null;
+        }
+        if (bridgeWebViewReplaced && activeWebView != null) {
+            detachAndDestroyWebView(activeWebView);
         }
         releaseCpuWakeLock();
         super.onDestroy();
@@ -461,7 +528,10 @@ public class MainActivity extends BridgeActivity {
                 if (isFinishing() || isDestroyed() || isActivityResumed) return;
                 WebView wv = getActiveWebView();
                 if (wv != null) {
-                    wv.clearCache(false);
+                    try {
+                        wv.clearCache(false);
+                    } catch (Throwable ignored) {
+                    }
                 }
             });
         }
@@ -470,26 +540,36 @@ public class MainActivity extends BridgeActivity {
     private BridgeWebViewClient createSurvivalWebViewClient(final Bridge currentBridge) {
         return new BridgeWebViewClient(currentBridge) {
             @Override
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                super.onPageStarted(view, url, favicon);
+                if (isTrustedShowcaseUrl(url)) {
+                    mainFrameErrorPending = false;
+                }
+            }
+
+            @Override
             public void onPageCommitVisible(WebView view, String url) {
                 super.onPageCommitVisible(view, url);
-                if (tvApkUpdater != null && url != null) {
-                    tvApkUpdater.setLastMainFrameUrl(url);
+                if (isTrustedShowcaseUrl(url) && !mainFrameErrorPending) {
+                    if (tvApkUpdater != null) {
+                        tvApkUpdater.setLastMainFrameUrl(url);
+                    }
+                    hideRecoveryCurtain();
                 }
-                hideRecoveryCurtain();
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
-                if (tvApkUpdater != null && url != null) {
-                    tvApkUpdater.setLastMainFrameUrl(url);
-                }
-                if (url != null && (url.startsWith("https://localhost") || url.startsWith("http://localhost") || url.startsWith("capacitor://"))) {
+                if (isTrustedShowcaseUrl(url) && !mainFrameErrorPending) {
+                    if (tvApkUpdater != null) {
+                        tvApkUpdater.setLastMainFrameUrl(url);
+                    }
                     initialLoadCompleted = true;
                     mainFrameRetryCount = 0;
                     emptyDomStrikeCount = 0;
+                    hideRecoveryCurtain();
                 }
-                hideRecoveryCurtain();
             }
 
             @Override
@@ -505,18 +585,14 @@ public class MainActivity extends BridgeActivity {
                 long delayMs = CRASH_BACKOFF_MS[idx];
                 consecutiveCrashCount++;
 
-                // 2 veya daha fazla ardışık GPU/Renderer çökmesinde arızalı TV GPU sürücüsünü devre dışı bırak
-                if (consecutiveCrashCount >= 2) {
-                    forceSoftwareLayer = true;
-                }
-
                 Log.e(TAG, "WebView alt süreci sonlandı (didCrash=" + didCrash
                         + ", deneme=" + consecutiveCrashCount
-                        + ", softwareLayer=" + forceSoftwareLayer
                         + ", bekleme=" + delayMs + "ms)");
 
-                // Ölü WebView yüzeyinin beyaz/siyah bozuk kare göstermesini anında koyu perdeyle ört
-                showRecoveryCurtain();
+                // Önce koyu perdeyi kapat, hemen ardından ölü (beyaz) WebView yüzeyini hiyerarşiden sök!
+                showRecoveryCurtain(delayMs);
+                initialLoadCompleted = false;
+                detachAndDestroyWebView(view);
 
                 if (!isActivityResumed) {
                     needsWebViewRecoveryOnResume = true;
@@ -539,13 +615,14 @@ public class MainActivity extends BridgeActivity {
                 if (errCode == -999) return;
                 if (mainFrameRetryCount >= 5) return;
 
+                mainFrameErrorPending = true;
                 int idx = Math.min(mainFrameRetryCount, CRASH_BACKOFF_MS.length - 1);
                 long delayMs = Math.max(2_000L, CRASH_BACKOFF_MS[idx]);
                 mainFrameRetryCount++;
 
                 Log.w(TAG, "Ana çerçeve yükleme hatası (kod=" + errCode + "), " + delayMs + "ms sonra yerel vitrin kurtarılıyor...");
                 view.setBackgroundColor(DARK_SHOWCASE_BG);
-                showRecoveryCurtain();
+                showRecoveryCurtain(delayMs);
                 watchdogHandler.removeCallbacks(mainFrameReloadRunnable);
                 watchdogHandler.postDelayed(mainFrameReloadRunnable, delayMs);
             }
@@ -555,40 +632,28 @@ public class MainActivity extends BridgeActivity {
     /**
      * Activity.recreate() çağırmadan (pencereyi ve HDMI sinyalini yıkmadan) ölü WebView'ı
      * koyu lacivert (#0A0E1A) perde altında taze bir WebView ile yerinde değiştirir.
+     * Google Play arka planda Android System WebView APK'sını güncellerken geçici paket kilidi
+     * oluşursa 3 sn sonra otomatik olarak tekrar dener (kalıcı siyah ekranda ASLA kalmaz!).
      */
     private void recoverWebViewInPlace() {
         if (isFinishing() || isDestroyed()) return;
         final Bridge currentBridge = getBridge();
         if (currentBridge == null) return;
 
-        showRecoveryCurtain();
+        showRecoveryCurtain(0L);
 
-        WebView deadView = getActiveWebView();
-        ViewGroup parentGroup = null;
-        ViewGroup.LayoutParams layoutParams = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-        );
-        int insertIndex = 0;
-
-        if (deadView != null) {
-            if (deadView.getLayoutParams() != null) {
-                layoutParams = deadView.getLayoutParams();
-            }
-            if (deadView.getParent() instanceof ViewGroup) {
-                parentGroup = (ViewGroup) deadView.getParent();
-                insertIndex = Math.max(0, parentGroup.indexOfChild(deadView));
-                parentGroup.removeView(deadView);
-            }
-            try {
-                deadView.stopLoading();
-            } catch (Exception ignored) {
-            }
-            try {
-                deadView.destroy();
-            } catch (Exception ignored) {
-            }
+        if (activeWebView != null) {
+            detachAndDestroyWebView(activeWebView);
         }
+
+        ViewGroup parentGroup = cachedWebViewParent;
+        ViewGroup.LayoutParams layoutParams = cachedWebViewLayoutParams != null
+                ? cachedWebViewLayoutParams
+                : new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                );
+        int insertIndex = cachedWebViewIndex;
 
         if (parentGroup == null) {
             View content = findViewById(android.R.id.content);
@@ -620,11 +685,16 @@ public class MainActivity extends BridgeActivity {
             }
 
             activeWebView = freshWebView;
+            bridgeWebViewReplaced = true;
             initialLoadCompleted = false;
+            mainFrameErrorPending = false;
             freshWebView.loadUrl(resolveLocalAppUrl());
-            Log.i(TAG, "WebView yerinde (in-place) başarıyla kurtarıldı (softwareLayer=" + forceSoftwareLayer + ")");
-        } catch (Exception e) {
-            Log.e(TAG, "Yerinde WebView kurtarma hatası: " + e.getMessage(), e);
+            Log.i(TAG, "WebView yerinde (in-place) başarıyla kurtarıldı.");
+        } catch (Throwable t) {
+            Log.e(TAG, "Yerinde WebView kurtarma geçici hatası (3 sn sonra tekrar denenecek): " + t.getMessage());
+            showRecoveryCurtain(3_000L);
+            watchdogHandler.removeCallbacks(inPlaceRecoveryRunnable);
+            watchdogHandler.postDelayed(inPlaceRecoveryRunnable, 3_000L);
         }
     }
 
@@ -635,6 +705,7 @@ public class MainActivity extends BridgeActivity {
 
         final WebView webView = currentBridge.getWebView();
         activeWebView = webView;
+        cacheParentSlotIfAvailable(webView);
         configureWebViewSurface(webView);
         configureWebViewSettings(webView);
 

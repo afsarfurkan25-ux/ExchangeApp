@@ -510,17 +510,15 @@ const InfoCarouselView: React.FC<{
                         aria-label={`${s.title} grafiği`}
                         onClick={() => setCurrentSlide(i)}
                         style={{
-                            width: '12px',
+                            width: i === safeSlideIndex ? '16px' : '6px',
                             height: '5px',
                             borderRadius: '3px',
                             border: 'none',
                             background: i === safeSlideIndex
                                 ? 'linear-gradient(90deg, #D4A731, #F5D56E)'
                                 : 'rgba(148, 163, 184, 0.32)',
-                            transform: i === safeSlideIndex ? 'scaleX(1.3)' : 'scaleX(0.45)',
                             cursor: 'pointer',
                             padding: 0,
-                            transition: 'transform 0.25s ease, opacity 0.25s ease',
                         }}
                     />
                 ))}

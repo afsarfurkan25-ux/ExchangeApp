@@ -833,7 +833,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 productColWidth: meta.productColWidth,
                 isApiMode: Boolean(data.is_api_mode),
                 margin: Number(data.margin) || 0,
-                displayFontSize: data.display_font_size || 100,
+                displayFontSize: clampDisplayFontSize(data.display_font_size || 100),
                 qrUrl: meta.qrCustomized ? normalizeQrUrl(data.qr_url, true) : DEFAULT_QR_URL,
             };
             const didSettingsChange = !areSettingsEqual(settingsRef.current, loaded);
@@ -880,7 +880,8 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 }
             }
 
-            const mapped: Rate[] = data
+            const mapped: Rate[] = (data as Record<string, unknown>[])
+                .filter((r) => r && typeof r.name === 'string' && r.name.trim().length > 0)
                 .map((r: Record<string, unknown>) => ({
                     id: r.id as number | undefined,
                     name: String(r.name ?? ''),
@@ -1008,14 +1009,14 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
 
         // 1. Birincil Kaynak: Kapalıçarşı HAS ALTIN & ONS %0 Marjlı Canlı Akış Uç Noktası (+ Milisaniye Sunucu Saati Senkronu)
         if (!IS_TEST_ENV && typeof fetch === 'function') {
-            const controller = new AbortController();
-            const timeoutId = setTimeout(() => controller.abort(), 4000);
+            const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+            const timeoutId = controller ? setTimeout(() => controller.abort(), 4000) : null;
             try {
                 const reqStartMs = Date.now();
                 const res = await fetch(LIVE_QUOTES_API_URL, {
                     method: 'GET',
                     cache: 'no-store',
-                    signal: controller.signal,
+                    ...(controller ? { signal: controller.signal } : {}),
                 });
                 const reqEndMs = Date.now();
                 if (res.ok) {
@@ -1047,7 +1048,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             } catch {
                 // Ağ gecikmesinde sessizce veritabanı yedeğine düş
             } finally {
-                clearTimeout(timeoutId);
+                if (timeoutId) clearTimeout(timeoutId);
             }
         }
 
@@ -1204,15 +1205,19 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
 
     const refreshTables = useCallback(async (tables: LazyTable[]) => {
         // STRESS-13: Hızlı sekme geçişlerinde (20x tıklama) aynı tabloya mükerrer paralel sorgu yığılmasını önle
-        await Promise.all(tables.map((t) => {
+        const jobs = tables.map((t) => {
             switch (t) {
                 case 'members': return runDeduped('members', fetchMembers);
                 case 'history_logs': return runDeduped('history_logs', fetchHistoryLogs);
                 case 'user_sessions': return runDeduped('user_sessions', fetchSessions);
                 case 'activities': return runDeduped('activities', fetchActivities);
             }
-        }));
-    }, [runDeduped, fetchMembers, fetchHistoryLogs, fetchSessions, fetchActivities]);
+        });
+        if (!IS_TEST_ENV && isInteractiveAdminOrMemberRoute() && liveMarketRatesRef.current.length <= 2) {
+            jobs.push(runDeduped('live_rates', fetchLiveMarketRates));
+        }
+        await Promise.all(jobs);
+    }, [runDeduped, fetchMembers, fetchHistoryLogs, fetchSessions, fetchActivities, fetchLiveMarketRates]);
 
     const refreshAllData = useCallback(async () => {
         await Promise.all([
@@ -1527,6 +1532,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             }
         };
         window.addEventListener('hashchange', handleHashRouteSync);
+        window.addEventListener('popstate', handleHashRouteSync);
 
         const handleNetworkOnline = () => {
             reconnectAttempt = 0;
@@ -1563,6 +1569,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             }
             clearInterval(offlineWatchdogInterval);
             window.removeEventListener('hashchange', handleHashRouteSync);
+            window.removeEventListener('popstate', handleHashRouteSync);
             window.removeEventListener('online', handleNetworkOnline);
         };
     }, [refreshCore, mapLiveRateRow, forceDropDeletedCurrentSession, refreshTables, runDeduped, fetchHistoryLogs, fetchLiveMarketRates]);
@@ -1593,6 +1600,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         const parsedMeta = parseInfoPanelMetadata(encodedInfoPanelText);
         const normalizedSettings: Settings = {
             ...newSettings,
+            displayFontSize: clampDisplayFontSize(newSettings.displayFontSize || 100),
             qrUrl: normalizedQr,
             infoPanelText: encodedInfoPanelText,
             chartItems: Array.isArray(newSettings.chartItems)
@@ -1995,27 +2003,37 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             return { ok: false, error: 'Yüzde marj değeri fiyatı sıfır veya negatif yapamaz!' };
         }
 
-        // Merkez kurlar üzerinde simülasyon yaparak hiçbir satırda Alış > Satış veya <= 0 oluşmadığını doğrula
+        // Merkez kurlar üzerinde simülasyon yaparak hiçbir satırda (satış boş olan 18/14 Ayar dahil) Alış > Satış veya <= 0 oluşmadığını doğrula
         if (next.marginBuy !== 0 || next.marginSell !== 0) {
             for (const r of rates) {
                 const b = parseTurkishPrice(r.buy);
-                const s = parseTurkishPrice(r.sell);
-                if (b !== null && s !== null && b > 0 && s > 0) {
-                    const sim = calculateMarginedPrice(b, s, next.marginType, next.marginBuy, next.marginSell);
-                    if (!sim.valid) {
-                        return { ok: false, error: `"${r.name}" ürününde: ${sim.error}` };
+                const s = isEmptySellValue(r.sell) ? null : parseTurkishPrice(r.sell);
+                if (b !== null && b > 0) {
+                    if (s !== null && s > 0) {
+                        const sim = calculateMarginedPrice(b, s, next.marginType, next.marginBuy, next.marginSell);
+                        if (!sim.valid) {
+                            return { ok: false, error: `"${r.name}" ürününde: ${sim.error}` };
+                        }
+                    } else {
+                        const nextBuy = next.marginType === 'percent'
+                            ? b * (1 - next.marginBuy / 100)
+                            : b - next.marginBuy;
+                        if (!Number.isFinite(nextBuy) || nextBuy <= 0) {
+                            return { ok: false, error: `"${r.name}" ürününde alış marjı fiyatı sıfır veya negatif yapıyor!` };
+                        }
                     }
                 }
             }
         }
 
-        // 2. Özel satır fiyatları varsa doğrula
-        for (const [productName, ov] of Object.entries(next.rateOverrides || {})) {
-            if (ov.customBuy || ov.customSell) {
-                const baseRate = rates.find(r => r.name === productName);
-                const buyStr = ov.customBuy || baseRate?.buy || '0';
-                const sellStr = ov.customSell || baseRate?.sell || '0';
-                const check = validateRateRow({ name: productName, buy: buyStr, sell: sellStr });
+        // 2. Özel satır fiyatları varsa doğrula (satış boş olan ürünlerde "" korunur, meta anahtarı atlanır)
+        for (const [productKey, ov] of Object.entries(next.rateOverrides || {})) {
+            if (productKey === '__meta_qr_v1__' || !ov) continue;
+            if (ov.customBuy !== undefined || ov.customSell !== undefined) {
+                const baseRate = rates.find(r => (r.id !== undefined && String(r.id) === productKey) || r.name === productKey);
+                const buyStr = ov.customBuy ?? (baseRate ? baseRate.buy : '0');
+                const sellStr = ov.customSell ?? (baseRate ? baseRate.sell : '');
+                const check = validateRateRow({ name: baseRate?.name || productKey, buy: buyStr, sell: sellStr });
                 if (!check.valid) {
                     return { ok: false, error: check.error };
                 }
@@ -2363,6 +2381,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                         p_old_email: oldAuthEmail,
                     })
                 ).catch(() => {});
+                await supabase.auth?.refreshSession?.().catch(() => {});
             }
 
             const updatedMember = stripSensitiveMemberFields({

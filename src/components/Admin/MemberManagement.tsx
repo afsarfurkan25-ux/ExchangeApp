@@ -79,7 +79,7 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
 }) => {
     const onSaveMembersClick = handleSaveMembers || handleSaveSettings;
     const isProtectedMember = (m: Member) =>
-        m.role === 'Admin' || m.username === 'admin' || (Boolean(currentUserId) && m.id === currentUserId);
+        m.role === 'Admin' || m.username.toLowerCase() === 'admin' || (Boolean(currentUserId) && m.id === currentUserId);
     const filteredMembers = localMembers
         .filter((member) => {
             const matchesSearch = member.name.toLowerCase().includes(memberSearch.toLowerCase()) ||
@@ -127,6 +127,20 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
 
     // Role manager state
     const [showRoleManager, setShowRoleManager] = React.useState(false);
+
+    React.useEffect(() => {
+        if (!editMemberId && !showAddModal && !showRoleManager) return;
+        const handleEsc = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                if (editMemberId) setEditMemberId(null);
+                else if (showAddModal) setShowAddModal(false);
+                else if (showRoleManager) setShowRoleManager(false);
+            }
+        };
+        window.addEventListener('keydown', handleEsc);
+        return () => window.removeEventListener('keydown', handleEsc);
+    }, [editMemberId, showAddModal, showRoleManager]);
 
     const handleAddMemberClick = () => {
         setAddName(''); setAddUsername(''); setAddEmail(''); setAddShopName('');
@@ -339,8 +353,8 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
 
             {/* Member Edit Modal */}
             {editMemberId && (
-                <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.7)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, backdropFilter: 'blur(4px)' }}>
-                    <div style={{ background: '#141C32', borderRadius: '16px', border: '1px solid rgba(212,175,55,0.3)', padding: '30px', maxWidth: '400px', width: '90%', boxShadow: '0 20px 60px rgba(0,0,0,0.5)' }}>
+                <div role="dialog" aria-modal="true" aria-label="Üye Düzenle" onClick={() => setEditMemberId(null)} style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.82)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
+                    <div onClick={e => e.stopPropagation()} style={{ background: '#141C32', borderRadius: '16px', border: '1px solid rgba(212,175,55,0.3)', padding: '30px', maxWidth: '400px', width: '90%', boxShadow: '0 20px 60px rgba(0,0,0,0.5)' }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px' }}>
                             <h3 style={{ color: '#F5D56E', fontSize: '20px', margin: 0, fontWeight: 700 }}>✎ Üye Düzenle</h3>
                             <button onClick={() => setEditMemberId(null)} style={{ background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)', color: '#F87171', width: '36px', height: '36px', borderRadius: '10px', cursor: 'pointer', fontSize: '18px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>✕</button>
@@ -466,8 +480,8 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
 
             {/* Add Member Modal */}
             {showAddModal && (
-                <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.7)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, backdropFilter: 'blur(4px)' }}>
-                    <div style={{ background: '#141C32', borderRadius: '16px', border: '1px solid rgba(99,102,241,0.3)', padding: '30px', maxWidth: '400px', width: '90%', boxShadow: '0 20px 60px rgba(0,0,0,0.5)' }}>
+                <div role="dialog" aria-modal="true" aria-label="Yeni Üye Ekle" onClick={() => setShowAddModal(false)} style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.82)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
+                    <div onClick={e => e.stopPropagation()} style={{ background: '#141C32', borderRadius: '16px', border: '1px solid rgba(99,102,241,0.3)', padding: '30px', maxWidth: '400px', width: '90%', boxShadow: '0 20px 60px rgba(0,0,0,0.5)' }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px' }}>
                             <h3 style={{ color: '#F5D56E', fontSize: '20px', margin: 0, fontWeight: 700 }}>➕ Yeni Üye Ekle</h3>
                             <button onClick={() => setShowAddModal(false)} style={{ background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)', color: '#F87171', width: '36px', height: '36px', borderRadius: '10px', cursor: 'pointer', fontSize: '18px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>✕</button>
@@ -621,8 +635,8 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
 
             {/* Role Management Modal */}
             {showRoleManager && (
-                <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.7)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, backdropFilter: 'blur(4px)' }}>
-                    <div style={{ background: '#141C32', borderRadius: '16px', border: '1px solid rgba(99,102,241,0.3)', padding: '30px', maxWidth: '700px', width: '90%', maxHeight: '80vh', overflowY: 'auto', boxShadow: '0 20px 60px rgba(0,0,0,0.5)' }}>
+                <div role="dialog" aria-modal="true" aria-label="Rol Yönetimi" onClick={() => setShowRoleManager(false)} style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.82)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
+                    <div onClick={e => e.stopPropagation()} style={{ background: '#141C32', borderRadius: '16px', border: '1px solid rgba(99,102,241,0.3)', padding: '30px', maxWidth: '700px', width: '90%', maxHeight: '80vh', overflowY: 'auto', boxShadow: '0 20px 60px rgba(0,0,0,0.5)' }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px' }}>
                             <h3 style={{ color: '#F5D56E', fontSize: '20px', margin: 0, fontWeight: 700 }}>⚙️ Rol Yönetimi</h3>
                             <button onClick={() => setShowRoleManager(false)} style={{ background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)', color: '#F87171', width: '36px', height: '36px', borderRadius: '10px', cursor: 'pointer', fontSize: '18px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>✕</button>

@@ -18,10 +18,8 @@ kurmatik.net {
 		-Server
 	}
 
-	@blockedHidden path /.* *.bak *.jks *.sql *.ps1
-	handle @blockedHidden {
-		respond 404
-	}
+	@blockedHidden path /.* */.* *.bak *.jks *.keystore *.sql *.ps1
+	respond @blockedHidden 404
 
 	handle /assets/* {
 		header Cache-Control "public, max-age=31536000, immutable"

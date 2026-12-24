@@ -91,14 +91,14 @@ export function syncTurkeyClockFromApi(): Promise<void> {
     if (inFlightSync) return inFlightSync;
 
     inFlightSync = (async () => {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 4500);
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timeoutId = controller ? setTimeout(() => controller.abort(), 4500) : null;
         try {
             const t0 = Date.now();
             const res = await fetch(`${CLOCK_SYNC_API_URL}?ts=${t0}`, {
                 method: 'GET',
                 cache: 'no-store',
-                signal: controller.signal,
+                signal: controller ? controller.signal : undefined,
             });
             const t1 = Date.now();
             if (!res.ok) return;
@@ -128,7 +128,7 @@ export function syncTurkeyClockFromApi(): Promise<void> {
         } catch {
             // Çevrimdışıysa son kaydedilmiş offset + UTC+3 ile devam et
         } finally {
-            clearTimeout(timeoutId);
+            if (timeoutId !== null) clearTimeout(timeoutId);
             inFlightSync = null;
         }
     })();

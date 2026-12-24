@@ -23,6 +23,9 @@ export function parseTrNumber(raw) {
         }
     } else if (lastComma !== -1) {
         s = s.replace(',', '.');
+    } else if (lastDot !== -1 && /^\d{1,3}(\.\d{3})+$/.test(s)) {
+        // Virgül olmadan binlik nokta ile gelen tam sayılar (ör. "6.025" -> 6025, "109.980" -> 109980)
+        s = s.replace(/\./g, '');
     }
 
     const n = Number(s);
@@ -184,10 +187,10 @@ export function createKapalicarsiHasOnsSource({ onQuotes, onSuccess, onFailure }
             const usdAsk = parseTrNumber(usdObj?.Selling);
             const nowMs = Date.now();
 
-            if (hasBid && hasAsk && hasBid > 0 && hasAsk >= hasBid) {
+            if (hasBid && hasAsk && hasBid > 0 && hasAsk >= hasBid && (hasAsk - hasBid) / hasBid <= 0.05) {
                 anchor.hasBid = hasBid;
                 anchor.hasAsk = hasAsk;
-                anchor.hasChangePct = hasChg;
+                anchor.hasChangePct = Math.abs(hasChg) < 95 ? hasChg : 0;
                 // Yalnızca aynı hızlı kaynağın taze (<30 sn) kotasıyla eşleştir; spot USD ile USDT bazını ASLA karıştırma!
                 anchor.fastOnsAtAnchor = (latestFastOnsAsk && nowMs - latestFastOnsAtMs < 30_000)
                     ? latestFastOnsAsk
@@ -197,10 +200,10 @@ export function createKapalicarsiHasOnsSource({ onQuotes, onSuccess, onFailure }
                     : null;
                 anchor.updatedAtMs = nowMs;
             }
-            if (onsBid && onsAsk && onsBid > 0 && onsAsk >= onsBid) {
+            if (onsBid && onsAsk && onsBid > 0 && onsAsk >= onsBid && (onsAsk - onsBid) / onsBid <= 0.05) {
                 anchor.onsBid = onsBid;
                 anchor.onsAsk = onsAsk;
-                anchor.onsChangePct = onsChg;
+                anchor.onsChangePct = Math.abs(onsChg) < 95 ? onsChg : 0;
             }
             if (usdAsk && usdAsk > 0) {
                 anchor.usdTry = usdAsk;
@@ -307,16 +310,17 @@ export function createKapalicarsiHasOnsSource({ onQuotes, onSuccess, onFailure }
             const nowIso = new Date().toISOString();
             const quotes = [];
 
-            if (liveHasBid && liveHasAsk && liveHasBid > 0 && liveHasAsk > 0) {
-                const hasPrevClose = anchor.hasChangePct !== 0
-                    ? Number((liveHasAsk / (1 + anchor.hasChangePct / 100)).toFixed(2))
+            if (liveHasBid && liveHasAsk && liveHasBid > 0 && liveHasAsk >= liveHasBid && (liveHasAsk - liveHasBid) / liveHasBid <= 0.05) {
+                const safeHasChg = Number.isFinite(anchor.hasChangePct) && Math.abs(anchor.hasChangePct) < 95 ? anchor.hasChangePct : 0;
+                const hasPrevClose = safeHasChg !== 0
+                    ? Number((liveHasAsk / (1 + safeHasChg / 100)).toFixed(2))
                     : liveHasAsk;
                 quotes.push({
                     symbol: 'HAS',
                     bid: liveHasBid,
                     ask: liveHasAsk,
                     prev_close: hasPrevClose,
-                    change_pct: Number((anchor.hasChangePct ?? 0).toFixed(4)),
+                    change_pct: Number(safeHasChg.toFixed(4)),
                     category: 'gold',
                     source: SOURCE_NAME,
                     upstream_symbol: 'GRAM_HAS_ALTIN',
@@ -325,16 +329,17 @@ export function createKapalicarsiHasOnsSource({ onQuotes, onSuccess, onFailure }
                 });
             }
 
-            if (liveOnsBid && liveOnsAsk && liveOnsBid > 0 && liveOnsAsk > 0) {
-                const onsPrevClose = anchor.onsChangePct !== 0
-                    ? Number((liveOnsAsk / (1 + anchor.onsChangePct / 100)).toFixed(2))
+            if (liveOnsBid && liveOnsAsk && liveOnsBid > 0 && liveOnsAsk >= liveOnsBid && (liveOnsAsk - liveOnsBid) / liveOnsBid <= 0.05) {
+                const safeOnsChg = Number.isFinite(anchor.onsChangePct) && Math.abs(anchor.onsChangePct) < 95 ? anchor.onsChangePct : 0;
+                const onsPrevClose = safeOnsChg !== 0
+                    ? Number((liveOnsAsk / (1 + safeOnsChg / 100)).toFixed(2))
                     : liveOnsAsk;
                 quotes.push({
                     symbol: 'ONS',
                     bid: liveOnsBid,
                     ask: liveOnsAsk,
                     prev_close: onsPrevClose,
-                    change_pct: Number((anchor.onsChangePct ?? 0).toFixed(4)),
+                    change_pct: Number(safeOnsChg.toFixed(4)),
                     category: 'metal',
                     source: SOURCE_NAME,
                     upstream_symbol: 'XAUUSD',

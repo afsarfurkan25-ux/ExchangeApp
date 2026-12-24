@@ -23,6 +23,7 @@ import MemberManagement from './MemberManagement';
 import RateManagement from './RateManagement';
 import {
     validateRateList,
+    validateTickerItemValue,
     parseTurkishPrice,
     detectSuspiciousPriceDrops,
     isEmptySellValue,
@@ -31,6 +32,7 @@ import {
     DEFAULT_PRODUCT_COL_WIDTH,
     clampRightPanelWidth,
     clampProductColWidth,
+    clampDisplayFontSize,
 } from '../../utils/priceGuard';
 
 const Dashboard: React.FC = () => {
@@ -441,6 +443,19 @@ const Dashboard: React.FC = () => {
             return;
         }
 
+        // 0. Alt bant verilerini kur güncellemesinden (ve zil sesinden) ÖNCE doğrula ki hatalı girdi yarım kayıt bırakmasın
+        for (const item of localTickerItems) {
+            if (!item.name || !item.name.trim()) {
+                alert('Alt bant ürün adı boş bırakılamaz.');
+                return;
+            }
+            const tCheck = validateTickerItemValue(item);
+            if (!tCheck.valid) {
+                alert(tCheck.error || `"${item.name}" alt bant değeri geçersiz (${item.value}).`);
+                return;
+            }
+        }
+
         // 1. Önce kurların matematiksel geçerliliğini doğrula ve kaydet
         const ratesOk = await saveCalculatedRates(localRates);
         if (!ratesOk) return;
@@ -465,7 +480,7 @@ const Dashboard: React.FC = () => {
             shopName: localShopName,
             scrollingText: localTicker,
             qrUrl: localQrUrl,
-            displayFontSize: localFontSize,
+            displayFontSize: clampDisplayFontSize(localFontSize),
             rightPanelWidth: clampRightPanelWidth(localRightPanelWidth),
             productColWidth: clampProductColWidth(localProductColWidth),
             isApiMode: localIsApiMode,
@@ -741,7 +756,7 @@ const Dashboard: React.FC = () => {
 
     const handleMemberChange = (index: number, field: string, value: string) => {
         const target = localMembers[index];
-        if (!target || target.username === 'admin' || target.role === 'Admin' || target.id === currentUser?.id) {
+        if (!target || target.username.toLowerCase() === 'admin' || target.role === 'Admin' || target.id === currentUser?.id) {
             return;
         }
 
@@ -756,7 +771,7 @@ const Dashboard: React.FC = () => {
     const handleDeleteMember = async (index: number) => {
         const memberToDelete = localMembers[index];
         if (!memberToDelete) return;
-        if (memberToDelete.role === 'Admin' || memberToDelete.username === 'admin') {
+        if (memberToDelete.role === 'Admin' || memberToDelete.username.toLowerCase() === 'admin') {
             alert('Admin kullanıcısı silinemez!');
             return;
         }
@@ -813,7 +828,7 @@ const Dashboard: React.FC = () => {
         const count = selectedMemberIds.size;
         if (count === 0) return;
 
-        const adminSelected = localMembers.some(m => selectedMemberIds.has(m.id) && (m.role === 'Admin' || m.username === 'admin'));
+        const adminSelected = localMembers.some(m => selectedMemberIds.has(m.id) && (m.role === 'Admin' || m.username.toLowerCase() === 'admin'));
         if (adminSelected) {
             alert('Admin kullanıcısı toplu silme işlemiyle silinemez. Lütfen seçiminizi kontrol edin.');
             return;
@@ -1361,10 +1376,7 @@ const Dashboard: React.FC = () => {
                     {activeTab === 'members' && (
                         <MemberManagement
                             localMembers={localMembers}
-                            setLocalMembers={(updater) => {
-                                setLocalMembers(updater);
-                                setMembersDirty(true);
-                            }}
+                            setLocalMembers={setLocalMembers}
                             currentUserId={currentUser?.id}
                             selectedMemberIds={selectedMemberIds}
                             memberSearch={memberSearch}
@@ -1382,7 +1394,6 @@ const Dashboard: React.FC = () => {
                             getInitials={getInitials}
                             updateMemberPassword={updateMemberPassword}
                             onMembersSynced={() => {
-                                setMembersDirty(false);
                                 refreshTables(['members']);
                             }}
                         />
@@ -1412,6 +1423,9 @@ const Dashboard: React.FC = () => {
             {showSavePopup && (
                 <div
                     id="save-popup-overlay"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label="Kayıt Onayı"
                     onClick={() => setShowSavePopup(false)}
                     style={{
                         position: 'fixed',

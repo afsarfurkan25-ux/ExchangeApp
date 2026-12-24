@@ -7,6 +7,9 @@ export default defineConfig({
   plugins: [react()],
   base: process.env.VERCEL ? '/' : './',
   build: {
+    // Android 7-14 (Chromium 61+) tüm Smart TV ve TV Box WebView sürümleriyle %100 sözdizimi ve CSS uyumu
+    target: 'chrome61',
+    cssTarget: 'chrome61',
     rollupOptions: {
       output: {
         manualChunks: {

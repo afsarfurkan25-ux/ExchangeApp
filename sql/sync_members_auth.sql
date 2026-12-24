@@ -33,6 +33,18 @@ DECLARE
     v_target_email TEXT;
     v_auth_id UUID;
 BEGIN
+    IF v_caller_id IS NULL
+       AND coalesce(auth.role(), '') = 'authenticated'
+       AND p_old_email IS NOT NULL
+       AND btrim(p_old_email) <> ''
+       AND lower(btrim(p_old_email)) = lower(coalesce(auth.jwt()->>'email', '')) THEN
+        SELECT m.id::text INTO v_caller_id
+        FROM public.members m
+        WHERE m.status = 'Aktif'
+          AND m.id::text = coalesce(p_member_id, '')
+        LIMIT 1;
+    END IF;
+
     IF coalesce(auth.role(), '') <> 'authenticated' OR v_caller_id IS NULL THEN
         RAISE EXCEPTION 'Yetkisiz işlem: Oturum doğrulanamadı.';
     END IF;

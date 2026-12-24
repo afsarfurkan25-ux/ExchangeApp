@@ -1,10 +1,20 @@
 /**
- * Kurmatik Exchange — Önyükleme (Chunk 404 / Beyaz-Siyah Boş Ekran) Koruma Kalkanı
+ * Kurmatik Exchange — Önyükleme & Eski Android TV WebView (Chromium 60-70) Uyumluluk Kalkanı
  * CSP 'script-src self' ile %100 uyumlu harici betik.
- * Dağıtım anında eski önbellekli index.html silinmiş bir JS modülünü isterse 60 saniyede en fazla 1 kez
- * önbellek kırıcı sorgu ile sayfayı sessizce yenileyerek boş siyah ekranda kalmayı kesin engeller.
+ * 1. Fabrika çıkışı eski Android 7-9 TV WebView sürümlerinde eksik olabilen globalThis ve queueMicrotask'ı tamamlar.
+ * 2. Dağıtım anında eski önbellekli index.html silinmiş bir JS modülünü isterse 60 saniyede en fazla 1 kez
+ *    önbellek kırıcı sorgu ile sayfayı sessizce yenileyerek boş siyah ekranda kalmayı kesin engeller.
  */
 (function () {
+  if (typeof window.globalThis === 'undefined') {
+    window.globalThis = window;
+  }
+  if (typeof window.queueMicrotask !== 'function') {
+    window.queueMicrotask = function (cb) {
+      Promise.resolve().then(cb);
+    };
+  }
+
   var GUARD_KEY = 'kurmatik_chunk_reload_at_v1';
   var COOLDOWN_MS = 60000;
 
