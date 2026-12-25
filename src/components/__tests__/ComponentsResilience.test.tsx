@@ -30,6 +30,7 @@ const mockSignUp = vi.fn().mockResolvedValue({ data: { user: null }, error: null
 const mockMembersInsert = vi.fn();
 const mockMemberLookupRow = { current: null as Record<string, unknown> | null };
 const mockRatesRows = { current: null as Record<string, unknown>[] | null };
+const mockTickerRows = { current: null as Record<string, unknown>[] | null };
 const mockMemberSettingsResult = { current: { data: [{ member_id: '1' }] as unknown[], error: null as { code?: string; message?: string } | null } };
 
 vi.mock('../../supabaseClient', () => {
@@ -67,6 +68,9 @@ vi.mock('../../supabaseClient', () => {
                 }
                 if (table === 'rates' && mockRatesRows.current) {
                     return resolve({ data: mockRatesRows.current, error: null });
+                }
+                if (table === 'ticker_items' && mockTickerRows.current) {
+                    return resolve({ data: mockTickerRows.current, error: null });
                 }
                 return resolve({ data: [{ id: 1 }], error: null });
             },
@@ -1552,6 +1556,73 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
             });
         } finally {
             mockRatesRows.current = null;
+            resetBlackboxStateForTests();
+            delete window.KurmatikAndroidUpdater;
+        }
+    });
+
+    it('ExchangeProvider gerçek kurlar ve alt bant (USD/TRY, EUR/TRY) yüklendikten sonra sunucu saati senkronlandığında fiyat değişmese bile NativeShowcaseShieldView clockOffsetMs değerini anında günceller', async () => {
+        await offlineCache.clearAll();
+        resetServerClockOffsetForTests();
+        resetBlackboxStateForTests();
+        const syncShieldSpy = vi.fn();
+        window.KurmatikAndroidUpdater = {
+            getAppInfoJson: () => '{}',
+            getUpdaterStatusJson: () => '{"state":"idle"}',
+            checkForUpdates: vi.fn(),
+            installDownloadedUpdate: vi.fn().mockReturnValue(true),
+            syncNativeShowcaseSnapshot: syncShieldSpy,
+        };
+
+        try {
+            mockRatesRows.current = [
+                { id: 4, name: '14 Ayar', buy: '3300.00', sell: '', type: 'gold', is_visible: true, is_stale: false, order_index: 1 },
+                { id: 5, name: 'Gram Altın', buy: '6150.00', sell: '6250.00', type: 'gold', is_visible: true, is_stale: false, order_index: 2 },
+            ];
+            mockTickerRows.current = [
+                { id: 4, name: 'USD/TRY', value: '51.00 - 51.75', change: '+0.10%', is_up: true, is_visible: true, live_symbol: 'USD', order_index: 1 },
+                { id: 5, name: 'EUR/TRY', value: '55.00 - 55.25', change: '-0.15%', is_up: false, is_visible: true, live_symbol: 'EUR', order_index: 2 },
+            ];
+
+            render(
+                <ExchangeProvider>
+                    <div data-testid="clock-sync-shield-probe">ok</div>
+                </ExchangeProvider>
+            );
+
+            await waitFor(() => {
+                expect(syncShieldSpy).toHaveBeenCalledTimes(1);
+            });
+            const initialSnap = JSON.parse(syncShieldSpy.mock.calls[0][0] as string) as {
+                clockOffsetMs: number;
+                bottomQuotes: Array<{ label: string; value: string }>;
+                rates: Array<{ name: string; thickDivider?: boolean }>;
+            };
+            expect(initialSnap.clockOffsetMs).toBe(0);
+            expect(initialSnap.bottomQuotes).toEqual([
+                { label: 'USD/TRY', value: '51.00 - 51.75' },
+                { label: 'EUR/TRY', value: '55.00 - 55.25' },
+            ]);
+            expect(initialSnap.rates[0].name).toBe('14 Ayar');
+            expect(initialSnap.rates[0].thickDivider).toBe(true);
+
+            // Fiyatlar HİÇ değişmeden sunucu saati senkronlansın (+2 saat = +7.200.000 ms fark)
+            const localNow = Date.now();
+            act(() => {
+                recordServerEpochSample(localNow + 7_200_000, localNow);
+            });
+
+            await waitFor(() => {
+                expect(syncShieldSpy).toHaveBeenCalledTimes(2);
+            });
+            const syncedSnap = JSON.parse(syncShieldSpy.mock.calls[1][0] as string) as {
+                clockOffsetMs: number;
+            };
+            expect(syncedSnap.clockOffsetMs).toBe(7_200_000);
+        } finally {
+            mockRatesRows.current = null;
+            mockTickerRows.current = null;
+            resetServerClockOffsetForTests();
             resetBlackboxStateForTests();
             delete window.KurmatikAndroidUpdater;
         }

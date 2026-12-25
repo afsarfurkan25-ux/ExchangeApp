@@ -87,6 +87,40 @@ public class VisualSurfaceHealthDetector {
         void onResult(AnalysisResult result);
     }
 
+    public interface ViewportCanvasTransform {
+        void scale(float sx, float sy);
+
+        void translate(float dx, float dy);
+    }
+
+    /**
+     * WebView.draw(Canvas) doğrudan çağrıldığında ViewGroup'un normalde uyguladığı
+     * (-scrollX, -scrollY) kaydırması eksiktir; buna karşın View.drawBackground() ve
+     * Chromium AwContents.onDraw() tuvali (+scrollX, +scrollY) kadar kaydırarak çizer.
+     * Bu yardımcı önce ölçekleyip (sx, sy) ardından (-scrollX, -scrollY) öteleyerek
+     * kaydırılmış görünür pencereyi [scrollX..scrollX+viewW, scrollY..scrollY+viewH]
+     * tam olarak [0..sampleW, 0..sampleH] örnek tamponuna eşler.
+     */
+    public static void applyViewportSamplingTransform(
+            ViewportCanvasTransform target,
+            int viewWidth,
+            int viewHeight,
+            int scrollX,
+            int scrollY,
+            int sampleWidth,
+            int sampleHeight
+    ) {
+        if (target == null || viewWidth <= 0 || viewHeight <= 0 || sampleWidth <= 0 || sampleHeight <= 0) {
+            return;
+        }
+        float sx = (float) sampleWidth / (float) viewWidth;
+        float sy = (float) sampleHeight / (float) viewHeight;
+        target.scale(sx, sy);
+        if (scrollX != 0 || scrollY != 0) {
+            target.translate((float) -scrollX, (float) -scrollY);
+        }
+    }
+
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final HandlerThread pixelThread;
     private final Handler pixelHandler;
@@ -118,12 +152,13 @@ public class VisualSurfaceHealthDetector {
     }
 
     /**
-     * Perdeyi (NativeShowcaseShieldView) kaldırmadan ÖNCE yeni WebView'ın gerçekten anlamlı piksel
-     * (metin, tablo çizgisi, altın/yeşil fiyat) boyayıp boyamadığını doğrular (Aşama 1).
+     * Perdeyi (NativeShowcaseShieldView) kaldırmadan ÖNCE ve PixelCopy geri dönüşlerinde
+     * WebView'ın gerçekten anlamlı piksel (metin, tablo çizgisi, altın/yeşil fiyat veya
+     * kaydırılmış #/admin, #/panel, #/register görünümü) boyayıp boyamadığını doğrular.
      */
     public void inspectWebViewInternalDraw(final WebView webView, final SurfaceCheckCallback callback) {
         if (callback == null || shuttingDown.get()) return;
-        if (webView == null || webView.getWidth() < 32 || webView.getHeight() < 32) {
+        if (webView == null) {
             callback.onResult(new AnalysisResult(
                     Verdict.CAPTURE_ERROR, 0, 0, 0, 0, 0f, 0f, "WEBVIEW_NOT_LAID_OUT"
             ));
@@ -132,25 +167,57 @@ public class VisualSurfaceHealthDetector {
 
         mainHandler.post(() -> {
             try {
-                if (webView.getWidth() < 32 || webView.getHeight() < 32) {
+                if (shuttingDown.get()) return;
+                final int viewW = webView.getWidth();
+                final int viewH = webView.getHeight();
+                if (viewW < 32 || viewH < 32) {
                     callback.onResult(new AnalysisResult(
                             Verdict.CAPTURE_ERROR, 0, 0, 0, 0, 0f, 0f, "WEBVIEW_ZERO_BOUNDS"
                     ));
                     return;
                 }
-                final Bitmap bmp = ensureWebViewBitmap();
-                bmp.eraseColor(0x00000000);
-                Canvas canvas = new Canvas(bmp);
-                float sx = (float) SAMPLE_WIDTH / (float) webView.getWidth();
-                float sy = (float) SAMPLE_HEIGHT / (float) webView.getHeight();
-                canvas.scale(sx, sy);
-                webView.draw(canvas);
-                bmp.getPixels(webViewPixelBuffer, 0, SAMPLE_WIDTH, 0, 0, SAMPLE_WIDTH, SAMPLE_HEIGHT);
-                final int[] snapshot = webViewPixelBuffer.clone();
+                final int scrollX = webView.getScrollX();
+                final int scrollY = webView.getScrollY();
+                final int[] snapshot;
+                synchronized (VisualSurfaceHealthDetector.this) {
+                    if (shuttingDown.get()) return;
+                    final Bitmap bmp = ensureWebViewBitmap();
+                    bmp.eraseColor(0x00000000);
+                    final Canvas canvas = new Canvas(bmp);
+                    final int saveCount = canvas.save();
+                    applyViewportSamplingTransform(
+                            new ViewportCanvasTransform() {
+                                @Override
+                                public void scale(float sx, float sy) {
+                                    canvas.scale(sx, sy);
+                                }
+
+                                @Override
+                                public void translate(float dx, float dy) {
+                                    canvas.translate(dx, dy);
+                                }
+                            },
+                            viewW,
+                            viewH,
+                            scrollX,
+                            scrollY,
+                            SAMPLE_WIDTH,
+                            SAMPLE_HEIGHT
+                    );
+                    webView.draw(canvas);
+                    canvas.restoreToCount(saveCount);
+                    bmp.getPixels(webViewPixelBuffer, 0, SAMPLE_WIDTH, 0, 0, SAMPLE_WIDTH, SAMPLE_HEIGHT);
+                    snapshot = webViewPixelBuffer.clone();
+                }
 
                 pixelHandler.post(() -> {
+                    if (shuttingDown.get()) return;
                     final AnalysisResult res = analyzePixelBuffer(snapshot, SAMPLE_WIDTH, SAMPLE_HEIGHT);
-                    mainHandler.post(() -> callback.onResult(res));
+                    mainHandler.post(() -> {
+                        if (!shuttingDown.get()) {
+                            callback.onResult(res);
+                        }
+                    });
                 });
             } catch (Throwable t) {
                 Log.w(TAG, "WebView iç çizim örneklemesi başarısız: " + t.getMessage());

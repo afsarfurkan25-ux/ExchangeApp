@@ -25,7 +25,7 @@ import {
     type MemberShopPreferences,
 } from '../utils/priceGuard';
 import { offlineCache } from '../utils/offlineCache';
-import { recordServerEpochSample } from '../utils/turkeyClock';
+import { recordServerEpochSample, subscribeClockSync } from '../utils/turkeyClock';
 import { initAudioUnlockListeners, playPriceUpdateChime, claimNewBatchNotification, markBatchChimeSeenSilently } from '../utils/soundChime';
 import {
     forceEvictTopicChannels,
@@ -448,6 +448,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
     const [fetchFailed, setFetchFailed] = useState(false);
     const [isAuthChecking, setIsAuthChecking] = useState(true);
     const [hasHydratedRealRates, setHasHydratedRealRates] = useState(false);
+    const [hasHydratedTickerItems, setHasHydratedTickerItems] = useState(false);
     const settingsRef = useRef<Settings>(defaultSettings);
     const ratesRef = useRef<Rate[]>(defaultRates);
     const tickerItemsRef = useRef<TickerItem[]>(defaultTickerItems);
@@ -575,11 +576,20 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
 
     // Android TV Yerel Vitrin Kalkanını (NativeShowcaseShieldView) YALNIZCA önbellek veya sunucudan
     // doğrulanmış gerçek kurlar yüklendikten sonra güncel tut; soğuk açılıştaki kod içi varsayılan
-    // (defaultRates = 3076.00) yer tutucu verilerin kuyumcunun gerçek kayıtlı kurlarını ezmesini kesin engeller!
+    // (defaultRates = 3076.00 / defaultTickerItems) yer tutucu verilerin kuyumcunun gerçek kayıtlı
+    // kurlarını ezmesini engeller ve sunucu saat farkı (clockOffsetMs) senkronlandığında anında iletir!
     useEffect(() => {
         if (!hasHydratedRealRates) return;
-        syncShowcaseSnapshotToNativeShield(displayRates, displaySettings, liveRates);
-    }, [hasHydratedRealRates, displayRates, displaySettings, liveRates]);
+        const effectiveTickers = hasHydratedTickerItems ? tickerItems : undefined;
+        const pushNativeSnapshot = () => {
+            syncShowcaseSnapshotToNativeShield(displayRates, displaySettings, liveRates, effectiveTickers);
+        };
+        pushNativeSnapshot();
+        const unsubscribeClock = subscribeClockSync(pushNativeSnapshot);
+        return () => {
+            unsubscribeClock();
+        };
+    }, [hasHydratedRealRates, hasHydratedTickerItems, displayRates, displaySettings, liveRates, tickerItems]);
 
     // İlk açılışta veritabanındaki eski manuel batch kimliğini sessizce kaydet ki sayfa yenilemede eski kur için zil çalmasın
     const initialRatesSeededRef = useRef(false);
@@ -990,6 +1000,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     isVisible: t.is_visible !== false,
                     liveSymbol: (t.live_symbol as string | null) ?? null,
                 }));
+                setHasHydratedTickerItems(true);
                 const didTickerChange = !areTickerListsEqual(tickerItemsRef.current, mapped);
                 if (didTickerChange) {
                     tickerItemsRef.current = mapped;
@@ -1271,6 +1282,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 if (cached.tickerItems !== undefined) {
                     tickerItemsRef.current = cached.tickerItems;
                     setTickerItems(cached.tickerItems);
+                    setHasHydratedTickerItems(true);
                 }
                 if (cached.settings) {
                     const cachedMeta = parseInfoPanelMetadata(cached.settings.infoPanelText);

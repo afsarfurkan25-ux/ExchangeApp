@@ -22,8 +22,8 @@ if (!IS_TEST_ENV && typeof window !== 'undefined') {
         const raw = window.localStorage?.getItem(CLOCK_OFFSET_STORAGE_KEY);
         if (raw !== null) {
             const parsed = Number(raw);
-            // Makul sınır: ±10 yıl
-            if (Number.isFinite(parsed) && Math.abs(parsed) < 10 * 365 * 24 * 3600 * 1000) {
+            // Makul sınır: ±100 yıl (1970 Unix epoch RTC sıfırlanmış Android TV'ler dahil)
+            if (Number.isFinite(parsed) && Math.abs(parsed) < 100 * 365 * 24 * 3600 * 1000) {
                 serverOffsetMs = parsed;
             }
         }

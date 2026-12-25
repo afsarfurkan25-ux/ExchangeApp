@@ -30,7 +30,11 @@ import {
     type LiveQuotesValue,
 } from '../../context/ShowcaseContexts';
 import type { HistoryLog, Rate, Settings, TickerItem } from '../../context/ExchangeContext';
-import { resetServerClockOffsetForTests } from '../../utils/turkeyClock';
+import {
+    getSyncedNowMs,
+    recordServerEpochSample,
+    resetServerClockOffsetForTests,
+} from '../../utils/turkeyClock';
 
 const baseSettings: Settings = {
     shopName: 'COSKUN',
@@ -607,6 +611,105 @@ describe('7/24 (168 Saat = 7 Gün) TV Vitrin Sıfır-Yenileme ve Dayanıklılık
         } finally {
             errSpy.mockRestore();
             warnSpy.mockRestore();
+            vi.useRealTimers();
+        }
+    });
+
+    it('NativeShowcaseShieldView anlık görüntüsüne sunucu clockOffsetMs farkını, alt bant USD/TRY & EUR/TRY alış-satış kotalarını ve 14 Ayar kalın altın ayırıcı işaretini eksiksiz aktarır', () => {
+        vi.useFakeTimers();
+        try {
+            // TV işletim sistemi saati yanlışlıkla 3 saat 20 dakika geride (NTP bozuk TV simülasyonu)
+            const brokenTvOsMs = Date.UTC(2026, 11, 25, 5, 10, 0);
+            const trueServerMs = Date.UTC(2026, 11, 25, 8, 30, 0); // +12.000.000 ms (+3s 20dk)
+            vi.setSystemTime(new Date(brokenTvOsMs));
+            recordServerEpochSample(trueServerMs, brokenTvOsMs);
+            expect(Math.round(getSyncedNowMs() - Date.now())).toBe(12_000_000);
+
+            const syncMock = vi.fn();
+            window.KurmatikAndroidUpdater = {
+                getAppInfoJson: () => '{}',
+                getUpdaterStatusJson: () => '{"state":"idle"}',
+                checkForUpdates: vi.fn(),
+                installDownloadedUpdate: vi.fn().mockReturnValue(true),
+                syncNativeShowcaseSnapshot: syncMock,
+            };
+
+            const mixedRates: Rate[] = [
+                { id: 13, name: 'Amerikan Doları', buy: '51.10', sell: '51.80', type: 'currency', isVisible: true, liveSymbol: 'USD' },
+                { id: 1, name: '24 Ayar (Has) Gram', buy: '5950.00', sell: '6200.00', type: 'gold', isVisible: true },
+                { id: 4, name: '14 Ayar', buy: '3300.00', sell: '', type: 'gold', isVisible: true },
+                { id: 5, name: '1 Gram', buy: '5500.00', sell: '5850.00', type: 'gold', isVisible: true },
+            ];
+            const mixedTickers: TickerItem[] = [
+                { id: 1, name: 'Gram Altın', value: '6010.00', change: '+0.40%', isUp: true, isVisible: true, liveSymbol: 'HAS' },
+                { id: 4, name: 'USD/TRY', value: '51.00 - 51.75', change: '+0.10%', isUp: true, isVisible: true, liveSymbol: 'USD' },
+                { id: 5, name: 'EUR/TRY', value: '55,00 / 55,25', change: '-0.15%', isUp: false, isVisible: true, liveSymbol: 'EUR' },
+                { id: 6, name: 'USD Gizli', value: '99.00 - 99.50', change: '0.00%', isUp: true, isVisible: false, liveSymbol: 'USD' },
+            ];
+
+            syncShowcaseSnapshotToNativeShield(
+                mixedRates,
+                baseSettings,
+                { has: '6010.00', ons: '3640.00' },
+                mixedTickers
+            );
+            act(() => {
+                vi.advanceTimersByTime(450);
+            });
+
+            expect(syncMock).toHaveBeenCalledTimes(1);
+            const payload = JSON.parse(syncMock.mock.calls[0][0] as string) as {
+                clockOffsetMs: number;
+                has: string;
+                ons: string;
+                bottomQuotes: Array<{ label: string; value: string }>;
+                rates: Array<{ name: string; buy: string; sell: string; type: string; thickDivider?: boolean }>;
+            };
+
+            // 1. Sunucu-senkronlu saat farkı (clockOffsetMs) milisaniye hassasiyetinde iletilmeli
+            expect(payload.clockOffsetMs).toBe(12_000_000);
+
+            // 2. Alt bantta yalnızca görünür statik USD/TRY ve EUR/TRY alış-satış öğeleri yer almalı
+            expect(payload.has).toBe('6010.00');
+            expect(payload.ons).toBe('3640.00');
+            expect(payload.bottomQuotes).toEqual([
+                { label: 'USD/TRY', value: '51.00 - 51.75' },
+                { label: 'EUR/TRY', value: '55,00 - 55,25' },
+            ]);
+
+            // 3. Altın satırları döviz satırlarından önce sıralanmalı (RateTable ile birebir) ve
+            // yalnızca ardından başka altın satırı gelen "14 Ayar" altında thickDivider=true olmalı!
+            expect(payload.rates.map((r) => r.name)).toEqual([
+                '24 Ayar (Has) Gram',
+                '14 Ayar',
+                '1 Gram',
+                'Amerikan Doları',
+            ]);
+            expect(payload.rates[1].name).toBe('14 Ayar');
+            expect(payload.rates[1].thickDivider).toBe(true);
+            expect(payload.rates[0].thickDivider).toBeUndefined();
+            expect(payload.rates[2].thickDivider).toBeUndefined();
+            expect(payload.rates[3].thickDivider).toBeUndefined();
+
+            // 4. API modunda (isApiMode=true) liveSymbol eşleşmesiyle canlı döviz alış-satış kotasını yansıtmalı
+            syncShowcaseSnapshotToNativeShield(
+                mixedRates,
+                { ...baseSettings, isApiMode: true },
+                { has: '6010.00', ons: '3640.00' },
+                mixedTickers
+            );
+            act(() => {
+                vi.advanceTimersByTime(450);
+            });
+            expect(syncMock).toHaveBeenCalledTimes(2);
+            const apiModePayload = JSON.parse(syncMock.mock.calls[1][0] as string) as {
+                bottomQuotes: Array<{ label: string; value: string }>;
+            };
+            expect(apiModePayload.bottomQuotes[0]).toEqual({
+                label: 'USD/TRY',
+                value: '51.10 - 51.80',
+            });
+        } finally {
             vi.useRealTimers();
         }
     });

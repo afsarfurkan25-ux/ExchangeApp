@@ -2,7 +2,6 @@ package com.kurmatik.exchangeapp;
 
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
@@ -15,8 +14,10 @@ import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
-import java.text.SimpleDateFormat;
-import java.util.Date;
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
 import java.util.TimeZone;
 import org.json.JSONArray;
@@ -27,30 +28,38 @@ import org.json.JSONObject;
  *
  * WebView herhangi bir nedenle (soğuk açılış, Google Play arka plan WebView güncellemesi,
  * Linux lmkd bellek tahliyesi veya Mali GPU sıfırlaması) yeniden oluşturulurken:
- * 1. Son doğrulanmış gerçek kur tablosunu, kuyumcu adını, üst duyuruyu ve canlı Türkiye saatini
+ * 1. Son doğrulanmış gerçek kur tablosunu, 14 Ayar altın kalın ayırıcı çizgisini, kuyumcu adını,
+ *    üst duyuruyu, alt bant HAS/ONS/USD/EUR kotalarını ve sunucu-senkronlu canlı Türkiye saatini
  *    %100 yerel Android View katmanında (Chromium'dan tamamen bağımsız) kesintisiz ekranda tutar.
  * 2. Ekranda 1 milisaniye dahi beyaz/siyah boşluk oluşmasını ve MStar/Realtek/TCL TV panellerinin
  *    karanlık sahnede arka aydınlatmayı (Auto-Backlight PWM) kapatmasını fiziksel olarak engeller.
- * 3. Sabit 15 satır yuvası önceden tahsis edilir (çalışma zamanında 0 View tahsisi, 0 bellek büyümesi);
- *    saniye sayacı yalnızca kalkan görünürken (VISIBLE) çalışır, GONE olduğunda %0 CPU tüketir.
+ * 3. Sabit 15 satır yuvası ve 6 alt bant kota yuvası önceden tahsis edilir (çalışma zamanında
+ *    0 View tahsisi, 0 bellek büyümesi); saniye sayacı yalnızca kalkan görünürken (VISIBLE)
+ *    çalışır, GONE olduğunda %0 CPU tüketir.
  */
 public class NativeShowcaseShieldView extends FrameLayout {
     private static final String PREFS_NAME = "kurmatik_native_showcase_v1";
     private static final String KEY_SNAPSHOT_JSON = "last_valid_snapshot_json";
+    private static final String KEY_CLOCK_OFFSET_MS = "last_valid_clock_offset_ms";
     private static final int MAX_ROWS = 15;
+    static final int MAX_BOTTOM_QUOTES = 6;
+    static final long MAX_REASONABLE_CLOCK_OFFSET_MS = 100L * 365L * 24L * 3600L * 1000L;
+    static final long MIN_PLAUSIBLE_EPOCH_MS = 1_700_000_000_000L;
 
-    private static final int COLOR_BG_ROOT = Color.parseColor("#0A0E1A");
-    private static final int COLOR_BG_HEADER = Color.parseColor("#131B33");
-    private static final int COLOR_BG_CARD = Color.parseColor("#0E1529");
-    private static final int COLOR_ROW_EVEN = Color.parseColor("#11192E");
-    private static final int COLOR_ROW_ODD = Color.parseColor("#17223F");
-    private static final int COLOR_GOLD_BRIGHT = Color.parseColor("#F5D56E");
-    private static final int COLOR_GOLD_BORDER = Color.parseColor("#D4A731");
-    private static final int COLOR_GOLD_SUBTLE = Color.parseColor("#5C4818");
-    private static final int COLOR_GREEN = Color.parseColor("#4ADE80");
-    private static final int COLOR_WHITE = Color.parseColor("#F8FAFC");
-    private static final int COLOR_TEXT_ROW = Color.parseColor("#E2E8F0");
-    private static final int COLOR_SLATE = Color.parseColor("#94A3B8");
+    private static final int COLOR_BG_ROOT = 0xFF0A0E1A;
+    private static final int COLOR_BG_HEADER = 0xFF131B33;
+    private static final int COLOR_BG_TABLE_HEAD = 0xFF16203C;
+    private static final int COLOR_BG_CARD = 0xFF0E1529;
+    private static final int COLOR_ROW_EVEN = 0xFF11192E;
+    private static final int COLOR_ROW_ODD = 0xFF17223F;
+    private static final int COLOR_GOLD_BRIGHT = 0xFFF5D56E;
+    private static final int COLOR_GOLD_LABEL = 0xFFE5BC4A;
+    private static final int COLOR_GOLD_BORDER = 0xFFD4A731;
+    private static final int COLOR_GOLD_SUBTLE = 0xFF5C4818;
+    private static final int COLOR_GREEN = 0xFF4ADE80;
+    private static final int COLOR_WHITE = 0xFFF8FAFC;
+    private static final int COLOR_TEXT_ROW = 0xFFE2E8F0;
+    private static final int COLOR_SLATE = 0xFF94A3B8;
 
     private static final String[] DAYS_TR = {
             "Pazar", "Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi"
@@ -60,17 +69,95 @@ public class NativeShowcaseShieldView extends FrameLayout {
             "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"
     };
 
+    public static final class FormattedTurkeyClock {
+        public final long syncedEpochMs;
+        public final String headerDateDots;
+        public final String timeHms;
+        public final String dateSubtitleTr;
+
+        public FormattedTurkeyClock(
+                long syncedEpochMs,
+                String headerDateDots,
+                String timeHms,
+                String dateSubtitleTr
+        ) {
+            this.syncedEpochMs = syncedEpochMs;
+            this.headerDateDots = headerDateDots;
+            this.timeHms = timeHms;
+            this.dateSubtitleTr = dateSubtitleTr;
+        }
+    }
+
+    public static final class BottomQuoteItem {
+        public final String label;
+        public final String value;
+
+        public BottomQuoteItem(String label, String value) {
+            this.label = label != null ? label.trim() : "";
+            this.value = value != null ? value.trim() : "";
+        }
+    }
+
+    private static final class ParsedRateRow {
+        final String name;
+        final String buy;
+        final String sell;
+        final String type;
+        final Boolean explicitThickDivider;
+
+        ParsedRateRow(
+                String name,
+                String buy,
+                String sell,
+                String type,
+                Boolean explicitThickDivider
+        ) {
+            this.name = name;
+            this.buy = buy;
+            this.sell = sell;
+            this.type = type;
+            this.explicitThickDivider = explicitThickDivider;
+        }
+    }
+
     private static final class RowHolder {
         final LinearLayout container;
         final TextView nameView;
         final TextView buyView;
         final TextView sellView;
+        final View dividerView;
 
-        RowHolder(LinearLayout container, TextView nameView, TextView buyView, TextView sellView) {
+        RowHolder(
+                LinearLayout container,
+                TextView nameView,
+                TextView buyView,
+                TextView sellView,
+                View dividerView
+        ) {
             this.container = container;
             this.nameView = nameView;
             this.buyView = buyView;
             this.sellView = sellView;
+            this.dividerView = dividerView;
+        }
+    }
+
+    private static final class BottomQuoteHolder {
+        final LinearLayout container;
+        final View separatorView;
+        final TextView labelView;
+        final TextView valueView;
+
+        BottomQuoteHolder(
+                LinearLayout container,
+                View separatorView,
+                TextView labelView,
+                TextView valueView
+        ) {
+            this.container = container;
+            this.separatorView = separatorView;
+            this.labelView = labelView;
+            this.valueView = valueView;
         }
     }
 
@@ -82,10 +169,14 @@ public class NativeShowcaseShieldView extends FrameLayout {
     private final TextView shopSubtitleView;
     private final TextView clockTimeView;
     private final TextView clockDateSubView;
-    private final TextView bottomQuotesView;
+    private final TextView bottomFallbackView;
+    private final LinearLayout bottomQuotesRow;
     private final LinearLayout rowsContainer;
     private final LinearLayout emptyBootstrapBox;
     private final RowHolder[] rowHolders = new RowHolder[MAX_ROWS];
+    private final BottomQuoteHolder[] bottomQuoteHolders = new BottomQuoteHolder[MAX_BOTTOM_QUOTES];
+    private final List<BottomQuoteItem> lastExtraCurrencyQuotes = new ArrayList<>();
+    private volatile long clockOffsetMs = 0L;
 
     private final Runnable nativeClockTick = new Runnable() {
         @Override
@@ -180,7 +271,7 @@ public class NativeShowcaseShieldView extends FrameLayout {
         LinearLayout tableHead = new LinearLayout(context);
         tableHead.setOrientation(LinearLayout.HORIZONTAL);
         tableHead.setGravity(Gravity.CENTER_VERTICAL);
-        tableHead.setBackgroundColor(Color.parseColor("#16203C"));
+        tableHead.setBackgroundColor(COLOR_BG_TABLE_HEAD);
         tableHead.setPadding(dp(12), dp(6), dp(12), dp(6));
 
         TextView thProd = makeHeaderCell(context, "ÜRÜN", COLOR_TEXT_ROW, Gravity.START | Gravity.CENTER_VERTICAL);
@@ -229,16 +320,19 @@ public class NativeShowcaseShieldView extends FrameLayout {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
         ));
 
-        // Önceden tahsisli 15 gerçek kur satırı
+        // Önceden tahsisli 15 gerçek kur satırı (+ 14 Ayar altın kalın ayırıcı çizgi desteği)
         rowsContainer = new LinearLayout(context);
         rowsContainer.setOrientation(LinearLayout.VERTICAL);
         rowsContainer.setVisibility(View.GONE);
         for (int i = 0; i < MAX_ROWS; i++) {
-            LinearLayout row = new LinearLayout(context);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setBackgroundColor(i % 2 == 0 ? COLOR_ROW_EVEN : COLOR_ROW_ODD);
-            row.setPadding(dp(12), dp(2), dp(12), dp(2));
+            LinearLayout slot = new LinearLayout(context);
+            slot.setOrientation(LinearLayout.VERTICAL);
+            slot.setBackgroundColor(i % 2 == 0 ? COLOR_ROW_EVEN : COLOR_ROW_ODD);
+
+            LinearLayout cellsRow = new LinearLayout(context);
+            cellsRow.setOrientation(LinearLayout.HORIZONTAL);
+            cellsRow.setGravity(Gravity.CENTER_VERTICAL);
+            cellsRow.setPadding(dp(12), dp(1), dp(12), dp(1));
 
             TextView nameTv = new TextView(context);
             nameTv.setTextColor(COLOR_TEXT_ROW);
@@ -261,12 +355,21 @@ public class NativeShowcaseShieldView extends FrameLayout {
             sellTv.setGravity(Gravity.CENTER);
             sellTv.setSingleLine(true);
 
-            row.addView(nameTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.38f));
-            row.addView(buyTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.31f));
-            row.addView(sellTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.31f));
+            cellsRow.addView(nameTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.38f));
+            cellsRow.addView(buyTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.31f));
+            cellsRow.addView(sellTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.31f));
+            slot.addView(cellsRow, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+            ));
 
-            rowHolders[i] = new RowHolder(row, nameTv, buyTv, sellTv);
-            rowsContainer.addView(row, new LinearLayout.LayoutParams(
+            View rowDivider = new View(context);
+            rowDivider.setBackgroundColor(COLOR_GOLD_SUBTLE);
+            slot.addView(rowDivider, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))
+            ));
+
+            rowHolders[i] = new RowHolder(slot, nameTv, buyTv, sellTv, rowDivider);
+            rowsContainer.addView(slot, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
             ));
         }
@@ -381,7 +484,7 @@ public class NativeShowcaseShieldView extends FrameLayout {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
         ));
 
-        // 3. Alt Çubuk
+        // 3. Alt Çubuk (Canlı Vitrin ile Birebir Uyumlu HAS, ONS, USD/TRY ve EUR/TRY Kotaları)
         View bottomDivider = new View(context);
         bottomDivider.setBackgroundColor(COLOR_GOLD_SUBTLE);
         rootCol.addView(bottomDivider, new LinearLayout.LayoutParams(
@@ -394,16 +497,65 @@ public class NativeShowcaseShieldView extends FrameLayout {
         bottomBar.setBackgroundColor(COLOR_BG_HEADER);
         bottomBar.setPadding(dp(14), dp(6), dp(14), dp(6));
 
-        bottomQuotesView = new TextView(context);
-        bottomQuotesView.setText("KURMATİK CANLI VİTRİN KORUMA KALKANI AKTİF");
-        bottomQuotesView.setTextColor(COLOR_GOLD_BRIGHT);
-        bottomQuotesView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        bottomQuotesView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        bottomQuotesView.setSingleLine(true);
-        bottomQuotesView.setEllipsize(TextUtils.TruncateAt.END);
-        bottomBar.addView(bottomQuotesView, new LinearLayout.LayoutParams(
+        bottomFallbackView = new TextView(context);
+        bottomFallbackView.setText("KURMATİK CANLI VİTRİN KORUMA KALKANI AKTİF");
+        bottomFallbackView.setTextColor(COLOR_GOLD_BRIGHT);
+        bottomFallbackView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        bottomFallbackView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        bottomFallbackView.setSingleLine(true);
+        bottomFallbackView.setEllipsize(TextUtils.TruncateAt.END);
+        bottomBar.addView(bottomFallbackView, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
         ));
+
+        bottomQuotesRow = new LinearLayout(context);
+        bottomQuotesRow.setOrientation(LinearLayout.HORIZONTAL);
+        bottomQuotesRow.setGravity(Gravity.CENTER_VERTICAL);
+        bottomQuotesRow.setVisibility(View.GONE);
+        for (int q = 0; q < MAX_BOTTOM_QUOTES; q++) {
+            LinearLayout qSlot = new LinearLayout(context);
+            qSlot.setOrientation(LinearLayout.HORIZONTAL);
+            qSlot.setGravity(Gravity.CENTER_VERTICAL);
+            qSlot.setVisibility(View.GONE);
+
+            View sep = new View(context);
+            sep.setBackgroundColor(COLOR_GOLD_SUBTLE);
+            LinearLayout.LayoutParams sepLp = new LinearLayout.LayoutParams(Math.max(1, dp(1)), dp(16));
+            sepLp.leftMargin = dp(11);
+            sepLp.rightMargin = dp(11);
+            sep.setVisibility(q == 0 ? View.GONE : View.VISIBLE);
+            qSlot.addView(sep, sepLp);
+
+            TextView qLabel = new TextView(context);
+            qLabel.setTextColor(COLOR_GOLD_LABEL);
+            qLabel.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+            qLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            qLabel.setSingleLine(true);
+            qSlot.addView(qLabel, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ));
+
+            TextView qVal = new TextView(context);
+            qVal.setTextColor(COLOR_GOLD_BRIGHT);
+            qVal.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            qVal.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+            qVal.setSingleLine(true);
+            LinearLayout.LayoutParams qValLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            qValLp.leftMargin = dp(6);
+            qSlot.addView(qVal, qValLp);
+
+            bottomQuoteHolders[q] = new BottomQuoteHolder(qSlot, sep, qLabel, qVal);
+            bottomQuotesRow.addView(qSlot, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ));
+        }
+        LinearLayout.LayoutParams quotesRowLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        );
+        quotesRowLp.rightMargin = dp(10);
+        bottomBar.addView(bottomQuotesRow, quotesRowLp);
 
         TextView footerBrand = new TextView(context);
         footerBrand.setText("FİYATLAR BİLGİ AMAÇLIDIR • kurmatik.net");
@@ -429,12 +581,21 @@ public class NativeShowcaseShieldView extends FrameLayout {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
         ));
 
-        refreshClockTexts();
+        loadPersistedClockOffset();
         loadPersistedSnapshot();
+        refreshClockTexts();
     }
 
     private int dp(int value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private static void setViewHeightIfChanged(View view, int heightPx) {
+        ViewGroup.LayoutParams lp = view.getLayoutParams();
+        if (lp != null && lp.height != heightPx) {
+            lp.height = heightPx;
+            view.setLayoutParams(lp);
+        }
     }
 
     private static GradientDrawable makeCardBackground(int fillColor, int strokeColor, int radiusPx) {
@@ -454,6 +615,107 @@ public class NativeShowcaseShieldView extends FrameLayout {
         tv.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         return tv;
+    }
+
+    public static long sanitizeClockOffsetMs(long candidateOffsetMs) {
+        if (candidateOffsetMs < -MAX_REASONABLE_CLOCK_OFFSET_MS
+                || candidateOffsetMs > MAX_REASONABLE_CLOCK_OFFSET_MS) {
+            return 0L;
+        }
+        return candidateOffsetMs;
+    }
+
+    public static long computeSyncedEpochMs(long systemNowMs, long clockOffsetMs) {
+        long safeOffset = sanitizeClockOffsetMs(clockOffsetMs);
+        long candidate = systemNowMs + safeOffset;
+        if (candidate < MIN_PLAUSIBLE_EPOCH_MS && systemNowMs >= MIN_PLAUSIBLE_EPOCH_MS) {
+            return systemNowMs;
+        }
+        return candidate;
+    }
+
+    public static FormattedTurkeyClock formatTurkeyClockParts(long systemNowMs, long clockOffsetMs) {
+        long syncedMs = computeSyncedEpochMs(systemNowMs, clockOffsetMs);
+        TimeZone trTz = TimeZone.getTimeZone("GMT+03:00");
+        Calendar cal = Calendar.getInstance(trTz, Locale.US);
+        cal.setTimeInMillis(syncedMs);
+
+        int year = cal.get(Calendar.YEAR);
+        int month = cal.get(Calendar.MONTH);
+        int dom = cal.get(Calendar.DAY_OF_MONTH);
+        int dow = cal.get(Calendar.DAY_OF_WEEK) - 1;
+        int hour = cal.get(Calendar.HOUR_OF_DAY);
+        int minute = cal.get(Calendar.MINUTE);
+        int second = cal.get(Calendar.SECOND);
+
+        String headerDateDots = String.format(Locale.US, "%02d.%02d.%04d", dom, month + 1, year);
+        String timeHms = String.format(Locale.US, "%02d:%02d:%02d", hour, minute, second);
+        String dayName = (dow >= 0 && dow < DAYS_TR.length) ? DAYS_TR[dow] : "";
+        String monthName = (month >= 0 && month < MONTHS_TR.length) ? MONTHS_TR[month] : "";
+        String dateSubtitleTr = dom + " " + monthName + " " + dayName;
+
+        return new FormattedTurkeyClock(syncedMs, headerDateDots, timeHms, dateSubtitleTr);
+    }
+
+    /**
+     * RateTable.tsx (Madde #47) ile birebir aynı kural:
+     * "14 Ayar" satırının altında bir sonraki altın satırı varsa 5dp kalın altın (#F5D56E) ayırıcı çizer.
+     */
+    public static boolean shouldRenderThickAyarDivider(
+            String rowName,
+            String rowType,
+            String nextRowType,
+            boolean hasNextRow,
+            Boolean explicitThickFlag
+    ) {
+        if (!hasNextRow) {
+            return false;
+        }
+        if (explicitThickFlag != null) {
+            return explicitThickFlag;
+        }
+        if (rowName == null) {
+            return false;
+        }
+        if (rowType != null && !rowType.isEmpty() && !"gold".equalsIgnoreCase(rowType)) {
+            return false;
+        }
+        if (nextRowType != null && !nextRowType.isEmpty() && !"gold".equalsIgnoreCase(nextRowType)) {
+            return false;
+        }
+        return rowName.trim().toLowerCase(new Locale("tr", "TR")).contains("14 ayar");
+    }
+
+    public static List<BottomQuoteItem> buildBottomQuoteItems(
+            String hasVal,
+            String onsVal,
+            List<BottomQuoteItem> extraCurrencyQuotes,
+            boolean hasHydratedRates
+    ) {
+        String cleanHas = (hasVal == null || hasVal.trim().isEmpty()) ? "—" : hasVal.trim();
+        String cleanOns = (onsVal == null || onsVal.trim().isEmpty()) ? "—" : onsVal.trim();
+        List<BottomQuoteItem> validExtras = new ArrayList<>();
+        if (extraCurrencyQuotes != null) {
+            int maxExtras = MAX_BOTTOM_QUOTES - 2;
+            for (int i = 0; i < extraCurrencyQuotes.size() && validExtras.size() < maxExtras; i++) {
+                BottomQuoteItem q = extraCurrencyQuotes.get(i);
+                if (q != null && !q.label.isEmpty() && !q.value.isEmpty()) {
+                    validExtras.add(q);
+                }
+            }
+        }
+        boolean hasAnyMeaningfulData = hasHydratedRates
+                || !"—".equals(cleanHas)
+                || !"—".equals(cleanOns)
+                || !validExtras.isEmpty();
+        if (!hasAnyMeaningfulData) {
+            return Collections.emptyList();
+        }
+        List<BottomQuoteItem> result = new ArrayList<>(2 + validExtras.size());
+        result.add(new BottomQuoteItem("HAS", cleanHas));
+        result.add(new BottomQuoteItem("ONS", cleanOns));
+        result.addAll(validExtras);
+        return result;
     }
 
     @Override
@@ -483,26 +745,19 @@ public class NativeShowcaseShieldView extends FrameLayout {
     }
 
     private void refreshClockTexts() {
-        long nowMs = System.currentTimeMillis();
-        TimeZone trTz = TimeZone.getTimeZone("GMT+03:00");
-        Date nowDate = new Date(nowMs);
+        FormattedTurkeyClock parts = formatTurkeyClockParts(System.currentTimeMillis(), clockOffsetMs);
+        headerDateView.setText(parts.headerDateDots);
+        clockTimeView.setText(parts.timeHms);
+        clockDateSubView.setText(parts.dateSubtitleTr);
+    }
 
-        SimpleDateFormat dateDots = new SimpleDateFormat("dd.MM.yyyy", Locale.US);
-        dateDots.setTimeZone(trTz);
-        headerDateView.setText(dateDots.format(nowDate));
-
-        SimpleDateFormat hms = new SimpleDateFormat("HH:mm:ss", Locale.US);
-        hms.setTimeZone(trTz);
-        clockTimeView.setText(hms.format(nowDate));
-
-        java.util.Calendar cal = java.util.Calendar.getInstance(trTz);
-        cal.setTimeInMillis(nowMs);
-        int dom = cal.get(java.util.Calendar.DAY_OF_MONTH);
-        int month = cal.get(java.util.Calendar.MONTH);
-        int dow = cal.get(java.util.Calendar.DAY_OF_WEEK) - 1;
-        String dayName = (dow >= 0 && dow < DAYS_TR.length) ? DAYS_TR[dow] : "";
-        String monthName = (month >= 0 && month < MONTHS_TR.length) ? MONTHS_TR[month] : "";
-        clockDateSubView.setText(dom + " " + monthName + " " + dayName);
+    private void loadPersistedClockOffset() {
+        try {
+            if (prefs.contains(KEY_CLOCK_OFFSET_MS)) {
+                this.clockOffsetMs = sanitizeClockOffsetMs(prefs.getLong(KEY_CLOCK_OFFSET_MS, 0L));
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     private void loadPersistedSnapshot() {
@@ -522,6 +777,51 @@ public class NativeShowcaseShieldView extends FrameLayout {
         applySnapshotJsonInternal(jsonPayload, true);
     }
 
+    private void applyRowDividerStyle(
+            RowHolder holder,
+            boolean isLastRow,
+            boolean thickAyarDivider,
+            boolean goldToCurrencyDivider
+    ) {
+        if (isLastRow) {
+            holder.dividerView.setVisibility(View.GONE);
+            return;
+        }
+        if (thickAyarDivider) {
+            setViewHeightIfChanged(holder.dividerView, Math.max(3, dp(5)));
+            holder.dividerView.setBackgroundColor(COLOR_GOLD_BRIGHT);
+        } else if (goldToCurrencyDivider) {
+            setViewHeightIfChanged(holder.dividerView, Math.max(2, dp(3)));
+            holder.dividerView.setBackgroundColor(COLOR_GOLD_BORDER);
+        } else {
+            setViewHeightIfChanged(holder.dividerView, Math.max(1, dp(1)));
+            holder.dividerView.setBackgroundColor(COLOR_GOLD_SUBTLE);
+        }
+        holder.dividerView.setVisibility(View.VISIBLE);
+    }
+
+    private void applyBottomQuotesToViews(List<BottomQuoteItem> items) {
+        if (items == null || items.isEmpty()) {
+            bottomQuotesRow.setVisibility(View.GONE);
+            bottomFallbackView.setVisibility(View.VISIBLE);
+            return;
+        }
+        int count = Math.min(items.size(), MAX_BOTTOM_QUOTES);
+        for (int i = 0; i < count; i++) {
+            BottomQuoteItem item = items.get(i);
+            BottomQuoteHolder holder = bottomQuoteHolders[i];
+            holder.separatorView.setVisibility(i == 0 ? View.GONE : View.VISIBLE);
+            holder.labelView.setText(item.label.toUpperCase(new Locale("tr", "TR")));
+            holder.valueView.setText(item.value);
+            holder.container.setVisibility(View.VISIBLE);
+        }
+        for (int i = count; i < MAX_BOTTOM_QUOTES; i++) {
+            bottomQuoteHolders[i].container.setVisibility(View.GONE);
+        }
+        bottomFallbackView.setVisibility(View.GONE);
+        bottomQuotesRow.setVisibility(View.VISIBLE);
+    }
+
     private void applySnapshotJsonInternal(String jsonPayload, boolean persist) {
         try {
             JSONObject obj = new JSONObject(jsonPayload);
@@ -531,6 +831,18 @@ public class NativeShowcaseShieldView extends FrameLayout {
             String onsVal = obj.optString("ons", "").trim();
             JSONArray ratesArr = obj.optJSONArray("rates");
 
+            if (obj.has("clockOffsetMs") && !obj.isNull("clockOffsetMs")) {
+                long safeOffset = sanitizeClockOffsetMs(obj.optLong("clockOffsetMs", 0L));
+                boolean offsetChanged = (safeOffset != this.clockOffsetMs);
+                this.clockOffsetMs = safeOffset;
+                if (offsetChanged) {
+                    refreshClockTexts();
+                }
+                if (persist) {
+                    prefs.edit().putLong(KEY_CLOCK_OFFSET_MS, safeOffset).apply();
+                }
+            }
+
             if (!banner.isEmpty()) {
                 bannerTextView.setText(banner.toUpperCase(new Locale("tr", "TR")));
             }
@@ -538,19 +850,24 @@ public class NativeShowcaseShieldView extends FrameLayout {
                 applyShopBranding(shopName);
             }
 
-            StringBuilder bottomSb = new StringBuilder();
-            if (!hasVal.isEmpty() && !"—".equals(hasVal)) {
-                bottomSb.append("HAS  ").append(hasVal);
-            }
-            if (!onsVal.isEmpty() && !"—".equals(onsVal)) {
-                if (bottomSb.length() > 0) bottomSb.append("   |   ");
-                bottomSb.append("ONS  ").append(onsVal);
-            }
-            if (bottomSb.length() > 0) {
-                bottomQuotesView.setText(bottomSb.toString());
+            if (obj.has("bottomQuotes") && !obj.isNull("bottomQuotes")) {
+                lastExtraCurrencyQuotes.clear();
+                JSONArray bqArr = obj.optJSONArray("bottomQuotes");
+                if (bqArr != null) {
+                    int bqLimit = Math.min(bqArr.length(), MAX_BOTTOM_QUOTES - 2);
+                    for (int i = 0; i < bqLimit; i++) {
+                        JSONObject qObj = bqArr.optJSONObject(i);
+                        if (qObj == null) continue;
+                        String lbl = qObj.optString("label", "").trim();
+                        String val = qObj.optString("value", "").trim();
+                        if (!lbl.isEmpty() && !val.isEmpty()) {
+                            lastExtraCurrencyQuotes.add(new BottomQuoteItem(lbl, val));
+                        }
+                    }
+                }
             }
 
-            int populated = 0;
+            List<ParsedRateRow> parsedRows = new ArrayList<>(MAX_ROWS);
             if (ratesArr != null) {
                 int limit = Math.min(ratesArr.length(), MAX_ROWS);
                 for (int i = 0; i < limit; i++) {
@@ -560,25 +877,69 @@ public class NativeShowcaseShieldView extends FrameLayout {
                     String buy = item.optString("buy", "").trim();
                     String sell = item.optString("sell", "").trim();
                     if (name.isEmpty() || buy.isEmpty()) continue;
-
-                    RowHolder holder = rowHolders[populated];
-                    holder.nameView.setText(name);
-                    holder.buyView.setText(buy);
-                    holder.sellView.setText(sell);
-                    holder.container.setVisibility(View.VISIBLE);
-                    populated++;
+                    String rowType = item.optString("type", "").trim();
+                    Boolean explicitThick = item.has("thickDivider") && !item.isNull("thickDivider")
+                            ? item.optBoolean("thickDivider", false)
+                            : null;
+                    parsedRows.add(new ParsedRateRow(name, buy, sell, rowType, explicitThick));
                 }
+            }
+
+            int populated = parsedRows.size();
+            for (int i = 0; i < populated; i++) {
+                ParsedRateRow cur = parsedRows.get(i);
+                boolean hasNext = (i + 1) < populated;
+                ParsedRateRow next = hasNext ? parsedRows.get(i + 1) : null;
+                boolean thickAyar = shouldRenderThickAyarDivider(
+                        cur.name,
+                        cur.type,
+                        next != null ? next.type : null,
+                        hasNext,
+                        cur.explicitThickDivider
+                );
+                boolean goldToCurrency = hasNext
+                        && !thickAyar
+                        && (cur.type.isEmpty() || "gold".equalsIgnoreCase(cur.type))
+                        && next != null
+                        && "currency".equalsIgnoreCase(next.type);
+
+                RowHolder holder = rowHolders[i];
+                holder.nameView.setText(cur.name);
+                holder.buyView.setText(cur.buy);
+                holder.sellView.setText(cur.sell);
+                applyRowDividerStyle(holder, !hasNext, thickAyar, goldToCurrency);
+                holder.container.setVisibility(View.VISIBLE);
             }
 
             for (int i = populated; i < MAX_ROWS; i++) {
                 rowHolders[i].container.setVisibility(View.GONE);
             }
 
+            List<BottomQuoteItem> bottomItems = buildBottomQuoteItems(
+                    hasVal,
+                    onsVal,
+                    lastExtraCurrencyQuotes,
+                    populated > 0
+            );
+            applyBottomQuotesToViews(bottomItems);
+
             if (populated > 0) {
                 emptyBootstrapBox.setVisibility(View.GONE);
                 rowsContainer.setVisibility(View.VISIBLE);
                 if (persist) {
-                    prefs.edit().putString(KEY_SNAPSHOT_JSON, jsonPayload).apply();
+                    String toPersist = jsonPayload;
+                    if (!obj.has("bottomQuotes") && !lastExtraCurrencyQuotes.isEmpty()) {
+                        JSONArray preservedBq = new JSONArray();
+                        for (BottomQuoteItem q : lastExtraCurrencyQuotes) {
+                            JSONObject qJson = new JSONObject();
+                            qJson.put("label", q.label);
+                            qJson.put("value", q.value);
+                            preservedBq.put(qJson);
+                        }
+                        obj.put("bottomQuotes", preservedBq);
+                        toPersist = obj.toString();
+                    }
+                    prefs.edit().putString(KEY_SNAPSHOT_JSON, toPersist).apply();
                 }
             }
         } catch (Throwable ignored) {

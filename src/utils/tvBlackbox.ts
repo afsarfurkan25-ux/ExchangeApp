@@ -1,7 +1,17 @@
 import type { RealtimeChannel, SupabaseClient } from '@supabase/supabase-js';
-import type { Rate, Settings } from '../context/ExchangeContext';
-import { formatDisplayPrice, isEmptySellValue } from './priceGuard';
-import { formatTurkeyDateDots, formatTurkeyTimeHMS, getSyncedNowMs } from './turkeyClock';
+import type { Rate, Settings, TickerItem } from '../context/ExchangeContext';
+import {
+    formatDisplayPrice,
+    isEmptySellValue,
+    isStaticUsdOrEurTickerItem,
+    splitTickerBuySellValue,
+} from './priceGuard';
+import {
+    formatTurkeyDateDots,
+    formatTurkeyTimeHMS,
+    getServerClockOffsetMs,
+    getSyncedNowMs,
+} from './turkeyClock';
 
 export const MAX_BLACKBOX_EVENTS = 60;
 const BLACKBOX_STORAGE_KEY = 'kurmatik_blackbox_ring_v1';
@@ -310,35 +320,128 @@ export function buildPresenceDeviceInfo(): string {
     return sanitizeBlackboxText(`Web • ${rep.webViewVersion} • ${rep.screenResolution}`, 180);
 }
 
+export interface NativeShieldBottomQuote {
+    label: string;
+    value: string;
+}
+
+function formatStaticUsdEurForShield(rawValue: string): string {
+    const { buy, sell } = splitTickerBuySellValue(rawValue);
+    if (buy && sell) return `${buy} - ${sell}`;
+    if (buy) return buy;
+    return '—';
+}
+
+function resolveStaticBottomQuotesForShield(
+    tickerItems: TickerItem[],
+    displayRates: Rate[],
+    isApiMode: boolean
+): NativeShieldBottomQuote[] {
+    const visibleUsdEur = tickerItems.filter(
+        (item) => item.isVisible !== false && Boolean(item.name?.trim()) && isStaticUsdOrEurTickerItem(item)
+    );
+    return visibleUsdEur.slice(0, 4).map((item) => {
+        const label = item.name.trim();
+        if (isApiMode && item.liveSymbol) {
+            const matched = displayRates.find((r) => r.liveSymbol === item.liveSymbol);
+            if (matched) {
+                const val = matched.sell?.trim()
+                    ? `${matched.buy} - ${matched.sell}`
+                    : matched.buy;
+                return { label, value: val };
+            }
+        }
+        return {
+            label,
+            value: formatStaticUsdEurForShield(item.value),
+        };
+    });
+}
+
+function resolveSyncedClockOffsetMs(): number {
+    const t0 = Date.now();
+    const syncedNow = getSyncedNowMs();
+    const t1 = Date.now();
+    const knownOffset = getServerClockOffsetMs();
+    if (syncedNow >= t0 + knownOffset && syncedNow <= t1 + knownOffset) {
+        return Math.round(knownOffset);
+    }
+    return Math.round(syncedNow - t0);
+}
+
 /**
- * Android TV Yerel Vitrin Kalkanına (NativeShowcaseShieldView) son geçerli kurları sıfır-gereksiz
- * çağrıyla (yalnızca veri imzası gerçekten değiştiğinde, 400ms birleştirilmiş) senkronlar.
+ * Android TV Yerel Vitrin Kalkanına (NativeShowcaseShieldView) son geçerli kurları,
+ * 14 Ayar altın kalın ayırıcı çizgisini, alt bant HAS/ONS/USD/EUR kotalarını ve
+ * sunucu saat farkını (clockOffsetMs) sıfır-gereksiz çağrıyla (400ms birleştirilmiş) senkronlar.
  */
 export function syncShowcaseSnapshotToNativeShield(
     displayRates: Rate[],
     displaySettings: Settings,
-    liveRates: { has: string; ons: string }
+    liveRates: { has: string; ons: string },
+    tickerItems?: TickerItem[]
 ): void {
     if (typeof window === 'undefined' || !window.KurmatikAndroidUpdater?.syncNativeShowcaseSnapshot) {
         return;
     }
 
-    const visibleRows = displayRates
-        .filter((r) => r.isVisible !== false && Boolean(r.name?.trim()))
-        .slice(0, 15)
-        .map((r) => ({
-            name: r.name.trim(),
+    const visibleGold = displayRates.filter(
+        (r) => r.type !== 'currency' && r.isVisible !== false && Boolean(r.name?.trim())
+    );
+    const visibleCurrency = displayRates.filter(
+        (r) => r.type === 'currency' && r.isVisible !== false && Boolean(r.name?.trim())
+    );
+
+    const formattedGold: Array<{
+        name: string;
+        buy: string;
+        sell: string;
+        type?: 'currency';
+        thickDivider?: boolean;
+    }> = visibleGold.map((r, idx) => {
+        const safeName = r.name.trim();
+        const hasNextGold = Boolean(visibleGold[idx + 1]);
+        const thickDivider = hasNextGold && safeName.toLocaleLowerCase('tr-TR').includes('14 ayar');
+        return {
+            name: safeName,
             buy: formatDisplayPrice(r.buy),
             sell: isEmptySellValue(r.sell) ? '' : formatDisplayPrice(r.sell),
-        }));
+            ...(thickDivider ? { thickDivider: true } : {}),
+        };
+    });
 
+    const formattedCurrency: Array<{
+        name: string;
+        buy: string;
+        sell: string;
+        type?: 'currency';
+        thickDivider?: boolean;
+    }> = visibleCurrency.map((r) => ({
+        name: r.name.trim(),
+        buy: formatDisplayPrice(r.buy),
+        sell: isEmptySellValue(r.sell) ? '' : formatDisplayPrice(r.sell),
+        type: 'currency',
+    }));
+
+    const visibleRows = [...formattedGold, ...formattedCurrency].slice(0, 15);
     if (visibleRows.length === 0) return;
+
+    const lastRow = visibleRows[visibleRows.length - 1];
+    if (lastRow?.thickDivider) {
+        delete lastRow.thickDivider;
+    }
+
+    const clockOffsetMs = resolveSyncedClockOffsetMs();
+    const bottomQuotes = Array.isArray(tickerItems)
+        ? resolveStaticBottomQuotesForShield(tickerItems, displayRates, Boolean(displaySettings.isApiMode))
+        : undefined;
 
     const payloadObj = {
         shopName: (displaySettings.shopName || 'KURMATİK').trim(),
         scrollingText: (displaySettings.scrollingText || '').trim(),
         has: liveRates.has || '—',
         ons: liveRates.ons || '—',
+        ...(bottomQuotes !== undefined ? { bottomQuotes } : {}),
+        clockOffsetMs,
         rates: visibleRows,
     };
 

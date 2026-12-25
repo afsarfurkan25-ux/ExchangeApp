@@ -5,9 +5,88 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import org.junit.Test;
 
 public class TvSurfaceAndBlackboxUnitTest {
+
+    /**
+     * Skia/Android Canvas ile birebir aynı ön-çarpımlı (pre-concatenated: M' = M * Op)
+     * 2B afin dönüşüm matrisini uygulayan saf JVM test tuvali.
+     */
+    private static final class AffineSampleTestCanvas
+            implements VisualSurfaceHealthDetector.ViewportCanvasTransform {
+        final int width;
+        final int height;
+        final int[] pixels;
+        // 2x3 afin matris: [m00, m01, m02; m10, m11, m12]
+        double m00 = 1.0;
+        double m01 = 0.0;
+        double m02 = 0.0;
+        double m10 = 0.0;
+        double m11 = 1.0;
+        double m12 = 0.0;
+
+        AffineSampleTestCanvas(int width, int height) {
+            this.width = width;
+            this.height = height;
+            this.pixels = new int[width * height];
+        }
+
+        @Override
+        public void scale(float sx, float sy) {
+            // M' = M * S(sx, sy)
+            m00 *= sx;
+            m01 *= sy;
+            m10 *= sx;
+            m11 *= sy;
+        }
+
+        @Override
+        public void translate(float dx, float dy) {
+            // M' = M * T(dx, dy)
+            m02 += m00 * dx + m01 * dy;
+            m12 += m10 * dx + m11 * dy;
+        }
+
+        void fillRectInContentCoords(int left, int top, int right, int bottom, int argb) {
+            int bx0 = (int) Math.floor(m00 * left + m01 * top + m02);
+            int by0 = (int) Math.floor(m10 * left + m11 * top + m12);
+            int bx1 = (int) Math.ceil(m00 * right + m01 * bottom + m02);
+            int by1 = (int) Math.ceil(m10 * right + m11 * bottom + m12);
+
+            int clampedX0 = Math.max(0, Math.min(width, Math.min(bx0, bx1)));
+            int clampedX1 = Math.max(0, Math.min(width, Math.max(bx0, bx1)));
+            int clampedY0 = Math.max(0, Math.min(height, Math.min(by0, by1)));
+            int clampedY1 = Math.max(0, Math.min(height, Math.max(by0, by1)));
+
+            for (int y = clampedY0; y < clampedY1; y++) {
+                int row = y * width;
+                for (int x = clampedX0; x < clampedX1; x++) {
+                    pixels[row + x] = argb;
+                }
+            }
+        }
+
+        /**
+         * View.drawBackground() ve Chromium AwContents.onDraw()'ın görünür pencereyi
+         * [scrollX..scrollX+viewW, scrollY..scrollY+viewH] koordinatlarına çizmesini simüle eder.
+         */
+        void simulateScrolledWebViewDraw(int viewW, int viewH, int scrollX, int scrollY) {
+            fillRectInContentCoords(scrollX, scrollY, scrollX + viewW, scrollY + viewH, 0xFF0A0E1A);
+            for (int rowIdx = 0; rowIdx < 8; rowIdx++) {
+                int top = scrollY + 90 + rowIdx * 110;
+                int bottom = top + 72;
+                int cardColor = (rowIdx % 2 == 0) ? 0xFF131B33 : 0xFF17223F;
+                fillRectInContentCoords(scrollX + 80, top, scrollX + viewW - 80, bottom, cardColor);
+                // Input alanları, altın başlıklar ve yeşil kaydet butonları
+                fillRectInContentCoords(scrollX + 140, top + 18, scrollX + 520, top + 52, 0xFFE2E8F0);
+                fillRectInContentCoords(scrollX + 760, top + 18, scrollX + 1080, top + 52, 0xFFF5D56E);
+                fillRectInContentCoords(scrollX + 1220, top + 18, scrollX + 1540, top + 52, 0xFF4ADE80);
+            }
+        }
+    }
 
     @Test
     public void detectsSolidWhiteGlBufferAsLockedWhite() {
@@ -125,5 +204,163 @@ public class TvSurfaceAndBlackboxUnitTest {
         assertFalse(clean.contains("sec999"));
         assertFalse(clean.contains("myJwt.123.456"));
         assertTrue(clean.contains("[REDACTED]"));
+    }
+
+    @Test
+    public void scrolledWebViewViewportSamplingTranslatesVisibleContentInto96x54Bitmap() {
+        final int viewW = 1920;
+        final int viewH = 1080;
+        final int scrollX = 240;
+        final int scrollY = 1620; // scrollY >= viewH (#/admin, #/panel veya #/register aşağı kaydırılmış)
+
+        // 1. Regresyon kanıtı: (-scrollX, -scrollY) ötelemesi OLMADAN yalnızca scale(sx, sy) yapılırsa
+        // görünür pencere [96x54] tamponunun tamamen dışına düşer ve sahte LOCKED_BLACK üretir!
+        AffineSampleTestCanvas buggyUnscrolledCanvas = new AffineSampleTestCanvas(
+                VisualSurfaceHealthDetector.SAMPLE_WIDTH,
+                VisualSurfaceHealthDetector.SAMPLE_HEIGHT
+        );
+        VisualSurfaceHealthDetector.applyViewportSamplingTransform(
+                buggyUnscrolledCanvas,
+                viewW,
+                viewH,
+                0,
+                0,
+                VisualSurfaceHealthDetector.SAMPLE_WIDTH,
+                VisualSurfaceHealthDetector.SAMPLE_HEIGHT
+        );
+        buggyUnscrolledCanvas.simulateScrolledWebViewDraw(viewW, viewH, scrollX, scrollY);
+        VisualSurfaceHealthDetector.AnalysisResult buggyRes =
+                VisualSurfaceHealthDetector.analyzePixelBuffer(
+                        buggyUnscrolledCanvas.pixels,
+                        VisualSurfaceHealthDetector.SAMPLE_WIDTH,
+                        VisualSurfaceHealthDetector.SAMPLE_HEIGHT
+                );
+        assertEquals(VisualSurfaceHealthDetector.Verdict.LOCKED_BLACK, buggyRes.verdict);
+
+        // 2. Düzeltilmiş üretim dönüşümü: scale(sx, sy) + translate(-scrollX, -scrollY) ile
+        // kaydırılmış görünür pencere tam olarak [0..96, 0..54] içine eşlenir ve HEALTHY döner!
+        AffineSampleTestCanvas fixedScrolledCanvas = new AffineSampleTestCanvas(
+                VisualSurfaceHealthDetector.SAMPLE_WIDTH,
+                VisualSurfaceHealthDetector.SAMPLE_HEIGHT
+        );
+        VisualSurfaceHealthDetector.applyViewportSamplingTransform(
+                fixedScrolledCanvas,
+                viewW,
+                viewH,
+                scrollX,
+                scrollY,
+                VisualSurfaceHealthDetector.SAMPLE_WIDTH,
+                VisualSurfaceHealthDetector.SAMPLE_HEIGHT
+        );
+        fixedScrolledCanvas.simulateScrolledWebViewDraw(viewW, viewH, scrollX, scrollY);
+        VisualSurfaceHealthDetector.AnalysisResult fixedRes =
+                VisualSurfaceHealthDetector.analyzePixelBuffer(
+                        fixedScrolledCanvas.pixels,
+                        VisualSurfaceHealthDetector.SAMPLE_WIDTH,
+                        VisualSurfaceHealthDetector.SAMPLE_HEIGHT
+                );
+        assertEquals(VisualSurfaceHealthDetector.Verdict.HEALTHY, fixedRes.verdict);
+        assertTrue(fixedRes.isHealthy());
+        assertFalse(fixedRes.isSurfaceAnomaly());
+
+        // 3. Çok derin dikey kaydırma (scrollY = 5 * viewH) ve negatif overscroll (scrollY = -120) sınır testleri
+        for (int testScrollY : new int[]{0, 5400, -120}) {
+            AffineSampleTestCanvas edgeCanvas = new AffineSampleTestCanvas(96, 54);
+            VisualSurfaceHealthDetector.applyViewportSamplingTransform(
+                    edgeCanvas, viewW, viewH, 0, testScrollY, 96, 54
+            );
+            edgeCanvas.simulateScrolledWebViewDraw(viewW, viewH, 0, testScrollY);
+            assertEquals(
+                    VisualSurfaceHealthDetector.Verdict.HEALTHY,
+                    VisualSurfaceHealthDetector.analyzePixelBuffer(edgeCanvas.pixels, 96, 54).verdict
+            );
+        }
+
+        // 4. Sıfır / negatif geçersiz boyutlarda sıfıra bölme hatası olmadan güvenli çıkış
+        AffineSampleTestCanvas zeroBoundsCanvas = new AffineSampleTestCanvas(96, 54);
+        VisualSurfaceHealthDetector.applyViewportSamplingTransform(zeroBoundsCanvas, 0, -10, 100, 200, 96, 54);
+        assertEquals(1.0, zeroBoundsCanvas.m00, 1e-9);
+        assertEquals(0.0, zeroBoundsCanvas.m02, 1e-9);
+    }
+
+    @Test
+    public void nativeShieldSyncedClockAppliesPositiveNegativeAnd1970RtcOffsetsAndRejectsOverflow() {
+        // Gerçek sunucu zamanı: 25 Aralık 2026 Cuma 11:30:45 Türkiye (GMT+03:00) = 2026-12-25T08:30:45Z
+        final long realServerEpochMs = 1_798_187_445_000L;
+
+        // 1. RTC pili bitmiş / NTP bozuk TV (1970-01-01 00:05:00 UTC = 300.000 ms)
+        long broken1970TvClockMs = 300_000L;
+        long offsetFrom1970 = realServerEpochMs - broken1970TvClockMs;
+        NativeShowcaseShieldView.FormattedTurkeyClock synced1970 =
+                NativeShowcaseShieldView.formatTurkeyClockParts(broken1970TvClockMs, offsetFrom1970);
+        assertEquals("25.12.2026", synced1970.headerDateDots);
+        assertEquals("11:30:45", synced1970.timeHms);
+        assertEquals("25 Aralık Cuma", synced1970.dateSubtitleTr);
+
+        // 2. İleri kaymış TV sistem saati (+3 saat 15 dk ileride -> negatif clockOffsetMs)
+        long driftedAheadTvClockMs = realServerEpochMs + (3L * 3600_000L + 15L * 60_000L);
+        long negativeOffset = realServerEpochMs - driftedAheadTvClockMs;
+        NativeShowcaseShieldView.FormattedTurkeyClock syncedNegative =
+                NativeShowcaseShieldView.formatTurkeyClockParts(driftedAheadTvClockMs, negativeOffset);
+        assertEquals("25.12.2026", syncedNegative.headerDateDots);
+        assertEquals("11:30:45", syncedNegative.timeHms);
+        assertEquals("25 Aralık Cuma", syncedNegative.dateSubtitleTr);
+
+        // 3. Long.MAX_VALUE / Long.MIN_VALUE taşma koruması (Math.abs(Long.MIN_VALUE) tuzağına düşmez!)
+        assertEquals(0L, NativeShowcaseShieldView.sanitizeClockOffsetMs(Long.MAX_VALUE));
+        assertEquals(0L, NativeShowcaseShieldView.sanitizeClockOffsetMs(Long.MIN_VALUE));
+
+        // 4. Geçerli sistem saatini 2023 öncesine düşürecek bayat negatif ofset koruması
+        assertEquals(
+                realServerEpochMs,
+                NativeShowcaseShieldView.computeSyncedEpochMs(realServerEpochMs, -400_000_000_000L)
+        );
+    }
+
+    @Test
+    public void nativeShieldRendersThickAyarDividerAndBottomHasOnsUsdEurQuotes() {
+        // 1. 14 Ayar altın kalın ayırıcı (Madde #47) doğrulaması
+        assertTrue(NativeShowcaseShieldView.shouldRenderThickAyarDivider(
+                "14 Ayar", "gold", "gold", true, Boolean.TRUE
+        ));
+        // Eski v1.3.38 kalıcı JSON (type ve explicitThickFlag yokken) geriye dönük uyumluluk
+        assertTrue(NativeShowcaseShieldView.shouldRenderThickAyarDivider(
+                "14 Ayar", "", "", true, null
+        ));
+        assertTrue(NativeShowcaseShieldView.shouldRenderThickAyarDivider(
+                "14 AYAR ALTIN", "gold", "gold", true, null
+        ));
+        // Tablonun en son satırıysa veya hemen arkasından döviz satırı geliyorsa kalın ayar çizgisi çizilmez
+        assertFalse(NativeShowcaseShieldView.shouldRenderThickAyarDivider(
+                "14 Ayar", "gold", "gold", false, Boolean.TRUE
+        ));
+        assertFalse(NativeShowcaseShieldView.shouldRenderThickAyarDivider(
+                "14 Ayar", "gold", "currency", true, null
+        ));
+        assertFalse(NativeShowcaseShieldView.shouldRenderThickAyarDivider(
+                "18 Ayar", "gold", "gold", true, null
+        ));
+
+        // 2. Alt çubuk HAS, ONS, USD/TRY ve EUR/TRY kotaları doğrulaması
+        List<NativeShowcaseShieldView.BottomQuoteItem> usdEurExtras = Arrays.asList(
+                new NativeShowcaseShieldView.BottomQuoteItem("USD/TRY", "51.00 - 51.75"),
+                new NativeShowcaseShieldView.BottomQuoteItem("EUR/TRY", "55.00 - 55.25")
+        );
+        List<NativeShowcaseShieldView.BottomQuoteItem> fullBottom =
+                NativeShowcaseShieldView.buildBottomQuoteItems("6010.00", "3640.00", usdEurExtras, true);
+        assertEquals(4, fullBottom.size());
+        assertEquals("HAS", fullBottom.get(0).label);
+        assertEquals("6010.00", fullBottom.get(0).value);
+        assertEquals("ONS", fullBottom.get(1).label);
+        assertEquals("3640.00", fullBottom.get(1).value);
+        assertEquals("USD/TRY", fullBottom.get(2).label);
+        assertEquals("51.00 - 51.75", fullBottom.get(2).value);
+        assertEquals("EUR/TRY", fullBottom.get(3).label);
+        assertEquals("55.00 - 55.25", fullBottom.get(3).value);
+
+        // İlk kurulum (henüz hiçbir veri yokken) boş liste dönerek yedek koruma metnini korur
+        assertTrue(NativeShowcaseShieldView.buildBottomQuoteItems(
+                "", "", Collections.emptyList(), false
+        ).isEmpty());
     }
 }
