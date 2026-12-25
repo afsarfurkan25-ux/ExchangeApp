@@ -560,9 +560,17 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
 
     const displaySettings = useMemo<Settings>(() => {
         let next: Settings;
-        if (!currentUser || currentUser.role === 'Admin' || currentUser.role === 'Yönetici') {
+        if (!currentUser) {
             next = {
                 ...settings,
+                qrUrl: normalizeQrUrl(settings.qrUrl, true),
+            };
+        } else if (currentUser.role === 'Admin' || currentUser.role === 'Yönetici') {
+            // Admin, Yönetici ve Üye birbirinden bağımsızdır: merkez ekran ayarları korunur, mağaza adı kullanıcıya özel ayrılır
+            const ownShopName = (memberPreferences?.shopName || currentUser.shopName || settings.shopName).trim() || settings.shopName;
+            next = {
+                ...settings,
+                shopName: ownShopName,
                 qrUrl: normalizeQrUrl(settings.qrUrl, true),
             };
         } else {
@@ -639,13 +647,8 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         };
     }, []);
 
-    // Load isolated preferences for logged-in member (Supabase member_settings + Offline Cache)
+    // Load isolated preferences for EVERY logged-in user (Admin, Yönetici, Üye — Supabase member_settings + Offline Cache)
     const loadPreferencesForMember = useCallback(async (member: Member) => {
-        if (member.role === 'Admin' || member.role === 'Yönetici') {
-            setMemberPreferences(null);
-            return;
-        }
-
         const cached = await offlineCache.loadMemberPrefs(member.id);
         if (currentUserIdRef.current && currentUserIdRef.current !== member.id) return;
         const sanitizedCached = cached
@@ -2184,6 +2187,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 if (!memberUpdErr && memberUpdRows && memberUpdRows.length > 0) {
                     const updatedUser = stripSensitiveMemberFields({ ...currentUser, shopName: next.shopName });
                     setCurrentUser(updatedUser);
+                    setMembers(prev => prev.map(m => m.id === currentUser.id ? { ...m, shopName: next.shopName } : m));
                     localStorage.setItem('currentUser', JSON.stringify(updatedUser));
                 }
             }

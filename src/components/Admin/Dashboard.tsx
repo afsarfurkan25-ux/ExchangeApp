@@ -39,7 +39,8 @@ import {
 const Dashboard: React.FC = () => {
     const navigate = useNavigate();
     const context = useExchange();
-    const { settings, updateSettings, rates, updateRates, tickerItems, updateTickerItems, members, updateMembers, deleteMembers, updateMemberPassword, historyLogs, clearHistory, logoutUser, currentUser, refreshTables, liveMarketRates, refreshAllData } = context;
+    const { settings, updateSettings, memberPreferences, updateMemberPreferences, rates, updateRates, tickerItems, updateTickerItems, members, updateMembers, deleteMembers, updateMemberPassword, historyLogs, clearHistory, logoutUser, currentUser, refreshTables, liveMarketRates, refreshAllData } = context;
+    const ownShopName = (memberPreferences?.shopName || currentUser?.shopName || settings.shopName).trim() || settings.shopName;
     const {
         platform: updaterPlatform,
         isBusy: isUpdaterBusy,
@@ -71,7 +72,7 @@ const Dashboard: React.FC = () => {
         });
     };
 
-    const [localShopName, setLocalShopName] = useState(settings.shopName);
+    const [localShopName, setLocalShopName] = useState(ownShopName);
     const [localTicker, setLocalTicker] = useState(settings.scrollingText);
     const [localQrUrl, setLocalQrUrl] = useState(settings.qrUrl || "");
     const [localIsApiMode, setLocalIsApiMode] = useState<boolean>(Boolean(settings.isApiMode));
@@ -229,11 +230,18 @@ const Dashboard: React.FC = () => {
         }
     }
 
+    const [prevOwnShopName, setPrevOwnShopName] = useState(ownShopName);
+    if (prevOwnShopName !== ownShopName) {
+        setPrevOwnShopName(ownShopName);
+        if (!settingsDirty) {
+            setLocalShopName(ownShopName);
+        }
+    }
+
     const [prevSettings, setPrevSettings] = useState(settings);
     if (prevSettings !== settings) {
         setPrevSettings(settings);
         if (!settingsDirty) {
-            setLocalShopName(settings.shopName);
             setLocalTicker(settings.scrollingText);
             setLocalQrUrl(settings.qrUrl || "");
             setLocalFontSize(settings.displayFontSize || 100);
@@ -475,10 +483,12 @@ const Dashboard: React.FC = () => {
             ? sanitizedChartItems
             : Array.from(validFiyatYonetimiSet);
 
-        // 2. Merkez ayarları kaydet ve sonucu bekle
+        const cleanShopName = localShopName.trim() || ownShopName;
+
+        // 2. Merkez ayarları kaydet (mağaza adı kullanıcıya özel olduğu için global public.settings id=1.shop_name korunur)
         const settingsOk = await updateSettings({
             ...settings,
-            shopName: localShopName,
+            shopName: settings.shopName,
             scrollingText: localTicker,
             qrUrl: localQrUrl,
             displayFontSize: clampDisplayFontSize(localFontSize),
@@ -492,12 +502,26 @@ const Dashboard: React.FC = () => {
             alert('Genel ayarlar veritabanına kaydedilemedi.');
             return;
         }
+
+        // 2b. Kullanıcının (Admin / Yönetici) kendi mağaza adını izole olarak kaydet
+        if (currentUser && (
+            cleanShopName !== ownShopName ||
+            cleanShopName !== (memberPreferences?.shopName || '').trim() ||
+            cleanShopName !== (currentUser.shopName || '').trim()
+        )) {
+            const prefRes = await updateMemberPreferences({ shopName: cleanShopName });
+            if (!prefRes.ok) {
+                alert('Mağaza adı kaydedilemedi: ' + (prefRes.error || 'Yetki hatası'));
+                return;
+            }
+        }
+        setLocalShopName(cleanShopName);
         setSettingsDirty(false);
 
-        if (currentUser?.name) {
-            const userKey = `userPanelSettings_${currentUser.name}`;
+        if (currentUser?.id) {
+            const userKey = `userPanelSettings_${currentUser.id}`;
             const userSettings = {
-                shopName: localShopName,
+                shopName: cleanShopName,
                 scrollingText: localTicker,
                 qrUrl: localQrUrl
             };
@@ -578,7 +602,7 @@ const Dashboard: React.FC = () => {
         }
         setLocalChartItems(validSelected);
         const hasOtherUnsavedSettings =
-            localShopName !== settings.shopName ||
+            localShopName.trim() !== ownShopName ||
             localTicker !== settings.scrollingText ||
             (localQrUrl || '') !== (settings.qrUrl || '') ||
             localFontSize !== (settings.displayFontSize || 100) ||

@@ -408,11 +408,12 @@ const UserPanel: React.FC = () => {
 
         const clampedFont = clampDisplayFontSize(localFontSize);
 
-        // Admin veya Yönetici /panel üzerinden genel ayar kaydettiğinde merkez ayarları güncelle (BUG-07)
+        // Admin veya Yönetici /panel üzerinden kaydettiğinde ortak ayarları günceller; mağaza adı kullanıcıya özel izole kaydedilir
         if (canEdit) {
+            const cleanShopName = localShopName.trim() || displaySettings.shopName;
             const ok = await updateSettings({
                 ...settings,
-                shopName: localShopName.trim() || settings.shopName,
+                shopName: settings.shopName,
                 scrollingText: localScrollingText,
                 qrUrl: localQrUrl.trim(),
                 displayFontSize: clampedFont,
@@ -421,8 +422,16 @@ const UserPanel: React.FC = () => {
                 alert('Merkez genel ayarlar kaydedilemedi.');
                 return;
             }
+            if (cleanShopName !== (memberPreferences?.shopName || '').trim() || cleanShopName !== (currentUser?.shopName || '').trim()) {
+                const prefRes = await updateMemberPreferences({ shopName: cleanShopName });
+                if (!prefRes.ok) {
+                    alert('Mağaza adınız kaydedilemedi: ' + (prefRes.error || 'Yetki hatası'));
+                    return;
+                }
+            }
+            setLocalShopName(cleanShopName);
             setSettingsDirty(false);
-            alert('Merkez vitrin ayarları başarıyla güncellendi!');
+            alert('Ayarlarınız başarıyla güncellendi! (Mağaza adınız diğer hesaplardan bağımsız kaydedildi)');
             return;
         }
 

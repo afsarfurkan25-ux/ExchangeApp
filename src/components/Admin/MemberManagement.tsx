@@ -443,6 +443,15 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
                                         setEditPwSaving(false);
                                         return;
                                     }
+                                    const cleanEditShopName = editShopName.trim() || null;
+                                    if (prevMember && (prevMember.shopName || null) !== cleanEditShopName) {
+                                        await Promise.resolve(
+                                            supabase
+                                                .from('member_settings')
+                                                .update({ shop_name: cleanEditShopName })
+                                                .eq('member_id', editMemberId!)
+                                        ).catch(() => {});
+                                    }
                                     const index = localMembers.findIndex(m => m.id === editMemberId);
                                     if (index > -1) {
                                         const newMembers = [...localMembers];
