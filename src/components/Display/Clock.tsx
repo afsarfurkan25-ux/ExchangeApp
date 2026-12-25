@@ -1,8 +1,4 @@
 import React, { useState, useEffect } from 'react';
-import { QRCodeSVG } from 'qrcode.react';
-import { useExchange } from '../../hooks/useExchange';
-import { useOptionalShowcaseCore } from '../../context/ShowcaseContexts';
-import { normalizeQrUrl } from '../../utils/priceGuard';
 import {
     getSyncedNowMs,
     getTurkeyTimeParts,
@@ -30,8 +26,8 @@ const SVG_CLOCK_TICKS = Array.from({ length: 60 }, (_, i) => {
     );
 });
 
-// Saniyede bir 60 kadran çizgisinin ve radialGradient'in yeniden uzlaştırılmasını ve Skia Ganesh FBO
-// yeniden pikselleştirilmesini (günde 86.400 kez!) sıfırlamak için statik kadran ayrı bir <svg> katmanıdır.
+// Saniyede/dakikada bir 60 kadran çizgisinin ve radialGradient'in yeniden uzlaştırılmasını ve Skia Ganesh FBO
+// yeniden pikselleştirilmesini sıfırlamak için statik kadran ayrı bir <svg> katmanıdır.
 const StaticClockDialSvg = React.memo(() => (
     <svg
         viewBox="0 0 200 200"
@@ -67,52 +63,9 @@ const StaticClockDialSvg = React.memo(() => (
     </svg>
 ));
 
-// 7/24 Stabilizasyon: Chromium <88 (Android 8-10 TV WebView) sürümlerinde aspectRatio eksikliğinden
-// kaynaklanan tam genişlik beyaz kutu flaşını önler; #F8FAFC yumuşak kırık beyaz zemin (>16:1 kontrast)
-// agresif dinamik arka aydınlatmalı TV panellerinde parlaklık çökmesini (kararma) sıfırlar!
-const FrozenQrCodeMatrix = React.memo(({ value }: { value: string }) => (
-    <svg
-        viewBox="0 0 280 280"
-        preserveAspectRatio="xMidYMid meet"
-        style={{ width: '100%', height: '100%', display: 'block' }}
-    >
-        <rect x="0" y="0" width="280" height="280" rx="14" ry="14" fill="#F8FAFC" />
-        <g transform="translate(12, 12)">
-            <QRCodeSVG
-                value={value}
-                size={256}
-                bgColor="#F8FAFC"
-                fgColor="#000000"
-                level="M"
-                includeMargin={false}
-            />
-        </g>
-    </svg>
-));
-
-const ClockLegacyBridge: React.FC = () => {
-    const { displaySettings } = useExchange();
-    return <ClockView qrUrl={displaySettings?.qrUrl} />;
-};
-
-const Clock: React.FC = () => {
-    const core = useOptionalShowcaseCore();
-    if (core) {
-        return <ClockView qrUrl={core.displaySettings?.qrUrl} />;
-    }
-    return <ClockLegacyBridge />;
-};
-
-const ClockView: React.FC<{ qrUrl?: string }> = React.memo(({ qrUrl }) => {
+const Clock: React.FC = React.memo(() => {
     const [nowMs, setNowMs] = useState<number>(() => getSyncedNowMs());
-    const [showingClock, setShowingClock] = useState(true);
     const isNativeTv = typeof window !== 'undefined' && Boolean(window.KurmatikAndroidUpdater);
-
-    // Tüm kullanıcılar için varsayılan QR adresi https://www.kurmatik.net; manuel değiştirildiğinde özel link gösterilir (SEC-09)
-    const rawQr = normalizeQrUrl(qrUrl, true);
-    const hasValidQr = /^https?:\/\/[^\s]+$/i.test(rawQr);
-    const qrUrlToDisplay = rawQr.length > 500 ? rawQr.slice(0, 500) : rawQr;
-    const effectiveShowClock = !hasValidQr || showingClock;
 
     useEffect(() => {
         const unsub = subscribeClockSync(() => {
@@ -123,12 +76,11 @@ const ClockView: React.FC<{ qrUrl?: string }> = React.memo(({ qrUrl }) => {
         };
     }, []);
 
-    // 7/24 Sabit TV Koruması:
+    // 7/24 Sabit TV Koruması (QR altyapısı kaldırıldı — saat kesintisiz ekranda kalır):
     // - Android TV'de (isNativeTv=true) 1 Hz saniye ibresi yerine tam dakika başı hizalı HH:MM çalışır
     //   (86.400 yerine günde yalnızca ~1.440 yeniden boyama = %98,3 daha az ekran yenilemesi!).
-    // - Saat <-> QR geçişi de aynı 60 sn ritmine hizalanır; ekran her dakikanın 59.9 saniyesinde %100 sabit kalır.
+    // - Web/PC'de saniyeli (HH:MM:SS) saat sürekli görünür.
     useEffect(() => {
-        if (!effectiveShowClock) return;
         if (!isNativeTv) {
             const timer = setInterval(() => {
                 setNowMs(getSyncedNowMs());
@@ -154,22 +106,7 @@ const ClockView: React.FC<{ qrUrl?: string }> = React.memo(({ qrUrl }) => {
             cancelled = true;
             if (minuteTimer) clearTimeout(minuteTimer);
         };
-    }, [effectiveShowClock, isNativeTv]);
-
-    useEffect(() => {
-        if (!hasValidQr) return;
-        const togglePeriodMs = isNativeTv ? 60_000 : 30_000;
-        const viewTimer = setInterval(() => {
-            setShowingClock((prev) => {
-                const next = !prev;
-                if (next) {
-                    setNowMs(getSyncedNowMs());
-                }
-                return next;
-            });
-        }, togglePeriodMs);
-        return () => clearInterval(viewTimer);
-    }, [hasValidQr, isNativeTv]);
+    }, [isNativeTv]);
 
     const { hours, minutes, seconds, dayOfWeek, dayOfMonth, month } = getTurkeyTimeParts(nowMs);
 
@@ -191,11 +128,7 @@ const ClockView: React.FC<{ qrUrl?: string }> = React.memo(({ qrUrl }) => {
             overflow: 'hidden',
             boxSizing: 'border-box',
         }}>
-            {/* Clock View — Sabit position:absolute (Chromium 60+ uyumlu top/right/bottom/left:0; TV'de FBO katman sıçramasız geçiş) */}
             <div className="clock-inner-scale" style={{
-                transition: isNativeTv ? 'none' : 'opacity 0.4s ease-in-out',
-                opacity: effectiveShowClock ? 1 : 0,
-                visibility: isNativeTv ? (effectiveShowClock ? 'visible' : 'hidden') : 'visible',
                 position: 'absolute',
                 top: 0,
                 right: 0,
@@ -211,7 +144,6 @@ const ClockView: React.FC<{ qrUrl?: string }> = React.memo(({ qrUrl }) => {
                 height: '100%',
                 minHeight: 0,
                 gap: 'clamp(2px, 0.4vh, 4px)',
-                pointerEvents: effectiveShowClock ? 'auto' : 'none',
             }}>
                 <div style={{
                     flex: '1 1 0',
@@ -304,58 +236,8 @@ const ClockView: React.FC<{ qrUrl?: string }> = React.memo(({ qrUrl }) => {
                     </div>
                 </div>
             </div>
-
-            {/* QR Code View — Sabit position:absolute ve saf SVG ölçekleme ile her WebView sürümünde sıfır taşma */}
-            {hasValidQr && (
-                <div className="clock-qr-view" style={{
-                    transition: isNativeTv ? 'none' : 'opacity 0.4s ease-in-out',
-                    opacity: effectiveShowClock ? 0 : 1,
-                    visibility: isNativeTv ? (effectiveShowClock ? 'hidden' : 'visible') : 'visible',
-                    position: 'absolute',
-                    top: 0,
-                    right: 0,
-                    bottom: 0,
-                    left: 0,
-                    padding: '6px',
-                    boxSizing: 'border-box',
-                    width: '100%',
-                    height: '100%',
-                    minHeight: 0,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 'clamp(2px, 0.4vh, 4px)',
-                    pointerEvents: effectiveShowClock ? 'none' : 'auto',
-                }}>
-                    <div style={{
-                        flex: '1 1 0',
-                        minHeight: 0,
-                        width: '100%',
-                        height: '100%',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                    }}>
-                        <FrozenQrCodeMatrix value={qrUrlToDisplay} />
-                    </div>
-                    <div style={{
-                        flexShrink: 0,
-                        fontSize: 'clamp(10px, 1.35vh, 13px)',
-                        color: '#F5D56E',
-                        fontWeight: 800,
-                        textAlign: 'center',
-                        lineHeight: 1.15,
-                        letterSpacing: '0.6px',
-                        textTransform: 'uppercase',
-                        whiteSpace: 'nowrap',
-                    }}>
-                        Bizi Telefondan Takip Edin
-                    </div>
-                </div>
-            )}
         </div>
     );
 });
 
-export default React.memo(Clock);
+export default Clock;

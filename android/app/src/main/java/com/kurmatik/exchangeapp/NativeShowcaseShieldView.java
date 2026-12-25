@@ -619,7 +619,7 @@ public class NativeShowcaseShieldView extends FrameLayout {
 
         footerBrandView = new TextView(context);
         footerBrandView.setText(initMetrics.useCompactFooter ? FOOTER_COMPACT_TEXT : FOOTER_FULL_TEXT);
-        footerBrandView.setTextColor(COLOR_SLATE);
+        footerBrandView.setTextColor(COLOR_GOLD_BRIGHT);
         footerBrandView.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
         setDipTextSize(footerBrandView, 9.5f);
         footerBrandView.setSingleLine(true);

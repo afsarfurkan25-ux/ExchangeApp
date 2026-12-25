@@ -256,7 +256,7 @@ const BottomBarView: React.FC<BottomBarViewProps> = React.memo(({
                 <span className="footer-info-text" style={{
                     fontSize: 'clamp(8.5px, 1.1vh, 10px)',
                     fontWeight: 700,
-                    color: 'rgba(212, 167, 49, 0.48)',
+                    color: '#F5D56E',
                     letterSpacing: '1.5px',
                     textTransform: 'uppercase',
                     userSelect: 'none',
@@ -270,12 +270,12 @@ const BottomBarView: React.FC<BottomBarViewProps> = React.memo(({
                     alignItems: 'center',
                     gap: '6px',
                     paddingLeft: '8px',
-                    borderLeft: '1px solid rgba(212, 167, 49, 0.18)',
+                    borderLeft: '1px solid rgba(212, 167, 49, 0.34)',
                 }}>
                     <span style={{
                         fontSize: 'clamp(10px, 1.25vh, 12px)',
-                        fontWeight: 600,
-                        color: 'rgba(212, 167, 49, 0.45)',
+                        fontWeight: 700,
+                        color: '#F5D56E',
                         letterSpacing: '0.6px'
                     }}>
                         kurmatik.net

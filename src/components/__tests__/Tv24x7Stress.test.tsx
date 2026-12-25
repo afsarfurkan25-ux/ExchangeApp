@@ -240,13 +240,12 @@ describe('7/24 (168 Saat = 7 Gün) TV Vitrin Sıfır-Yenileme ve Dayanıklılık
         expect(rateTableUpdates).toBe(1);
     });
 
-    it('7 Gün (168 Saat = 604.800 sn) kesintisiz 7/24 stres simülasyonunda gece 04:00 zorla sayfa yenilemesi yapmaz, QR modunda saniye çizimini durdurur, gün dönümünde tarihi günceller ve bellek/DOM şişmesi yaratmaz', () => {
+    it('7 Gün (168 Saat = 604.800 sn) kesintisiz 7/24 stres simülasyonunda gece 04:00 zorla sayfa yenilemesi yapmaz, QR altyapısı olmadan sürekli saati gösterir, gün dönümünde tarihi günceller ve bellek/DOM şişmesi yaratmaz', () => {
         vi.useFakeTimers();
         try {
             // Başlangıç: 24 Aralık 2026 Saat 09:00:00 UTC+3 (06:00:00 UTC)
             vi.setSystemTime(new Date(Date.UTC(2026, 11, 24, 6, 0, 0)));
 
-            let clockInternalRenders = 0;
             const core = makeCore();
             const live = makeLive('6005.00', '3635.00');
 
@@ -258,9 +257,7 @@ describe('7/24 (168 Saat = 7 Gün) TV Vitrin Sıfır-Yenileme ve Dayanıklılık
                                 <Header />
                                 <RateTable rates={core.displayRates} />
                                 <InfoCarousel />
-                                <Profiler id="Clock7d" onRender={(_id, phase) => { if (phase === 'update') clockInternalRenders++; }}>
-                                    <Clock />
-                                </Profiler>
+                                <Clock />
                                 <BottomBar />
                             </ShowcaseHistoryContext.Provider>
                         </LiveQuotesContext.Provider>
@@ -270,25 +267,15 @@ describe('7/24 (168 Saat = 7 Gün) TV Vitrin Sıfır-Yenileme ve Dayanıklılık
 
             expect(screen.getByLabelText('Güncel Tarih').textContent).toBe('24.12.2026');
             expect(screen.getByText('09:00:00')).toBeInTheDocument();
+            expect(document.querySelector('.clock-qr-view')).toBeNull();
             const initialRowCount = document.querySelectorAll('tr.rt-row').length;
             expect(initialRowCount).toBe(7);
 
-            // İlk 30 sn: Saat görünümü aktif -> 30 sn sonundaki geçişte QR moduna geçer
+            // 60 saniye ilerlese dahi QR moduna ASLA geçmemeli, saat kesintisiz ekranda kalmalı (09:01:00)
             act(() => {
-                vi.advanceTimersByTime(30_000);
+                vi.advanceTimersByTime(60_000);
             });
-            const rendersBeforeQrWindow = clockInternalRenders;
-
-            // Sonraki 25 sn boyunca QR Kod ekranda açıkken saniye ibresi boşuna render üretmemeli (0 render!)
-            act(() => {
-                vi.advanceTimersByTime(25_000);
-            });
-            expect(clockInternalRenders).toBe(rendersBeforeQrWindow);
-
-            // 5 sn daha ilerleyip tekrar Saat görünümüne döndüğünde saat anında güncel olmalı (09:01:00)
-            act(() => {
-                vi.advanceTimersByTime(5_000);
-            });
+            expect(document.querySelector('.clock-qr-view')).toBeNull();
             expect(screen.getByText('09:01:00')).toBeInTheDocument();
 
             // 1.000 adet ardışık USB kumanda / air-mouse mikroskobik fare hareketi fırtınası

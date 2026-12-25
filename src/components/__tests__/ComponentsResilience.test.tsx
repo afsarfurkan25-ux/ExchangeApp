@@ -652,12 +652,12 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
         expect((screen.getByDisplayValue('YENİ SARRAF TASLAK') as HTMLInputElement).value).toBe('YENİ SARRAF TASLAK');
     });
 
-    it('RateTable sol üst Ürün başlığında CANLI / MANUEL MOD rozeti göstermez ve Clock boş QR linkinde varsayılan www.kurmatik.net QR kodunu gösterir', () => {
+    it('RateTable sol üst Ürün başlığında CANLI / MANUEL MOD rozeti göstermez ve Clock QR altyapısı kaldırıldığı için sürekli saati gösterir', () => {
         const manualCtx = createMockContext({
             displaySettings: {
                 ...createMockContext().displaySettings,
                 isApiMode: false,
-                qrUrl: '',
+                qrUrl: 'https://www.kurmatik.net',
             },
         });
 
@@ -671,7 +671,9 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
 
         expect(screen.queryByText('CANLI')).toBeNull();
         expect(screen.queryByText('MANUEL MOD')).toBeNull();
-        expect(screen.getByText(/Takip Edin/i)).toBeInTheDocument();
+        expect(screen.queryByText(/Takip Edin/i)).toBeNull();
+        expect(document.querySelector('.clock-qr-view')).toBeNull();
+        expect(document.querySelector('.clock-digital-time')).not.toBeNull();
     });
 
     it('Gerçek ExchangeProvider entegrasyon testi: boş şifreli satırda auth bypass açığını (SEC-03) kesin reddeder ve 5 hatalı denemede brute-force kilidi (SEC-06) uygular', async () => {
@@ -1323,6 +1325,9 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
         expect(staticBlock?.textContent).not.toContain('1.27%');
         // Kayan yazı (marquee) yuvası açılmamalı
         expect(container.querySelector('.ticker-container')).toBeNull();
+        // Alt sağ bilgi metni ve kurmatik.net markası diğerleri gibi parlak altın sarısı (#F5D56E) olmalı
+        expect(screen.getByText('FİYATLAR BİLGİ AMAÇLIDIR')).toHaveStyle({ color: 'rgb(245, 213, 110)' });
+        expect(screen.getByText('kurmatik.net')).toHaveStyle({ color: 'rgb(245, 213, 110)' });
     });
 
     it('WidgetErrorBoundary tek bir bileşen hata fırlatsa bile ekranın geri kalanını korur ve koyu zeminde otomatik kendini onarır', () => {
