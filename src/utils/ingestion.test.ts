@@ -4,7 +4,7 @@ import { normalizeRow, normalizeBatch } from '../../ingestion/src/normalize.js';
 // @ts-expect-error ESM ingestion module imported for verification
 import { Registry } from '../../ingestion/src/registry.js';
 // @ts-expect-error ESM ingestion module imported for verification
-import { parseTrNumber, salvageTruncgilPayload } from '../../ingestion/src/sources/kapalicarsiHasOns.js';
+import { applyCalibrationMarkup, parseTrNumber, salvageTruncgilPayload } from '../../ingestion/src/sources/kapalicarsiHasOns.js';
 
 describe('Ingestion Veri Doğrulama, Anomali Engelleme ve Bayatlık (Stale) Koruması', () => {
     it('Geçerli ham piyasa verisini doğru kanonik sembole dönüştürür', () => {
@@ -105,5 +105,19 @@ describe('Ingestion Veri Doğrulama, Anomali Engelleme ve Bayatlık (Stale) Koru
         expect(parseTrNumber('3645.45')).toBe(3645.45);
         expect(parseTrNumber('6.025')).toBe(6025);
         expect(parseTrNumber('109.980')).toBe(109980);
+    });
+
+    it('applyCalibrationMarkup Harem Altın kalibrasyon yüzdesini uygular ve ters makas (bid > ask) oluşumunu engeller', () => {
+        const matched = applyCalibrationMarkup(6034.43, 6035.52, 0.2708, 0.8473);
+        expect(matched.bid).toBe(6050.77);
+        expect(matched.ask).toBe(6086.66);
+
+        // Sıfır marjda fiyatı korur
+        const raw = applyCalibrationMarkup(3636.14, 3636.65, 0, 0);
+        expect(raw).toEqual({ bid: 3636.14, ask: 3636.65 });
+
+        // Alış marjı aşırı yükselirse ters makas (bid > ask) asla üretmez
+        const clamped = applyCalibrationMarkup(6000, 6010, 5, 0);
+        expect(clamped.bid).toBeLessThanOrEqual(clamped.ask);
     });
 });

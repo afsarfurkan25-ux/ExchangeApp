@@ -8,6 +8,16 @@ const num = (name, fallback) => {
     return n;
 };
 
+const signedPct = (name, fallback) => {
+    const v = process.env[name];
+    if (v === undefined || v === '') return fallback;
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < -5 || n > 10) {
+        throw new Error(`${name} -5 ile 10 arasında bir yüzde olmalı, gelen: ${v}`);
+    }
+    return n;
+};
+
 const optionalSupabaseSecret = () => {
     const v = (process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
     if (!v) return '';
@@ -39,6 +49,14 @@ export const config = {
     configRefreshMs: num('CONFIG_REFRESH_MS', 30_000),
     statusLogMs: num('STATUS_LOG_MS', 60_000),
     rateSyncMs: num('RATE_SYNC_MS', 3000),
+
+    // Kalıcı referans kalibrasyon yüzdeleri (ör. Harem Altın toptan makas uyumu; 0 = ham fiyat)
+    calibration: {
+        hasBidMarkupPct: signedPct('HAS_BID_MARKUP_PCT', 0),
+        hasAskMarkupPct: signedPct('HAS_ASK_MARKUP_PCT', 0),
+        onsBidMarkupPct: signedPct('ONS_BID_MARKUP_PCT', 0),
+        onsAskMarkupPct: signedPct('ONS_ASK_MARKUP_PCT', 0),
+    },
 };
 
 export const SYMBOL_MAP = {

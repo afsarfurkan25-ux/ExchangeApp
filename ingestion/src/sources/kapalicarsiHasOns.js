@@ -1,11 +1,33 @@
+import { config } from '../config.js';
 import { log, logThrottled } from '../logger.js';
 
 export const SOURCE_NAME = 'kapalicarsi-live';
 
+const TRUNCGIL_V4_URL = 'https://finans.truncgil.com/v4/today.json';
 const TRUNCGIL_V3_URL = 'https://finans.truncgil.com/v3/today.json';
 const SWISSQUOTE_XAU_URL = 'https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD';
 const BINANCE_USDTRY_URL = 'https://api.binance.com/api/v3/ticker/bookTicker?symbol=USDTTRY';
 const TROY_OUNCE_GRAMS = 31.1034768;
+
+/**
+ * Ham alış/satış fiyatı üzerine kalıcı referans kalibrasyon yüzdesini (ör. Harem Altın makas uyumu)
+ * güvenli şekilde uygular; negatif/sıfır sonuç veya bid > ask ters makas üretmez.
+ */
+export function applyCalibrationMarkup(bid, ask, bidPct = 0, askPct = 0) {
+    if (!Number.isFinite(bid) || !Number.isFinite(ask) || bid <= 0 || ask <= 0) {
+        return { bid, ask };
+    }
+    const safeBidPct = Number.isFinite(bidPct) ? Math.min(10, Math.max(-5, bidPct)) : 0;
+    const safeAskPct = Number.isFinite(askPct) ? Math.min(10, Math.max(-5, askPct)) : 0;
+    let nextBid = Number((bid * (1 + safeBidPct / 100)).toFixed(2));
+    let nextAsk = Number((ask * (1 + safeAskPct / 100)).toFixed(2));
+    if (!Number.isFinite(nextBid) || nextBid <= 0) nextBid = Number(bid.toFixed(2));
+    if (!Number.isFinite(nextAsk) || nextAsk <= 0) nextAsk = Number(ask.toFixed(2));
+    if (nextBid > nextAsk) {
+        nextBid = nextAsk;
+    }
+    return { bid: nextBid, ask: nextAsk };
+}
 
 export function parseTrNumber(raw) {
     if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
@@ -167,37 +189,63 @@ export function createKapalicarsiHasOnsSource({ onQuotes, onSuccess, onFailure }
         if (inFlightAnchor || stopped) return;
         inFlightAnchor = true;
         try {
-            let rawText = null;
+            let data = null;
+            let anchorFromV4 = false;
             let lastErr = null;
-            for (let attempt = 0; attempt < 2; attempt++) {
-                try {
-                    rawText = await fetchTextStreamTolerant(TRUNCGIL_V3_URL, 7000);
-                    break;
-                } catch (err) {
-                    lastErr = err;
-                    // Truncgil :00/:15/:30/:45 yenilemesinde kısa kesinti verirse 1.5 sn sonra tek sefer sessizce yeniden dene
-                    if (attempt === 0 && !stopped) {
-                        await new Promise((resolve) => setTimeout(resolve, 1500));
+
+            // 1. Öncelik: Truncgil v4 (68ms, temiz sayısal float JSON, kesilme hatasız; GRA = 1000 milyem saf gram)
+            try {
+                const v4Json = await fetchJsonWithTimeout(TRUNCGIL_V4_URL, 5500);
+                if (v4Json && typeof v4Json === 'object' && v4Json.GRA && v4Json.USD) {
+                    data = v4Json;
+                    anchorFromV4 = true;
+                }
+            } catch (v4Err) {
+                lastErr = v4Err;
+            }
+
+            // 2. Yedek: Truncgil v3 (kesik akış kurtarıcılı)
+            if (!data && !stopped) {
+                let rawText = null;
+                for (let attempt = 0; attempt < 2; attempt++) {
+                    try {
+                        rawText = await fetchTextStreamTolerant(TRUNCGIL_V3_URL, 7000);
+                        break;
+                    } catch (err) {
+                        lastErr = err;
+                        if (attempt === 0 && !stopped) {
+                            await new Promise((resolve) => setTimeout(resolve, 1500));
+                        }
                     }
                 }
+                if (stopped) return;
+                if (rawText !== null) {
+                    data = salvageTruncgilPayload(rawText);
+                }
             }
+
             if (stopped) return;
-            if (rawText === null) {
-                throw lastErr || new Error('Truncgil akışı boş döndü');
-            }
-            const data = salvageTruncgilPayload(rawText);
             if (!data) {
-                throw new Error('Truncgil JSON gövdesi ayrıştırılamadı');
+                throw lastErr || new Error('Truncgil JSON gövdesi ayrıştırılamadı');
             }
 
             consecutiveAnchorFailures = 0;
-            const hasObj = data?.['gram-has-altin'];
-            const onsObj = data?.['ons'];
+            // v4'te "GRA" 1000 milyem saf gramdır ("HAS" 0.995 çarpanlı olduğu için %0,50 eksiktir);
+            // v3 yedeğinde ise "gram-has-altin" doğrudan kullanılır.
+            const hasObj = anchorFromV4
+                ? (data?.['GRA'] || data?.['HAS'])
+                : data?.['gram-has-altin'];
+            const onsObj = anchorFromV4 ? data?.['ONS'] : data?.['ons'];
             const usdObj = data?.['USD'];
 
-            const hasBid = parseTrNumber(hasObj?.Buying);
-            const hasAsk = parseTrNumber(hasObj?.Selling);
+            let hasBid = parseTrNumber(hasObj?.Buying);
+            let hasAsk = parseTrNumber(hasObj?.Selling);
             const hasChg = parseTrNumber(hasObj?.Change) ?? 0;
+            // v3 yedeğine düşülürse gram-has-altin 0.995 milyemli olduğu için 1000 milyem bazına eşitle
+            if (!anchorFromV4 && hasBid && hasAsk) {
+                hasBid = Number((hasBid / 0.995).toFixed(2));
+                hasAsk = Number((hasAsk / 0.995).toFixed(2));
+            }
 
             const onsBid = parseTrNumber(onsObj?.Buying);
             const onsAsk = parseTrNumber(onsObj?.Selling);
@@ -333,43 +381,67 @@ export function createKapalicarsiHasOnsSource({ onQuotes, onSuccess, onFailure }
 
             const nowIso = new Date().toISOString();
             const quotes = [];
+            const cal = config.calibration || {
+                hasBidMarkupPct: 0,
+                hasAskMarkupPct: 0,
+                onsBidMarkupPct: 0,
+                onsAskMarkupPct: 0,
+            };
 
-            if (liveHasBid && liveHasAsk && liveHasBid > 0 && liveHasAsk >= liveHasBid && (liveHasAsk - liveHasBid) / liveHasBid <= 0.05) {
-                const safeHasChg = Number.isFinite(anchor.hasChangePct) && Math.abs(anchor.hasChangePct) < 95 ? anchor.hasChangePct : 0;
-                const hasPrevClose = safeHasChg !== 0
-                    ? Number((liveHasAsk / (1 + safeHasChg / 100)).toFixed(2))
-                    : liveHasAsk;
-                quotes.push({
-                    symbol: 'HAS',
-                    bid: liveHasBid,
-                    ask: liveHasAsk,
-                    prev_close: hasPrevClose,
-                    change_pct: Number(safeHasChg.toFixed(4)),
-                    category: 'gold',
-                    source: SOURCE_NAME,
-                    upstream_symbol: 'GRAM_HAS_ALTIN',
-                    is_stale: false,
-                    fetched_at: nowIso,
-                });
+            if (liveHasBid && liveHasAsk && liveHasBid > 0 && liveHasAsk >= liveHasBid) {
+                const calibratedHas = applyCalibrationMarkup(
+                    liveHasBid,
+                    liveHasAsk,
+                    cal.hasBidMarkupPct,
+                    cal.hasAskMarkupPct
+                );
+                if (calibratedHas.bid > 0 && calibratedHas.ask >= calibratedHas.bid
+                    && (calibratedHas.ask - calibratedHas.bid) / calibratedHas.bid <= 0.05) {
+                    const safeHasChg = Number.isFinite(anchor.hasChangePct) && Math.abs(anchor.hasChangePct) < 95 ? anchor.hasChangePct : 0;
+                    const hasPrevClose = safeHasChg !== 0
+                        ? Number((calibratedHas.ask / (1 + safeHasChg / 100)).toFixed(2))
+                        : calibratedHas.ask;
+                    quotes.push({
+                        symbol: 'HAS',
+                        bid: calibratedHas.bid,
+                        ask: calibratedHas.ask,
+                        prev_close: hasPrevClose,
+                        change_pct: Number(safeHasChg.toFixed(4)),
+                        category: 'gold',
+                        source: SOURCE_NAME,
+                        upstream_symbol: 'GRAM_HAS_ALTIN',
+                        is_stale: false,
+                        fetched_at: nowIso,
+                    });
+                }
             }
 
-            if (liveOnsBid && liveOnsAsk && liveOnsBid > 0 && liveOnsAsk >= liveOnsBid && (liveOnsAsk - liveOnsBid) / liveOnsBid <= 0.05) {
-                const safeOnsChg = Number.isFinite(anchor.onsChangePct) && Math.abs(anchor.onsChangePct) < 95 ? anchor.onsChangePct : 0;
-                const onsPrevClose = safeOnsChg !== 0
-                    ? Number((liveOnsAsk / (1 + safeOnsChg / 100)).toFixed(2))
-                    : liveOnsAsk;
-                quotes.push({
-                    symbol: 'ONS',
-                    bid: liveOnsBid,
-                    ask: liveOnsAsk,
-                    prev_close: onsPrevClose,
-                    change_pct: Number(safeOnsChg.toFixed(4)),
-                    category: 'metal',
-                    source: SOURCE_NAME,
-                    upstream_symbol: 'XAUUSD',
-                    is_stale: false,
-                    fetched_at: nowIso,
-                });
+            if (liveOnsBid && liveOnsAsk && liveOnsBid > 0 && liveOnsAsk >= liveOnsBid) {
+                const calibratedOns = applyCalibrationMarkup(
+                    liveOnsBid,
+                    liveOnsAsk,
+                    cal.onsBidMarkupPct,
+                    cal.onsAskMarkupPct
+                );
+                if (calibratedOns.bid > 0 && calibratedOns.ask >= calibratedOns.bid
+                    && (calibratedOns.ask - calibratedOns.bid) / calibratedOns.bid <= 0.05) {
+                    const safeOnsChg = Number.isFinite(anchor.onsChangePct) && Math.abs(anchor.onsChangePct) < 95 ? anchor.onsChangePct : 0;
+                    const onsPrevClose = safeOnsChg !== 0
+                        ? Number((calibratedOns.ask / (1 + safeOnsChg / 100)).toFixed(2))
+                        : calibratedOns.ask;
+                    quotes.push({
+                        symbol: 'ONS',
+                        bid: calibratedOns.bid,
+                        ask: calibratedOns.ask,
+                        prev_close: onsPrevClose,
+                        change_pct: Number(safeOnsChg.toFixed(4)),
+                        category: 'metal',
+                        source: SOURCE_NAME,
+                        upstream_symbol: 'XAUUSD',
+                        is_stale: false,
+                        fetched_at: nowIso,
+                    });
+                }
             }
 
             if (quotes.length === 0) {
@@ -399,7 +471,10 @@ export function createKapalicarsiHasOnsSource({ onQuotes, onSuccess, onFailure }
         if (stopped) return;
         anchorTimer = setInterval(refreshKapalicarsiAnchor, 15_000);
         fastTimer = setInterval(pollFastQuotes, 3_000);
-        log.info(`${SOURCE_NAME}: Kapalıçarşı HAS ALTIN + Bankalararası ONS canlı akışı aktif (3 sn, %0 marj)`);
+        const cal = config.calibration || {};
+        log.info(
+            `${SOURCE_NAME}: Truncgil v4 GRA + Swissquote ONS canlı akışı aktif (3 sn | HAS marj: alış %${cal.hasBidMarkupPct ?? 0}, satış %${cal.hasAskMarkupPct ?? 0})`
+        );
     };
 
     const stop = () => {
