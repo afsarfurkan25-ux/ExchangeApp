@@ -230,8 +230,7 @@ export function createKapalicarsiHasOnsSource({ onQuotes, onSuccess, onFailure }
             }
 
             consecutiveAnchorFailures = 0;
-            // v4'te "GRA" 1000 milyem saf gramdır ("HAS" 0.995 çarpanlı olduğu için %0,50 eksiktir);
-            // v3 yedeğinde ise "gram-has-altin" doğrudan kullanılır.
+            const usedNineNineFiveBasis = !anchorFromV4 || (!data?.['GRA'] && Boolean(data?.['HAS']));
             const hasObj = anchorFromV4
                 ? (data?.['GRA'] || data?.['HAS'])
                 : data?.['gram-has-altin'];
@@ -241,8 +240,9 @@ export function createKapalicarsiHasOnsSource({ onQuotes, onSuccess, onFailure }
             let hasBid = parseTrNumber(hasObj?.Buying);
             let hasAsk = parseTrNumber(hasObj?.Selling);
             const hasChg = parseTrNumber(hasObj?.Change) ?? 0;
-            // v3 yedeğine düşülürse gram-has-altin 0.995 milyemli olduğu için 1000 milyem bazına eşitle
-            if (!anchorFromV4 && hasBid && hasAsk) {
+            // v3 veya v4 HAS yedeğine düşülürse 0.995 milyemli olduğu için 1000 milyem bazına eşitle
+            // (kalibrasyon marjı hiçbir yedek yolda eksik kalmasın!)
+            if (usedNineNineFiveBasis && hasBid && hasAsk) {
                 hasBid = Number((hasBid / 0.995).toFixed(2));
                 hasAsk = Number((hasAsk / 0.995).toFixed(2));
             }

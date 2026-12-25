@@ -119,5 +119,12 @@ describe('Ingestion Veri Doğrulama, Anomali Engelleme ve Bayatlık (Stale) Koru
         // Alış marjı aşırı yükselirse ters makas (bid > ask) asla üretmez
         const clamped = applyCalibrationMarkup(6000, 6010, 5, 0);
         expect(clamped.bid).toBeLessThanOrEqual(clamped.ask);
+
+        // v3/v4 HAS (0.995 milyem) yedeğinden 1000 milyem normalizasyonu + aynı kalibrasyon -> birebir aynı Harem fiyatı
+        const normalizedBid = Number((6004.26 / 0.995).toFixed(2));
+        const normalizedAsk = Number((6005.34 / 0.995).toFixed(2));
+        const fromFallback = applyCalibrationMarkup(normalizedBid, normalizedAsk, 0.2708, 0.8473);
+        expect(fromFallback.bid).toBe(6050.77);
+        expect(fromFallback.ask).toBe(6086.66);
     });
 });

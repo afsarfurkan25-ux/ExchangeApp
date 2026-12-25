@@ -169,11 +169,21 @@ if (Number.isFinite(healthPort) && healthPort > 0) {
                 }
             }
             const nowEpochMs = Date.now();
+            const cal = config.calibration || {
+                hasBidMarkupPct: 0,
+                hasAskMarkupPct: 0,
+                onsBidMarkupPct: 0,
+                onsAskMarkupPct: 0,
+            };
+            const hasActiveCalibration = Boolean(
+                cal.hasBidMarkupPct || cal.hasAskMarkupPct || cal.onsBidMarkupPct || cal.onsAskMarkupPct
+            );
             res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
             res.end(JSON.stringify({
                 ok: true,
                 serverEpochMs: nowEpochMs,
-                marginApplied: 0,
+                marginApplied: hasActiveCalibration,
+                calibration: cal,
                 onlySymbols: ['HAS', 'ONS'],
                 updatedAt: lastAnyQuoteAt > 0 ? new Date(lastAnyQuoteAt).toISOString() : new Date().toISOString(),
                 quotes,

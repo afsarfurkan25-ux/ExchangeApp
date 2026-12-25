@@ -1457,10 +1457,10 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 })
                 .on('postgres_changes', { event: '*', schema: 'public', table: 'live_rates' }, (payload) => {
                     const isPanelOrAdmin = isInteractiveAdminOrMemberRoute();
-                    // 7/24 TV stabilizasyonu (Madde 1): Vitrin (#/) ekranında HAS/ONS verisi 3 sn'de bir değil saat başı yenilenir;
-                    // ancak Yönetim (#/admin) ve Üye (#/panel) ekranları açıkken Piyasa Canlı / Fiyat Alarmları anlık çalışır!
+                    // Vitrinde (#/) HAS/ONS verisi kendi VDS'imizden dakikada bir yenilenir;
+                    // Yönetim (#/admin) ve Üye (#/panel) ekranları açıkken Piyasa Canlı / Fiyat Alarmları anlık çalışır!
                     const elapsedSinceSync = Date.now() - lastLiveQuoteSyncMsRef.current;
-                    if (!IS_TEST_ENV && !isPanelOrAdmin && liveMarketRatesRef.current.length > 0 && elapsedSinceSync < 55 * 60_000) {
+                    if (!IS_TEST_ENV && !isPanelOrAdmin && liveMarketRatesRef.current.length > 0 && elapsedSinceSync < 55_000) {
                         return;
                     }
                     const eventType = (payload as { eventType?: string })?.eventType;
@@ -1588,10 +1588,12 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             recordBlackboxEvent('REALTIME_CREATE_ERR', err);
         }
 
-        // 7/24 TV Stabilizasyonu (Madde 1 & Madde 4):
-        // - Alt bant HAS & ONS kotası + emniyet doğrulama sorgusu 3 sn / 60 sn yerine TAM SAAT BAŞINDA (her 1 saatte bir) çalışır.
-        // - Admin fiyat veya ayar değiştirdiğinde ise Realtime WebSocket üzerinden milisaniyeler içinde anında yansır.
+        // 7/24 TV Stabilizasyonu:
+        // - Ana tablo/ayarlar emniyet doğrulaması saat başında (3.600.000 ms); Admin değişikliği Realtime ile anında düşer.
+        // - Alt bant HAS & ONS kotası kendi VDS belleğimizden (/api/live-quotes) dakikada 1 kez (60.000 ms) yenilenir
+        //   (Supabase kotasına 0 etki; RateTable/Header/Clock izole olduğu için 0 ek render!).
         const HOURLY_SYNC_MS = 3_600_000;
+        const LIVE_QUOTES_TV_SYNC_MS = 60_000;
         let hourlyAlignTimer: ReturnType<typeof setTimeout> | null = null;
 
         const scheduleNextHourlyCheck = () => {
@@ -1608,6 +1610,13 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             }, msUntilTopOfHour);
         };
         scheduleNextHourlyCheck();
+
+        const liveQuotesMinuteInterval = IS_TEST_ENV
+            ? null
+            : setInterval(() => {
+                if (!navigator.onLine || unmounted || isInteractiveAdminOrMemberRoute()) return;
+                refreshCore('live_rates').catch(() => {});
+            }, LIVE_QUOTES_TV_SYNC_MS);
 
         // Yalnızca WebSocket (Realtime) bağlantısı kopukken devreye giren yedek toparlanma döngüsü;
         // Realtime bağlıyken (realtimeOk.current === true) vitrinde SIFIR ağ isteği ve SIFIR state güncellemesi yapar!
@@ -1663,6 +1672,9 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             if (hourlyAlignTimer) {
                 clearTimeout(hourlyAlignTimer);
                 hourlyAlignTimer = null;
+            }
+            if (liveQuotesMinuteInterval) {
+                clearInterval(liveQuotesMinuteInterval);
             }
             for (const t of tableDebounceTimers.values()) {
                 clearTimeout(t);
