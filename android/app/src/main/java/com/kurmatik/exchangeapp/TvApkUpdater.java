@@ -16,6 +16,7 @@ import android.widget.Toast;
 import androidx.core.content.FileProvider;
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -46,12 +47,14 @@ public class TvApkUpdater {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final AtomicBoolean checkInProgress = new AtomicBoolean(false);
+    private final Object cacheLock = new Object();
 
     private volatile WebView attachedWebView;
     private volatile String lastMainFrameUrl = "https://localhost";
     private volatile File readyApkFile;
     private volatile String readyVersionName = "";
     private volatile int readyVersionCode = 0;
+    private volatile String readyApkSha256 = "";
     private volatile boolean waitingForInstallPermission = false;
 
     private volatile String currentState = "idle";
@@ -152,10 +155,16 @@ public class TvApkUpdater {
         emitAutoStartPermissionState();
         if (waitingForInstallPermission && canInstallPackages()) {
             waitingForInstallPermission = false;
-            File apk = getVerifiedCachedUpdateApk();
-            if (apk != null && apk.exists()) {
-                Log.i(TAG, "Yükleme izni verildi, bekleyen APK kurulumu otomatik başlatılıyor...");
-                launchPackageInstallerOnMain(apk);
+            if (worker.isShutdown()) return;
+            try {
+                worker.execute(() -> {
+                    File apk = getVerifiedCachedUpdateApk();
+                    if (apk != null && apk.exists()) {
+                        Log.i(TAG, "Yükleme izni verildi, bekleyen APK kurulumu otomatik başlatılıyor...");
+                        launchPackageInstallerOnMain(apk);
+                    }
+                });
+            } catch (Exception ignored) {
             }
         }
     }
@@ -323,6 +332,9 @@ public class TvApkUpdater {
 
     @JavascriptInterface
     public void checkForUpdates(final boolean silent) {
+        if (worker.isShutdown()) {
+            return;
+        }
         if (!checkInProgress.compareAndSet(false, true)) {
             if (!silent) {
                 emitStatus(currentState, statusVersion, statusPercent, statusMessage, false);
@@ -375,36 +387,59 @@ public class TvApkUpdater {
                         || !isTrustedHost(validatedBaseUrl.getHost())) {
                     throw new Exception("Güvenilmeyen güncelleme sunucusu reddedildi: " + validatedBaseUrl.getHost());
                 }
-                if (!expectedSha256.matches("^[0-9a-fA-F]{64}$")) {
+                if (!isValidSha256Hex(expectedSha256)) {
                     throw new Exception("Güncelleme manifestinde geçerli SHA-256 bütünlük özeti bulunamadı.");
                 }
+
+                File updatesDir = new File(activity.getCacheDir(), "updates");
+                File finalFile = new File(updatesDir, "Kurmatik-Exchange-TV.apk");
+                File shaSidecarFile = new File(updatesDir, "Kurmatik-Exchange-TV.apk.sha256");
 
                 boolean hasNewerVersion = (remoteCode > localCode)
                         || (remoteCode == localCode && compareSemver(remoteName, localName) > 0);
 
                 if (!hasNewerVersion) {
+                    clearCachedUpdateArtifacts(finalFile, shaSidecarFile);
                     emitStatus("up-to-date", localName, 100, "TV uygulaması güncel (v" + localName + ")", silent);
                     return;
                 }
 
-                // Önbellekte daha önce indirilmiş APK uzak manifestteki en güncel sürümle birebir eşleşiyorsa yeniden indirme
+                // Önbellekte daha önce indirilmiş APK uzak manifestteki sürüm, boyut ve SHA-256 ile birebir eşleşiyorsa yeniden indirme;
+                // eşit versionCode altında bile manifest.sha256 farklıysa eski önbelleği silip güncel paketi indir!
                 File cachedApk = getVerifiedCachedUpdateApk();
-                if (cachedApk != null && cachedApk.exists() && readyVersionCode >= remoteCode
-                        && compareSemver(readyVersionName, remoteName) >= 0) {
-                    emitStatus("downloaded", readyVersionName, 100, "Yeni TV sürümü (v" + readyVersionName + ") kuruluma hazır.", silent);
-                    return;
+                if (cachedApk != null && cachedApk.exists()) {
+                    String cachedSha256 = readyApkSha256;
+                    if (shouldReuseCachedUpdateApk(
+                            readyVersionCode,
+                            readyVersionName,
+                            cachedApk.length(),
+                            cachedSha256,
+                            remoteCode,
+                            remoteName,
+                            expectedSize,
+                            expectedSha256
+                    )) {
+                        writeSha256SidecarQuietly(shaSidecarFile, cachedSha256);
+                        emitStatus("downloaded", readyVersionName, 100, "Yeni TV sürümü (v" + readyVersionName + ") kuruluma hazır.", silent);
+                        return;
+                    }
+                    Log.i(TAG, "Önbellekteki APK uzak manifest ile eşleşmiyor (cachedCode=" + readyVersionCode
+                            + ", remoteCode=" + remoteCode
+                            + ", shaMatch=" + expectedSha256.equalsIgnoreCase(cachedSha256)
+                            + "); eski önbellek temizlenip yeniden indiriliyor.");
+                    clearCachedUpdateArtifacts(cachedApk, shaSidecarFile);
+                } else if (finalFile.exists() || shaSidecarFile.exists()) {
+                    clearCachedUpdateArtifacts(finalFile, shaSidecarFile);
                 }
 
                 String targetLabel = remoteName.isEmpty() ? String.valueOf(remoteCode) : remoteName;
                 emitStatus("downloading", targetLabel, 0, "Yeni TV sürümü (v" + targetLabel + ") indiriliyor...", silent);
 
-                File updatesDir = new File(activity.getCacheDir(), "updates");
                 if (!updatesDir.exists() && !updatesDir.mkdirs()) {
                     throw new Exception("Güncelleme önbellek klasörü oluşturulamadı.");
                 }
 
                 File partFile = new File(updatesDir, "Kurmatik-Exchange-TV.part");
-                File finalFile = new File(updatesDir, "Kurmatik-Exchange-TV.apk");
                 if (partFile.exists()) {
                     //noinspection ResultOfMethodCallIgnored
                     partFile.delete();
@@ -469,17 +504,26 @@ public class TvApkUpdater {
                     partFile.delete();
                     throw new Exception("İndirilen paket geçerli bir Kurmatik TV APK dosyası değil.");
                 }
-
-                if (finalFile.exists() && !finalFile.delete()) {
-                    Log.w(TAG, "Eski önbellek APK silinemedi, üzerine yazılıyor.");
+                int archiveCode = getPackageVersionCode(archiveInfo);
+                if (archiveCode < localCode) {
+                    //noinspection ResultOfMethodCallIgnored
+                    partFile.delete();
+                    throw new Exception("İndirilen APK sürüm kodu mevcut sürümden eski (" + archiveCode + " < " + localCode + ").");
                 }
-                if (!partFile.renameTo(finalFile)) {
-                    throw new Exception("İndirilen APK hazırlanamadı.");
-                }
 
-                readyApkFile = finalFile;
-                readyVersionName = targetLabel;
-                readyVersionCode = Math.max(remoteCode, getPackageVersionCode(archiveInfo));
+                synchronized (cacheLock) {
+                    if (finalFile.exists() && !finalFile.delete()) {
+                        Log.w(TAG, "Eski önbellek APK silinemedi, üzerine yazılıyor.");
+                    }
+                    if (!partFile.renameTo(finalFile)) {
+                        throw new Exception("İndirilen APK hazırlanamadı.");
+                    }
+                    writeSha256SidecarQuietly(shaSidecarFile, actualSha256);
+                    readyApkFile = finalFile;
+                    readyVersionName = targetLabel;
+                    readyVersionCode = archiveCode > 0 ? archiveCode : remoteCode;
+                    readyApkSha256 = actualSha256;
+                }
                 Log.i(TAG, "Yeni TV APK indirildi ve doğrulandı: v" + readyVersionName + " (code=" + readyVersionCode + ")");
                 emitStatus("downloaded", readyVersionName, 100, "Yeni TV sürümü (v" + readyVersionName + ") indirildi ve kuruluma hazır.", silent);
             } catch (Exception e) {
@@ -601,28 +645,170 @@ public class TvApkUpdater {
         return true;
     }
 
+    private void resetReadyStateLocked() {
+        readyApkFile = null;
+        readyVersionName = "";
+        readyVersionCode = 0;
+        readyApkSha256 = "";
+    }
+
+    private void clearCachedUpdateArtifacts(File apkFile, File shaSidecarFile) {
+        synchronized (cacheLock) {
+            clearCachedUpdateArtifactsLocked(apkFile, shaSidecarFile);
+        }
+    }
+
+    private void clearCachedUpdateArtifactsLocked(File apkFile, File shaSidecarFile) {
+        resetReadyStateLocked();
+        if (apkFile != null && apkFile.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            apkFile.delete();
+        }
+        if (shaSidecarFile != null && shaSidecarFile.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            shaSidecarFile.delete();
+        }
+    }
+
+    static void writeSha256SidecarQuietly(File sidecarFile, String sha256) {
+        if (sidecarFile == null || !isValidSha256Hex(sha256)) return;
+        try (FileOutputStream out = new FileOutputStream(sidecarFile, false)) {
+            out.write(sha256.toLowerCase(Locale.US).getBytes(StandardCharsets.UTF_8));
+            out.getFD().sync();
+        } catch (Exception ignored) {
+        }
+    }
+
+    static String readSha256SidecarQuietly(File sidecarFile) {
+        if (sidecarFile == null || !sidecarFile.isFile() || sidecarFile.length() > 256L) {
+            return "";
+        }
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(new FileInputStream(sidecarFile), StandardCharsets.UTF_8))) {
+            String line = reader.readLine();
+            if (line == null) return "";
+            String trimmed = line.trim();
+            return isValidSha256Hex(trimmed) ? trimmed : "";
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    static boolean isValidSha256Hex(String sha256) {
+        if (sha256 == null || sha256.length() != 64) return false;
+        for (int i = 0; i < 64; i++) {
+            char c = sha256.charAt(i);
+            boolean hex = (c >= '0' && c <= '9')
+                    || (c >= 'a' && c <= 'f')
+                    || (c >= 'A' && c <= 'F');
+            if (!hex) return false;
+        }
+        return true;
+    }
+
+    static String computeFileSha256(File file) {
+        if (file == null || !file.isFile() || file.length() <= 0L) {
+            return "";
+        }
+        try (InputStream in = new FileInputStream(file)) {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] buffer = new byte[32 * 1024];
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                digest.update(buffer, 0, read);
+            }
+            return bytesToHex(digest.digest());
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /**
+     * Önbellekteki APK'nın uzak manifest ile kriptografik (SHA-256), boyut ve sürüm olarak
+     * birebir eşleşip eşleşmediğini doğrular.
+     * Eşit versionCode / versionName altında farklı SHA-256 yayınlandığında veya önbellek
+     * dosyası değiştiğinde false dönerek yeniden indirmeyi zorlar.
+     */
+    static boolean shouldReuseCachedUpdateApk(
+            int cachedVersionCode,
+            String cachedVersionName,
+            long cachedFileSize,
+            String cachedSha256,
+            int remoteVersionCode,
+            String remoteVersionName,
+            long expectedRemoteSize,
+            String expectedRemoteSha256
+    ) {
+        if (cachedVersionCode <= 0 || remoteVersionCode <= 0) {
+            return false;
+        }
+        if (cachedFileSize < 500_000L) {
+            return false;
+        }
+        if (expectedRemoteSize > 0L && cachedFileSize != expectedRemoteSize) {
+            return false;
+        }
+        if (!isValidSha256Hex(cachedSha256) || !isValidSha256Hex(expectedRemoteSha256)) {
+            return false;
+        }
+        if (!cachedSha256.equalsIgnoreCase(expectedRemoteSha256)) {
+            return false;
+        }
+        if (cachedVersionCode != remoteVersionCode) {
+            return false;
+        }
+        if (remoteVersionName != null && !remoteVersionName.trim().isEmpty()) {
+            if (cachedVersionName == null || cachedVersionName.trim().isEmpty()) {
+                return false;
+            }
+            if (compareSemver(cachedVersionName.trim(), remoteVersionName.trim()) != 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private File getVerifiedCachedUpdateApk() {
-        File file = readyApkFile;
-        if (file == null) {
-            file = new File(new File(activity.getCacheDir(), "updates"), "Kurmatik-Exchange-TV.apk");
+        synchronized (cacheLock) {
+            File updatesDir = new File(activity.getCacheDir(), "updates");
+            File file = readyApkFile != null ? readyApkFile : new File(updatesDir, "Kurmatik-Exchange-TV.apk");
+            File shaSidecarFile = new File(updatesDir, "Kurmatik-Exchange-TV.apk.sha256");
+            if (!file.exists() || file.length() < 500_000L) {
+                resetReadyStateLocked();
+                return null;
+            }
+
+            String actualDiskSha = computeFileSha256(file);
+            if (!isValidSha256Hex(actualDiskSha)) {
+                resetReadyStateLocked();
+                return null;
+            }
+
+            String expectedSidecarSha = readSha256SidecarQuietly(shaSidecarFile);
+            if (!expectedSidecarSha.isEmpty() && !expectedSidecarSha.equalsIgnoreCase(actualDiskSha)) {
+                Log.w(TAG, "Önbellek APK bütünlük özeti (.sha256) bozulmuş; geçersiz dosya temizleniyor.");
+                clearCachedUpdateArtifactsLocked(file, shaSidecarFile);
+                return null;
+            }
+
+            PackageInfo info = getArchivePackageInfo(file);
+            if (info == null || !activity.getPackageName().equals(info.packageName)) {
+                resetReadyStateLocked();
+                return null;
+            }
+            int archiveCode = getPackageVersionCode(info);
+            if (archiveCode <= getLocalVersionCode() && compareSemver(info.versionName, getLocalVersionName()) <= 0) {
+                resetReadyStateLocked();
+                return null;
+            }
+            readyApkFile = file;
+            readyVersionName = (info.versionName != null && !info.versionName.isEmpty())
+                    ? info.versionName
+                    : String.valueOf(archiveCode);
+            readyVersionCode = archiveCode;
+            readyApkSha256 = actualDiskSha;
+            return file;
         }
-        if (!file.exists() || file.length() < 500_000L) {
-            return null;
-        }
-        PackageInfo info = getArchivePackageInfo(file);
-        if (info == null || !activity.getPackageName().equals(info.packageName)) {
-            return null;
-        }
-        int archiveCode = getPackageVersionCode(info);
-        if (archiveCode <= getLocalVersionCode() && compareSemver(info.versionName, getLocalVersionName()) <= 0) {
-            return null;
-        }
-        readyApkFile = file;
-        readyVersionName = (info.versionName != null && !info.versionName.isEmpty())
-                ? info.versionName
-                : String.valueOf(archiveCode);
-        readyVersionCode = archiveCode;
-        return file;
     }
 
     @SuppressWarnings("deprecation")

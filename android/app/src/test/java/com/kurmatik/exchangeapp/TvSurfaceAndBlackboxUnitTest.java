@@ -4,6 +4,9 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -460,5 +463,107 @@ public class TvSurfaceAndBlackboxUnitTest {
                 VisualSurfaceHealthDetector.reconcileFallbackInternalDrawResult(rawFlat, true);
         assertEquals(VisualSurfaceHealthDetector.Verdict.LOCKED_FLAT_UNPAINTED, swFallback.verdict);
         assertTrue(swFallback.isSurfaceAnomaly());
+    }
+
+    @Test
+    public void apkUpdaterForcesRedownloadWhenCachedSha256DiffersAtEqualVersionCodeAndReusesExactMatch()
+            throws Exception {
+        final String shaBuildA = "1111111122222222333333334444444455555555666666667777777788888888";
+        final String shaBuildB = "aaaaaaaabbbbbbbbccccccccddddddddeeeeeeeeffffffff0000000099999999";
+
+        // 1. Eşit versionCode (43) ve versionName ("1.3.39") olsa bile manifest.sha256 farklıysa
+        // önbellekteki eski APK ASLA yeniden kullanılmaz; taze indirme zorlanır!
+        assertFalse(TvApkUpdater.shouldReuseCachedUpdateApk(
+                43, "1.3.39", 3_618_712L, shaBuildA,
+                43, "1.3.39", 3_618_712L, shaBuildB
+        ));
+
+        // 2. Eşit SHA-256 görünse dahi dosya boyutu beklenen boyuttan farklıysa veya <500 KB ise reddedilir
+        assertFalse(TvApkUpdater.shouldReuseCachedUpdateApk(
+                44, "1.3.40", 3_618_712L, shaBuildB,
+                44, "1.3.40", 3_622_817L, shaBuildB
+        ));
+        assertFalse(TvApkUpdater.shouldReuseCachedUpdateApk(
+                44, "1.3.40", 499_999L, shaBuildB,
+                44, "1.3.40", 499_999L, shaBuildB
+        ));
+
+        // 3. Sunucuda geri alma (rollback: önbellekte code=45, sunucuda code=44) veya bozuk/boş SHA-256 reddedilir
+        assertFalse(TvApkUpdater.shouldReuseCachedUpdateApk(
+                45, "1.3.41", 3_622_817L, shaBuildB,
+                44, "1.3.40", 3_622_817L, shaBuildB
+        ));
+        assertFalse(TvApkUpdater.shouldReuseCachedUpdateApk(
+                44, "1.3.40", 3_622_817L, "",
+                44, "1.3.40", 3_622_817L, shaBuildB
+        ));
+        assertFalse(TvApkUpdater.shouldReuseCachedUpdateApk(
+                44, "1.3.40", 3_622_817L, null,
+                44, "1.3.40", 3_622_817L, shaBuildB
+        ));
+        assertFalse(TvApkUpdater.isValidSha256Hex("zzzzzzzz22222222333333334444444455555555666666667777777788888888"));
+
+        // 4. Birebir sürüm, boyut ve büyük/küçük harf duyarsız SHA-256 eşleşmesinde önbellek güvenle kullanılır
+        assertTrue(TvApkUpdater.shouldReuseCachedUpdateApk(
+                44, "1.3.40", 3_622_817L, shaBuildB.toUpperCase(),
+                44, "1.3.40", 3_622_817L, shaBuildB
+        ));
+        // Manifestte size belirtilmemişse (-1L) geçerli >=500 KB boyut + birebir SHA-256 kabul edilir
+        assertTrue(TvApkUpdater.shouldReuseCachedUpdateApk(
+                44, "1.3.40", 500_000L, shaBuildB,
+                44, "1.3.40", -1L, shaBuildB
+        ));
+
+        // 5. Gerçek dosya üzerinde computeFileSha256 doğrulaması (tek blok + >32KB çoklu blok) ve eksik/boş dosya sınır testleri
+        File tempFile = File.createTempFile("kurmatik-sha-test-", ".bin");
+        try {
+            assertEquals("", TvApkUpdater.computeFileSha256(tempFile)); // 0 bayt dosya -> ""
+            try (FileOutputStream fos = new FileOutputStream(tempFile)) {
+                fos.write("kurmatik-tv-ota-integrity".getBytes(StandardCharsets.UTF_8));
+            }
+            String actualHash = TvApkUpdater.computeFileSha256(tempFile);
+            assertTrue(TvApkUpdater.isValidSha256Hex(actualHash));
+            assertEquals(
+                    "2541699a9d12c46d75446f0ce6e5daefc73b6104a0a2de86bd59cc34583604b0",
+                    actualHash
+            );
+
+            // >32 KB (80 KB) çoklu okuma bloğu doğrulaması
+            byte[] multiChunkPayload = new byte[80 * 1024];
+            Arrays.fill(multiChunkPayload, (byte) 0x5A);
+            try (FileOutputStream fos = new FileOutputStream(tempFile)) {
+                fos.write(multiChunkPayload);
+            }
+            String multiChunkHash = TvApkUpdater.computeFileSha256(tempFile);
+            assertTrue(TvApkUpdater.isValidSha256Hex(multiChunkHash));
+            java.security.MessageDigest expectedMd = java.security.MessageDigest.getInstance("SHA-256");
+            expectedMd.update(multiChunkPayload);
+            StringBuilder expectedHex = new StringBuilder(64);
+            for (byte b : expectedMd.digest()) {
+                expectedHex.append(String.format(java.util.Locale.US, "%02x", b & 0xff));
+            }
+            assertEquals(expectedHex.toString(), multiChunkHash);
+        } finally {
+            //noinspection ResultOfMethodCallIgnored
+            tempFile.delete();
+        }
+        assertEquals("", TvApkUpdater.computeFileSha256(null));
+        assertEquals("", TvApkUpdater.computeFileSha256(new File("non-existent-kurmatik-file.apk")));
+
+        // 6. .sha256 yan dosyası (sidecar) okuma/yazma ve bozuk yan dosya koruması
+        File sidecar = File.createTempFile("kurmatik-sidecar-test-", ".sha256");
+        try {
+            TvApkUpdater.writeSha256SidecarQuietly(sidecar, shaBuildB.toUpperCase());
+            assertEquals(shaBuildB, TvApkUpdater.readSha256SidecarQuietly(sidecar));
+
+            // Geçersiz özet yazılırsa mevcut geçerli yan dosyayı bozmaz; bozuk içerik "" döner
+            try (FileOutputStream fos = new FileOutputStream(sidecar, false)) {
+                fos.write("corrupted-non-hex-sidecar".getBytes(StandardCharsets.UTF_8));
+            }
+            assertEquals("", TvApkUpdater.readSha256SidecarQuietly(sidecar));
+        } finally {
+            //noinspection ResultOfMethodCallIgnored
+            sidecar.delete();
+        }
     }
 }
