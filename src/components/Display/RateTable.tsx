@@ -214,17 +214,21 @@ const RateTableView: React.FC<RateTableViewProps> = React.memo(({
     }, [rates]);
 
     // Split rates into gold and currency based on type and visibility (memoized to avoid re-allocating on unrelated flash clears)
-    const { goldRates, currencyRates, effectiveThStyle } = useMemo(() => {
+    const { goldRates, currencyRates, effectiveThStyle, rowScale } = useMemo(() => {
         const golds = rates.filter(r => r.type === 'gold' && r.isVisible !== false);
         const currencies = rates.filter(r => r.type === 'currency' && r.isVisible !== false);
-        const needsScroll = golds.length + currencies.length > 14;
+        const totalRows = Math.max(1, golds.length + currencies.length);
+        const needsScroll = totalRows > 14;
+        const computedRowScale = Number(Math.min(1.18, Math.max(0.68, 11 / totalRows)).toFixed(3));
         return {
             goldRates: golds,
             currencyRates: currencies,
             effectiveThStyle: needsScroll ? thStyle : { ...thStyle, position: 'relative' as const },
+            rowScale: computedRowScale,
         };
     }, [rates]);
     const needsTableScroll = goldRates.length + currencyRates.length > 14;
+    const priceFontScale = Number(Math.min(1.25, Math.max(0.7, fontScale)).toFixed(3));
 
     return (
         <div ref={tableWrapperRef} className="rate-table-wrapper" style={{
@@ -312,6 +316,8 @@ const RateTableView: React.FC<RateTableViewProps> = React.memo(({
                                     buyFlash={rowFlash?.buy}
                                     sellFlash={rowFlash?.sell}
                                     fontScale={fontScale}
+                                    priceFontScale={priceFontScale}
+                                    rowScale={rowScale}
                                     thickDividerBottom={isThickAyarDivider}
                                 />
                             );
@@ -337,6 +343,8 @@ const RateTableView: React.FC<RateTableViewProps> = React.memo(({
                                     buyFlash={rowFlash?.buy}
                                     sellFlash={rowFlash?.sell}
                                     fontScale={fontScale}
+                                    priceFontScale={priceFontScale}
+                                    rowScale={rowScale}
                                 />
                             );
                         })}
@@ -355,8 +363,10 @@ const RateRow = React.memo<{
     buyFlash?: 'up' | 'down';
     sellFlash?: 'up' | 'down';
     fontScale: number;
+    priceFontScale: number;
+    rowScale: number;
     thickDividerBottom?: boolean;
-}>(({ rate, rowIndex, buyFlash, sellFlash, fontScale, thickDividerBottom = false }) => {
+}>(({ rate, rowIndex, buyFlash, sellFlash, fontScale, priceFontScale, rowScale, thickDividerBottom = false }) => {
     const safeName = (rate.name || '').trim();
     const { icon, iconClass } = getCurrencyIcon(safeName);
     const iconCharLen = Array.from(icon).length;
@@ -427,31 +437,37 @@ const RateRow = React.memo<{
             <td style={{
                 ...tdStyle,
                 ...tdCenterStyle,
+                padding: 'clamp(1px, 0.2vh, 4px) clamp(6px, 0.7vw, 10px)',
                 borderBottom: rowBottomBorder,
                 backgroundColor: isEvenRow ? 'rgba(212, 167, 49, 0.05)' : 'rgba(212, 167, 49, 0.088)',
                 fontFamily: "'Times New Roman', Times, serif",
-                fontSize: `calc(clamp(15px, 2.7vh, 28px) * ${fontScale})`,
-                lineHeight: 1.08,
                 fontWeight: 900,
                 letterSpacing: '0.4px',
-                color: '#F5D56E'
+                color: '#F5D56E',
+                ['--rt-font-scale' as string]: String(priceFontScale),
+                ['--rt-row-scale' as string]: String(rowScale),
             }} className={`rt-td rt-cell rt-val ${buyFlash ? `flash-${buyFlash}` : ''}`}>
-                {formatDisplayPrice(rate.buy)}
+                <div className="rt-val-box">
+                    <span className="rt-val-text">{formatDisplayPrice(rate.buy)}</span>
+                </div>
             </td>
             <td style={{
                 ...tdStyle,
                 ...tdCenterStyle,
+                padding: 'clamp(1px, 0.2vh, 4px) clamp(6px, 0.7vw, 10px)',
                 borderBottom: rowBottomBorder,
                 borderRight: 'none',
                 backgroundColor: isEvenRow ? 'rgba(34, 197, 94, 0.05)' : 'rgba(34, 197, 94, 0.088)',
                 fontFamily: "'Times New Roman', Times, serif",
-                fontSize: `calc(clamp(15px, 2.7vh, 28px) * ${fontScale})`,
-                lineHeight: 1.08,
                 fontWeight: 900,
                 letterSpacing: '0.4px',
-                color: '#4ADE80'
+                color: '#4ADE80',
+                ['--rt-font-scale' as string]: String(priceFontScale),
+                ['--rt-row-scale' as string]: String(rowScale),
             }} className={`rt-td rt-cell rt-cell-last rt-val ${sellFlash ? `flash-${sellFlash}` : ''}`}>
-                {hasSell ? formatDisplayPrice(rate.sell) : ''}
+                <div className="rt-val-box">
+                    <span className="rt-val-text">{hasSell ? formatDisplayPrice(rate.sell) : ''}</span>
+                </div>
             </td>
         </tr>
     );

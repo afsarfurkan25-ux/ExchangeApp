@@ -70,13 +70,13 @@ const HeaderView: React.FC<HeaderProps & { core: ShowcaseCoreValue }> = React.me
     return (
         <div className="display-header" style={{
             flexShrink: 0,
-            minHeight: 'clamp(42px, min(7vh, 5.2vw), 68px)',
-            padding: 'clamp(4px, 0.6vh, 8px) clamp(10px, 1.2vw, 18px)',
+            minHeight: 'clamp(62px, min(10.5vh, 7.6vw), 106px)',
+            padding: 'clamp(8px, 1.1vh, 14px) clamp(12px, 1.4vw, 22px)',
             display: 'flex',
             flexDirection: 'row',
             alignItems: 'center',
             justifyContent: 'space-between',
-            gap: 'clamp(8px, 1.3vw, 22px)',
+            gap: 'clamp(10px, 1.4vw, 24px)',
             position: 'relative',
             background: 'linear-gradient(180deg, rgba(30, 36, 58, 0.96), rgba(12, 17, 34, 0.99))',
             borderBottom: '1.5px solid rgba(212, 167, 49, 0.42)',
@@ -129,11 +129,11 @@ const HeaderView: React.FC<HeaderProps & { core: ShowcaseCoreValue }> = React.me
                     className="header-association-text"
                     style={{
                         fontFamily: "'Playfair Display', Georgia, 'Times New Roman', serif",
-                        fontWeight: 700,
+                        fontWeight: 800,
                         color: '#F5D56E',
-                        letterSpacing: '0.3px',
+                        letterSpacing: '0.4px',
                         textShadow: 'none',
-                        lineHeight: 1.18,
+                        lineHeight: 1.12,
                         margin: 0,
                         maxWidth: '100%',
                         textAlign: 'center',

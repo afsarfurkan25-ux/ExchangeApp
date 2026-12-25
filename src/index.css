@@ -162,16 +162,16 @@ body,
 
 /* --- FLUID HEADER TYPOGRAPHY (cqw + vw + vh: her ekran boyutunda sıfır taşma + Chromium 60-78 yedeği) --- */
 .header-logo {
-  height: 38px;
-  height: 5vh;
-  height: clamp(28px, min(5.2vh, 3.6vw), 50px);
+  height: 46px;
+  height: 7vh;
+  height: clamp(36px, min(7.6vh, 5.2vw), 76px);
 }
 
 .header-date {
-  font-size: 2.5vw;
+  font-size: 3.15vw;
   letter-spacing: 1px;
-  font-size: clamp(14px, min(2.55vw, 4.6vh), 46px);
-  letter-spacing: clamp(0.5px, 0.2vw, 3px);
+  font-size: clamp(18px, min(3.25vw, 6.2vh), 64px);
+  letter-spacing: clamp(0.6px, 0.2vw, 3px);
 }
 
 .rt-icon {
@@ -185,7 +185,32 @@ body,
 }
 
 .rt-val {
-  font-size: 2.65vh;
+  font-size: 3.9vh;
+}
+
+.rt-val-box {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  container-type: inline-size;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.rt-val-text {
+  display: inline-block;
+  max-width: 100%;
+  line-height: 1;
+  font-variant-numeric: lining-nums tabular-nums;
+  white-space: nowrap;
+  /* Chromium 60-78 (Android 7-9 TV) saf vh yedeği */
+  font-size: 4.5vh;
+  /* Chromium 79-104 (clamp destekli, cqw öncesi) yedeği */
+  font-size: clamp(19px, calc(4.8vh * var(--rt-row-scale, 1) * var(--rt-font-scale, 1)), 60px);
+  /* Modern tarayıcılar ve Android TV: bulunduğu hücre genişliğine (cqw) ve satır yüksekliğine göre dinamik büyür, taşmaz */
+  font-size: clamp(19px, min(18.5cqw, calc(5.0vh * var(--rt-row-scale, 1) * var(--rt-font-scale, 1))), 62px);
 }
 
 .bottom-bar-label {
@@ -206,11 +231,11 @@ body,
 
 .header-association-text {
   /* Chromium 60-78 (Android 7-9 TV) saf vw yedeği */
-  font-size: 1.32vw;
-  /* Eski Android 8-10 WebView yedeği (büyük harf genişliğine uyumlu) */
-  font-size: calc(clamp(9.5px, min(1.32vw, 2.2vh), 36px) * var(--hdr-len-scale, 1));
-  /* Modern tarayıcılar ve Android TV: tam kalan orta alan genişliğine (cqw) ve yüksekliğe göre ölçeklenir */
-  font-size: calc(clamp(9.5px, min(1.72cqw, 2.2vh), 36px) * var(--hdr-len-scale, 1));
+  font-size: 2.05vw;
+  /* Eski Android 8-10 WebView yedeği (genişletilmiş üst banner için büyütülmüş) */
+  font-size: calc(clamp(12px, min(2.05vw, 3.2vh), 46px) * var(--hdr-len-scale, 1));
+  /* Modern tarayıcılar ve Android TV: genişleyen üst banner içinde kalan alana (cqw) ve yüksekliğe göre büyür */
+  font-size: calc(clamp(12px, min(2.65cqw, 3.4vh), 46px) * var(--hdr-len-scale, 1));
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -467,7 +492,8 @@ body,
     line-height: 1.18 !important;
   }
 
-  .rt-val {
+  .rt-val,
+  .rt-val-text {
     font-size: 14.5px !important;
     white-space: nowrap !important;
     letter-spacing: 0 !important;
@@ -480,7 +506,8 @@ body,
 
   /* Header scaling */
   .display-header {
-    padding: 4px 8px !important;
+    min-height: 44px !important;
+    padding: 5px 8px !important;
     gap: 8px !important;
   }
 
@@ -596,7 +623,8 @@ body,
     font-size: 12px !important;
   }
 
-  .rt-val {
+  .rt-val,
+  .rt-val-text {
     font-size: 13.5px !important;
   }
 

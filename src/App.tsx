@@ -93,7 +93,7 @@ const ProtectedRoute = ({ children, roles }: { children: React.ReactElement; rol
 };
 
 const LAYOUT_STORAGE_KEY = 'kurmatik_layout_widths_v1';
-const HEADER_FALLBACK_STYLE: React.CSSProperties = { height: '48px', flexShrink: 0, borderRadius: 0 };
+const HEADER_FALLBACK_STYLE: React.CSSProperties = { height: '86px', flexShrink: 0, borderRadius: 0 };
 const TABLE_FALLBACK_STYLE: React.CSSProperties = { flex: 1, minWidth: 0 };
 const BOTTOM_BAR_FALLBACK_STYLE: React.CSSProperties = { height: '40px', flexShrink: 0, borderRadius: 0 };
 
