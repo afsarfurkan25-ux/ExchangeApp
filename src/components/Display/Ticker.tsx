@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import { useExchange } from '../../hooks/useExchange';
 import { useOptionalShowcaseCore, useOptionalLiveQuotes } from '../../context/ShowcaseContexts';
 import type { LiveMarketRate, Rate, Settings, TickerItem } from '../../context/ExchangeContext';
@@ -68,6 +68,8 @@ const TickerView: React.FC<{
   displaySettings: Settings;
   liveMarketRates: LiveMarketRate[];
 }> = React.memo(({ tickerItems, displayRates, displaySettings, liveMarketRates }) => {
+  const isNativeTv = typeof window !== 'undefined' && Boolean(window.KurmatikAndroidUpdater);
+  const [tvPage, setTvPage] = useState(0);
 
   const resolvedItems = useMemo(() => {
     // USD ve EURO artık kayan yazı yerine BottomBar içinde sabit gösterilir
@@ -107,9 +109,24 @@ const TickerView: React.FC<{
     });
   }, [tickerItems, displayRates, displaySettings.isApiMode, liveMarketRates]);
 
+  const tvPageCount = isNativeTv ? Math.max(1, Math.ceil(resolvedItems.length / 4)) : 1;
+
+  useEffect(() => {
+    if (!isNativeTv || tvPageCount <= 1) return;
+    const pageTimer = setInterval(() => {
+      setTvPage((prev) => (prev + 1) % tvPageCount);
+    }, 6000);
+    return () => clearInterval(pageTimer);
+  }, [isNativeTv, tvPageCount]);
+
   if (resolvedItems.length === 0) {
     return null;
   }
+
+  const safeTvPage = tvPage % tvPageCount;
+  const visibleSlice = isNativeTv
+    ? resolvedItems.slice(safeTvPage * 4, safeTvPage * 4 + 4)
+    : resolvedItems;
 
   return (
     <div style={{
@@ -125,9 +142,10 @@ const TickerView: React.FC<{
         justifyContent: 'space-around',
         whiteSpace: 'nowrap',
         backfaceVisibility: 'hidden',
-        animation: resolvedItems.length > 0 ? 'ticker-scroll 28s linear infinite' : 'none',
+        // Android TV Güvenli Çizim Modunda 60 FPS dev kayan doku yüklemesi yerine 0-FPS statik/sayfalı gösterim
+        animation: !isNativeTv && resolvedItems.length > 0 ? 'ticker-scroll 28s linear infinite' : 'none',
       }}>
-        {resolvedItems.map((item, index) => (
+        {visibleSlice.map((item, index) => (
           <div key={item.id ?? `${item.name}-${index}`} className="ticker-item" style={{
             display: 'flex',
             alignItems: 'center',

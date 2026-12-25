@@ -1,4 +1,5 @@
 import { Component, type CSSProperties, type ErrorInfo, type ReactNode } from 'react';
+import { recordBlackboxEvent } from '../../utils/tvBlackbox';
 
 interface Props {
   children: ReactNode;
@@ -25,6 +26,7 @@ export class ErrorBoundary extends Component<Props, State> {
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     console.error('ErrorBoundary caught an error:', error, errorInfo);
+    recordBlackboxEvent('REACT_ERROR_BOUNDARY', error);
     const now = Date.now();
     if (now - this.lastErrorAt > 60_000) {
       this.retryCount = 0;
@@ -140,6 +142,7 @@ export class WidgetErrorBoundary extends Component<WidgetErrorBoundaryProps, Wid
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     console.warn(`[WidgetErrorBoundary:${this.props.name}] yakalandı ve izole edildi:`, error, errorInfo);
+    recordBlackboxEvent(`WIDGET_RECOVERY:${this.props.name}`, error);
     this.retryCount += 1;
     const delay = Math.min(20_000, this.retryCount * 3_000);
     if (this.recoveryTimer) clearTimeout(this.recoveryTimer);
@@ -158,15 +161,25 @@ export class WidgetErrorBoundary extends Component<WidgetErrorBoundaryProps, Wid
         <div
           data-widget-recovery={this.props.name}
           style={{
-            background: '#0E1529',
+            background: '#11192E',
             borderRadius: '8px',
-            border: '1px solid rgba(212, 167, 49, 0.18)',
+            border: '1px solid rgba(245, 213, 110, 0.42)',
             width: '100%',
             height: '100%',
             minHeight: '36px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            color: '#F5D56E',
+            fontSize: '12px',
+            fontWeight: 700,
+            letterSpacing: '0.5px',
+            padding: '6px 10px',
             ...this.props.fallbackStyle,
           }}
-        />
+        >
+          KURMATİK • {this.props.name} Otomatik Onarılıyor...
+        </div>
       );
     }
     return this.props.children;

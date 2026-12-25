@@ -21,6 +21,7 @@ import PriceAlerts from '../Admin/PriceAlerts';
 import ProfileModal from '../Shared/ProfileModal';
 import AppUpdateModal from '../Shared/AppUpdateModal';
 import DeviceInstallModal from '../Shared/DeviceInstallModal';
+import { TvDiagnosticsModal } from '../Shared/TvDiagnosticsPanel';
 import { useAppUpdater } from '../../hooks/useAppUpdater';
 
 
@@ -115,6 +116,7 @@ const UserPanel: React.FC = () => {
     const [activeRightTab, setActiveRightTab] = useState<'currency' | 'ticker'>('currency');
     const [showProfileModal, setShowProfileModal] = useState(false);
     const [showDeviceInstallModal, setShowDeviceInstallModal] = useState(false);
+    const [showDiagnosticsModal, setShowDiagnosticsModal] = useState(false);
 
     const [prevEffectiveRates, setPrevEffectiveRates] = useState(effectiveSourceRates);
     if (prevEffectiveRates !== effectiveSourceRates) {
@@ -852,6 +854,17 @@ const UserPanel: React.FC = () => {
                                     onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}
                                 >
                                     <span>👤</span> Üye Bilgileri
+                                </button>
+                                <button
+                                    onClick={() => { setShowDiagnosticsModal(true); setDropdownOpen(false); }}
+                                    style={{
+                                        ...dropdownItemStyle,
+                                        color: '#C8D4E8',
+                                    }}
+                                    onMouseEnter={(e) => { e.currentTarget.style.background = 'rgba(255,255,255,0.04)'; }}
+                                    onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}
+                                >
+                                    <span>🛡️</span> Cihaz &amp; TV Tanı
                                 </button>
 
                                 <div style={{ height: '1px', background: 'rgba(212, 167, 49, 0.1)', margin: '6px 8px' }} />
@@ -1869,6 +1882,10 @@ const UserPanel: React.FC = () => {
                     </div>
                 </div>
             )}
+            <TvDiagnosticsModal
+                isOpen={showDiagnosticsModal}
+                onClose={() => setShowDiagnosticsModal(false)}
+            />
         </div >
     );
 };

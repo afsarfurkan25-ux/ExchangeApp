@@ -7,6 +7,20 @@ import RateTable from '../Display/RateTable';
 import Clock from '../Display/Clock';
 import InfoCarousel from '../Display/InfoCarousel';
 import BottomBar from '../Display/BottomBar';
+import Ticker from '../Display/Ticker';
+import { WidgetErrorBoundary } from '../Shared/ErrorBoundary';
+import { TvDiagnosticsModal } from '../Shared/TvDiagnosticsPanel';
+import type { RealtimeChannel } from '@supabase/supabase-js';
+import {
+    MAX_BLACKBOX_EVENTS,
+    clearBlackboxDiagnostics,
+    getDiagnosticsReport,
+    installGlobalBlackboxListeners,
+    recordBlackboxEvent,
+    resetBlackboxStateForTests,
+    safeDisposeRealtimeChannel,
+    syncShowcaseSnapshotToNativeShield,
+} from '../../utils/tvBlackbox';
 import {
     ShowcaseCoreContext,
     LiveQuotesContext,
@@ -100,6 +114,8 @@ describe('7/24 (168 Saat = 7 Gün) TV Vitrin Sıfır-Yenileme ve Dayanıklılık
         localStorage.clear();
         sessionStorage.clear();
         resetServerClockOffsetForTests();
+        resetBlackboxStateForTests();
+        delete window.KurmatikAndroidUpdater;
     });
 
     it('Alt bant HAS/ONS saatlik güncellemeleri ve history_logs kayıtları sırasında Ana Tablo (RateTable), Üst Banner (Header) ve Saat (Clock) SIFIR (0) kez yeniden render olur; gerçek fiyat güncellemesinde ise anında güncellenir', () => {
@@ -287,6 +303,259 @@ describe('7/24 (168 Saat = 7 Gün) TV Vitrin Sıfır-Yenileme ve Dayanıklılık
 
             view.unmount();
         } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('24 saatlik (200x) Wi-Fi kopma ve removeChannel zaman aşımı fırtınasında safeDisposeRealtimeChannel asılı kanalları teardown() ile temizler (0 kanal/dinleyici sızıntısı)', async () => {
+        const activePool: Array<{ topic: string; tornDown: boolean; teardown: () => void }> = [];
+
+        for (let cycle = 0; cycle < 200; cycle++) {
+            const fakeCh = {
+                topic: 'realtime:exchange-core',
+                tornDown: false,
+                teardown() {
+                    this.tornDown = true;
+                    const idx = activePool.indexOf(this);
+                    if (idx !== -1) activePool.splice(idx, 1);
+                },
+            };
+            activePool.push(fakeCh);
+
+            // Supabase removeChannel çevrimdışı kopmada 'timed out' döner ve kendisi teardown() ÇAĞIRMAZ
+            const fakeClient = {
+                removeChannel: vi.fn().mockResolvedValue('timed out'),
+                getChannels: () => activePool as unknown as RealtimeChannel[],
+            };
+
+            await safeDisposeRealtimeChannel(
+                fakeClient,
+                fakeCh as unknown as RealtimeChannel,
+                'exchange-core'
+            );
+            expect(fakeCh.tornDown).toBe(true);
+            expect(activePool.length).toBe(0);
+        }
+    });
+
+    it('24 saatlik 500 çökme/bellek/ağ olay fırtınasında Kara Kutu halkası 60 kaydı asla aşmaz, gizli jetonları maskeler ve TV Tanı Penceresinde donanım sağlığını gösterir', () => {
+        vi.useFakeTimers();
+        try {
+            vi.setSystemTime(new Date('2026-12-25T08:00:00Z'));
+            installGlobalBlackboxListeners();
+
+            for (let i = 0; i < 500; i++) {
+                vi.advanceTimersByTime(6_000);
+                recordBlackboxEvent(
+                    i % 3 === 0 ? 'TRIM_MEMORY' : i % 3 === 1 ? 'SURFACE_ZOMBIE_LOCK' : 'JS_ERROR',
+                    `Olay #${i} https://x.supabase.co?apikey=secretKey123&access_token=jwtTok999 Bearer superSecret.jwt.sig`
+                );
+            }
+
+            const localReport = getDiagnosticsReport('1.3.37');
+            expect(localReport.events.length).toBe(MAX_BLACKBOX_EVENTS);
+            const serialized = JSON.stringify(localReport.events);
+            expect(serialized).not.toContain('secretKey123');
+            expect(serialized).not.toContain('jwtTok999');
+            expect(serialized).not.toContain('superSecret.jwt.sig');
+            expect(serialized).toContain('[REDACTED]');
+
+            // Android TV yerel köprüsü (Mali GPU SAFE_SOFTWARE_1080P + PixelCopy telemetrisi) simülasyonu
+            let forcedSafeMode = true;
+            window.KurmatikAndroidUpdater = {
+                getAppInfoJson: () => JSON.stringify({ versionName: '1.3.37', versionCode: 41, canInstall: true }),
+                getUpdaterStatusJson: () => JSON.stringify({ state: 'idle' }),
+                checkForUpdates: vi.fn(),
+                installDownloadedUpdate: vi.fn().mockReturnValue(true),
+                setForceSafeRasterMode: vi.fn((val: boolean) => {
+                    forcedSafeMode = val;
+                    return true;
+                }),
+                getDiagnosticsJson: () => JSON.stringify({
+                    platform: 'android-tv',
+                    appVersion: '1.3.37',
+                    versionCode: 41,
+                    deviceModel: 'ONVO OV43F250',
+                    hardware: 'mstar / maserati',
+                    androidVersion: 'Android 11 (API 30)',
+                    webViewVersion: 'com.google.android.webview@120.0.6099.230',
+                    screenResolution: '1920x1080 @240dpi',
+                    isTelevision: true,
+                    totalRamMb: 1024,
+                    availRamMb: 318,
+                    lowMemory: false,
+                    isLowRamDevice: true,
+                    rasterMode: forcedSafeMode ? 'SAFE_SOFTWARE_1080P' : 'HARDWARE_GL',
+                    softwareLayerActive: forcedSafeMode,
+                    sessionCrashCount: 1,
+                    sessionSurfaceLockCount: 2,
+                    sessionRecoveryCount: 3,
+                    totalPersistedRecoveries: 3,
+                    lastPixelHealth: 'HEALTHY(luma=14..232,fg=612,buckets=14,w=0.04,b=0.00)',
+                    lastPixelCheckAtMs: Date.now(),
+                    events: [
+                        {
+                            ts: Date.now(),
+                            time: '25.12.2026 11:00:00',
+                            type: 'SURFACE_ZOMBIE_LOCK',
+                            reason: 'Siyah/olu GPU yuzeyi otomatik onarildi',
+                            availRamMb: 318,
+                            totalRamMb: 1024,
+                            rasterMode: 'SAFE_SOFTWARE_1080P',
+                        },
+                    ],
+                }),
+            };
+
+            const onClose = vi.fn();
+            render(<TvDiagnosticsModal isOpen={true} onClose={onClose} />);
+            expect(screen.getByText('ONVO OV43F250')).toBeInTheDocument();
+            expect(screen.getByText('SAFE_SOFTWARE_1080P')).toBeInTheDocument();
+            expect(screen.getByText(/318 MB boş \/ 1024 MB toplam/i)).toBeInTheDocument();
+            expect(screen.getByText(/Siyah\/olu GPU yuzeyi otomatik onarildi/i)).toBeInTheDocument();
+
+            clearBlackboxDiagnostics();
+            resetBlackboxStateForTests();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('Mali GPU 0-FPS Koruması: Gece çevrimdışı rozetinde sonsuz animasyon çalıştırmaz, Android TV Ticker 0-FPS sayfalı çalışır, InfoCarousel silinen ürün halkalarını temizler ve Native Shield snapshot mükerrer çağrı yapmaz', () => {
+        vi.useFakeTimers();
+        try {
+            const syncMock = vi.fn();
+            window.KurmatikAndroidUpdater = {
+                getAppInfoJson: () => '{}',
+                getUpdaterStatusJson: () => '{"state":"idle"}',
+                checkForUpdates: vi.fn(),
+                installDownloadedUpdate: vi.fn().mockReturnValue(true),
+                syncNativeShowcaseSnapshot: syncMock,
+            };
+
+            // 500 kez aynı kur verisiyle çağrılsa bile Native köprüye yalnızca 1 kez JSON gönderilmeli (0 gereksiz IPC!)
+            const live = { has: '6010.00', ons: '3640.00' };
+            for (let i = 0; i < 500; i++) {
+                syncShowcaseSnapshotToNativeShield(baseRates, baseSettings, live);
+            }
+            act(() => {
+                vi.advanceTimersByTime(500);
+            });
+            expect(syncMock).toHaveBeenCalledTimes(1);
+            const syncedPayload = JSON.parse(syncMock.mock.calls[0][0] as string) as { rates: Array<{ name: string; buy: string }> };
+            expect(syncedPayload.rates[0].name).toBe('24 Ayar (Has) Gram');
+
+            // 6 adet özel alt bant öğesiyle Android TV Ticker: sonsuz CSS marquee yerine 4+2 sayfalı 0-FPS modunda çalışmalı
+            const sixCustomTickers: TickerItem[] = Array.from({ length: 6 }, (_, idx) => ({
+                id: 100 + idx,
+                name: `ÖZEL_${idx + 1}`,
+                value: `${10 + idx}.50`,
+                change: '0.00%',
+                isUp: true,
+                isVisible: true,
+            }));
+            const offlineCore = makeCore({
+                isOffline: true,
+                isStaleOrOffline: true,
+                tickerItems: sixCustomTickers,
+            });
+
+            const { container, rerender } = render(
+                <MemoryRouter>
+                    <ShowcaseCoreContext.Provider value={offlineCore}>
+                        <LiveQuotesContext.Provider value={makeLive('6010.00', '3640.00')}>
+                            <ShowcaseHistoryContext.Provider value={[]}>
+                                <Header />
+                                <InfoCarousel />
+                                <Ticker />
+                            </ShowcaseHistoryContext.Provider>
+                        </LiveQuotesContext.Provider>
+                    </ShowcaseCoreContext.Provider>
+                </MemoryRouter>
+            );
+
+            const offlineBadge = container.querySelector('.header-offline-badge') as HTMLElement;
+            expect(offlineBadge).not.toBeNull();
+            expect(offlineBadge.style.animation).toBe('none');
+
+            const tickerContainer = container.querySelector('.ticker-container') as HTMLElement;
+            expect(tickerContainer).not.toBeNull();
+            expect(tickerContainer.style.animation).toBe('none');
+            expect(screen.getByText('ÖZEL_1')).toBeInTheDocument();
+            expect(screen.queryByText('ÖZEL_5')).toBeNull();
+
+            act(() => {
+                vi.advanceTimersByTime(6_000);
+            });
+            expect(screen.getByText('ÖZEL_5')).toBeInTheDocument();
+
+            // InfoCarousel: 0ms halka güncellemesi + 30 sn debounced localStorage yazımı sonrası silinmiş ürünler otomatik budanmalı
+            act(() => {
+                vi.advanceTimersByTime(20);
+            });
+            act(() => {
+                vi.advanceTimersByTime(30_500);
+            });
+            const reducedCore = makeCore({
+                displayRates: [baseRates[0]],
+            });
+            rerender(
+                <MemoryRouter>
+                    <ShowcaseCoreContext.Provider value={reducedCore}>
+                        <LiveQuotesContext.Provider value={makeLive('6010.00', '3640.00')}>
+                            <ShowcaseHistoryContext.Provider value={[]}>
+                                <InfoCarousel />
+                            </ShowcaseHistoryContext.Provider>
+                        </LiveQuotesContext.Provider>
+                    </ShowcaseCoreContext.Provider>
+                </MemoryRouter>
+            );
+            act(() => {
+                vi.advanceTimersByTime(20);
+            });
+            act(() => {
+                vi.advanceTimersByTime(30_500);
+            });
+            const ringRaw = localStorage.getItem('kurmatik_tv_chart_ring_v1');
+            expect(ringRaw).not.toBeNull();
+            const ringObj = JSON.parse(ringRaw!) as Record<string, unknown>;
+            expect(Object.keys(ringObj)).toEqual(['24 Ayar (Has) Gram']);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('WidgetErrorBoundary çökme anında Auto-Backlight kapanmasını önleyen yüksek kontrastlı altın onarım kartı çizer ve kendini otomatik iyileştirir', () => {
+        vi.useFakeTimers();
+        const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            let shouldCrash = true;
+            const FlakyWidget: React.FC = () => {
+                if (shouldCrash) {
+                    throw new Error('Geçici SVG Hesaplama Hatası');
+                }
+                return <div>SAĞLIKLI BİLEŞEN</div>;
+            };
+
+            render(
+                <WidgetErrorBoundary name="InfoCarousel">
+                    <FlakyWidget />
+                </WidgetErrorBoundary>
+            );
+
+            expect(screen.getByText(/KURMATİK • InfoCarousel Otomatik Onarılıyor/i)).toBeInTheDocument();
+            const rep = getDiagnosticsReport();
+            expect(rep.events.some((e) => e.type === 'WIDGET_RECOVERY:InfoCarousel')).toBe(true);
+
+            shouldCrash = false;
+            act(() => {
+                vi.advanceTimersByTime(3_500);
+            });
+            expect(screen.getByText('SAĞLIKLI BİLEŞEN')).toBeInTheDocument();
+        } finally {
+            errSpy.mockRestore();
+            warnSpy.mockRestore();
             vi.useRealTimers();
         }
     });

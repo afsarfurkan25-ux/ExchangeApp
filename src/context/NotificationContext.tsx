@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import type { ReactNode } from 'react';
 import { supabase } from '../supabaseClient';
 import { useExchange } from '../hooks/useExchange';
+import { safeDisposeRealtimeChannel } from '../utils/tvBlackbox';
 
 export type AnnouncementType = 'onemli' | 'uyari' | 'bilgi' | 'basari' | 'duyuru';
 
@@ -192,7 +193,7 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
             setActiveFlash(null);
             setActiveToasts([]);
             setTriggerShake(false);
-            supabase.removeChannel(channel);
+            void safeDisposeRealtimeChannel(supabase, channel, 'announcements_changes');
         };
     }, []);
 

@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useExchange } from '../../hooks/useExchange';
 import DeviceInstallModal from '../Shared/DeviceInstallModal';
+import { TvDiagnosticsModal } from '../Shared/TvDiagnosticsPanel';
 
 const Login: React.FC = () => {
     const isNativeDeviceApp = typeof window !== 'undefined' && Boolean(window.KurmatikAndroidUpdater || window.electronAPI);
@@ -15,6 +16,7 @@ const Login: React.FC = () => {
     const [rememberMe, setRememberMe] = useState(savedRememberMe);
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [showDeviceInstallModal, setShowDeviceInstallModal] = useState(false);
+    const [showDiagnosticsModal, setShowDiagnosticsModal] = useState(false);
     const isWebBrowser = typeof window !== 'undefined' && !window.KurmatikAndroidUpdater && !window.electronAPI;
 
     // Forgot Password Info Modal State (Yerel Sunucu / Yönetim Paneli Şifre Sıfırlama)
@@ -324,8 +326,15 @@ const Login: React.FC = () => {
                         <Link to="/register" style={{ color: '#D4A731', fontWeight: 700, textDecoration: 'none' }}>Kayıt Ol</Link>
                     </div>
 
-                    {isWebBrowser && (
-                        <div style={{ marginTop: '14px', paddingTop: '14px', borderTop: '1px solid rgba(212, 167, 49, 0.15)' }}>
+                    <div style={{
+                        marginTop: '14px',
+                        paddingTop: '14px',
+                        borderTop: '1px solid rgba(212, 167, 49, 0.15)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '8px',
+                    }}>
+                        {isWebBrowser && (
                             <button
                                 type="button"
                                 onClick={() => setShowDeviceInstallModal(true)}
@@ -343,8 +352,25 @@ const Login: React.FC = () => {
                             >
                                 📺 Android TV &amp; 💻 PC Vitrin Uygulamasını İndir
                             </button>
-                        </div>
-                    )}
+                        )}
+                        <button
+                            type="button"
+                            onClick={() => setShowDiagnosticsModal(true)}
+                            style={{
+                                background: 'rgba(255, 255, 255, 0.03)',
+                                border: '1px solid rgba(148, 163, 184, 0.22)',
+                                borderRadius: '10px',
+                                color: '#94A3B8',
+                                padding: '7px 12px',
+                                fontSize: '11.5px',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                                width: '100%',
+                            }}
+                        >
+                            🛡️ Cihaz &amp; TV Kara Kutu Tanı Raporu
+                        </button>
+                    </div>
                 </form>
             </div>
 
@@ -447,6 +473,10 @@ const Login: React.FC = () => {
             <DeviceInstallModal
                 isOpen={showDeviceInstallModal}
                 onClose={() => setShowDeviceInstallModal(false)}
+            />
+            <TvDiagnosticsModal
+                isOpen={showDiagnosticsModal}
+                onClose={() => setShowDiagnosticsModal(false)}
             />
         </div>
     );

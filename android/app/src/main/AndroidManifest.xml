@@ -2,9 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Android TV & TV Box Desteği -->
+    <!-- Android TV & TV Box Desteği (Hem Wi-Fi hem sadece RJ45 Ethernet'li TV Box'larla %100 uyumlu) -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <uses-feature android:name="android.hardware.wifi" android:required="false" />
 
     <!-- largeHeap="true" kaldırıldı: 1-2GB RAM'li Android TV'lerde C++ Chromium WebView ve GPU VRAM havuzunu boğmaması için -->
     <application
@@ -27,6 +28,7 @@
             android:launchMode="singleTask"
             android:screenOrientation="landscape"
             android:showWhenLocked="true"
+            android:turnScreenOn="true"
             tools:targetApi="27"
             android:exported="true">
 
@@ -67,6 +69,7 @@
     <!-- Permissions -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />

@@ -3,6 +3,9 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.tsx'
 import ErrorBoundary from './components/Shared/ErrorBoundary.tsx'
+import { installGlobalBlackboxListeners, recordBlackboxEvent } from './utils/tvBlackbox.ts'
+
+installGlobalBlackboxListeners();
 
 // STRESS-05: Canlı güncelleme sonrası eski sekmede silinmiş JS chunk (404) istenirse döngüye girmeden sayfayı bir kez yenile
 window.addEventListener('vite:preloadError', (event) => {
@@ -11,6 +14,7 @@ window.addEventListener('vite:preloadError', (event) => {
     if (Date.now() - lastReload > 30_000) {
       event.preventDefault();
       sessionStorage.setItem('kurmatik_chunk_reload_ts', String(Date.now()));
+      recordBlackboxEvent('CHUNK_PRELOAD_RELOAD', 'Yeni dagitim sonrasi eksik JS paketi algilandi; sayfa yenileniyor');
       window.location.reload();
     }
   } catch {
@@ -32,7 +36,8 @@ createRoot(rootEl).render(
 if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
   const signalNativeTvShowcaseReady = (attempt = 0) => {
     window.requestAnimationFrame(() => {
-      if (rootEl.childElementCount > 0) {
+      const hasLayoutHeight = rootEl.offsetHeight > 80 || attempt >= 8;
+      if (rootEl.childElementCount > 0 && hasLayoutHeight) {
         window.requestAnimationFrame(() => {
           try {
             window.KurmatikAndroidUpdater?.notifyShowcaseReady?.();

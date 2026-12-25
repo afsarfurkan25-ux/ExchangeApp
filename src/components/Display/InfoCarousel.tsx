@@ -125,7 +125,15 @@ const InfoCarouselView: React.FC<{
         const timer = setTimeout(() => {
             setLiveRingBuffer((prev) => {
                 let changed = false;
-                const nextRing: Record<string, HistoryPoint[]> = { ...prev };
+                const activeNames = new Set(displayRates.map((r) => r.name).filter(Boolean));
+                const nextRing: Record<string, HistoryPoint[]> = {};
+                for (const [k, v] of Object.entries(prev)) {
+                    if (activeNames.has(k)) {
+                        nextRing[k] = v;
+                    } else {
+                        changed = true;
+                    }
+                }
                 for (const r of displayRates) {
                     if (!r.name || r.isVisible === false || isEmptySellValue(r.sell)) continue;
                     const sellVal = parseTurkishPrice(r.sell) ?? 0;

@@ -28,6 +28,11 @@ import { offlineCache } from '../utils/offlineCache';
 import { recordServerEpochSample } from '../utils/turkeyClock';
 import { initAudioUnlockListeners, playPriceUpdateChime, claimNewBatchNotification, markBatchChimeSeenSilently } from '../utils/soundChime';
 import {
+    recordBlackboxEvent,
+    safeDisposeRealtimeChannel,
+    syncShowcaseSnapshotToNativeShield,
+} from '../utils/tvBlackbox';
+import {
     ShowcaseCoreContext,
     LiveQuotesContext,
     ShowcaseHistoryContext,
@@ -566,6 +571,12 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         return nextDisplay;
     }, [currentUser, rates, memberPreferences, liveMarketRates, settings.isApiMode]);
 
+    // Android TV Yerel Vitrin Kalkanını (NativeShowcaseShieldView) her zaman son geçerli kurlarla güncel tut:
+    // WebView herhangi bir nedenle yeniden oluşturulurken ekranda 1 ms bile boşluk / fiyat kaybı oluşmaz!
+    useEffect(() => {
+        syncShowcaseSnapshotToNativeShield(displayRates, displaySettings, liveRates);
+    }, [displayRates, displaySettings, liveRates]);
+
     // İlk açılışta veritabanındaki eski manuel batch kimliğini sessizce kaydet ki sayfa yenilemede eski kur için zil çalmasın
     const initialRatesSeededRef = useRef(false);
 
@@ -929,10 +940,11 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                         }
                     }
                     if (liveDiffLogs.length > 0) {
+                        const maxRows = isInteractiveAdminOrMemberRoute() ? 500 : 120;
                         setHistoryLogs((prev) => {
                             const existingIds = new Set(prev.map((h) => h.id));
                             const fresh = liveDiffLogs.filter((l) => !existingIds.has(l.id));
-                            return fresh.length > 0 ? [...fresh, ...prev].slice(0, 500) : prev;
+                            return fresh.length > 0 ? [...fresh, ...prev].slice(0, maxRows) : prev;
                         });
                     }
                 }
@@ -1287,13 +1299,14 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             historyFlushTimer = null;
             if (unmounted || pendingHistoryInserts.length === 0) return;
             const batch = pendingHistoryInserts.splice(0, pendingHistoryInserts.length);
+            const maxRows = isInteractiveAdminOrMemberRoute() ? 500 : 120;
             setHistoryLogs((prev) => {
                 const existingIds = new Set(prev.map((h) => h.id));
                 const fresh = batch.filter((item) => !existingIds.has(item.id));
                 if (fresh.length === 0) return prev;
                 return [...fresh, ...prev]
                     .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
-                    .slice(0, 500);
+                    .slice(0, maxRows);
             });
         };
 
@@ -1335,6 +1348,20 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
 
         // Tüm istemcilerin aynı 'exchange-core' konusunu dinlemesini sağla (STRESS-07: live_rates bellek içi birleştirme + 350ms debounce)
         const createCoreChannel = () => {
+            // Eğer önceki kanal ağ zaman aşımı nedeniyle RealtimeClient.channels dizisinde asılı kaldıysa
+            // teardown() ile zorla sök ki aynı nesne üzerine mükerrer .on() dinleyicisi birikmesin!
+            if (typeof (supabase as unknown as { getChannels?: () => RealtimeChannel[] }).getChannels === 'function') {
+                const existing = (supabase as unknown as { getChannels: () => RealtimeChannel[] }).getChannels()
+                    .filter((c) => (c as unknown as { topic?: string })?.topic === 'realtime:exchange-core');
+                for (const stale of existing) {
+                    try {
+                        (stale as unknown as { teardown?: () => void }).teardown?.();
+                    } catch {
+                        // ignore
+                    }
+                }
+            }
+
             const ch = supabase.channel('exchange-core')
                 .on('postgres_changes', { event: '*', schema: 'public', table: 'settings' }, () => scheduleDebouncedCoreRefresh('settings', 150))
                 .on('postgres_changes', { event: '*', schema: 'public', table: 'rates' }, () => scheduleDebouncedCoreRefresh('rates', 250))
@@ -1434,12 +1461,19 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     }
                 })
                 .subscribe((status) => {
+                    const wasReconnecting = reconnectAttempt > 0;
                     realtimeOk.current = status === 'SUBSCRIBED';
                     if (status === 'SUBSCRIBED') {
                         pollTicks = 0;
                         reconnectAttempt = 0;
+                        if (wasReconnecting) {
+                            recordBlackboxEvent('REALTIME_RECOVERED', 'Supabase WebSocket kanali yeniden baglandi');
+                        }
                     } else {
                         console.warn('Supabase realtime durumu:', status);
+                        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+                            recordBlackboxEvent('REALTIME_DROP', `Supabase WebSocket durumu: ${status}`);
+                        }
                     }
                 });
             activeChannelRef.current = ch;
@@ -1454,21 +1488,9 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             if (reconnecting || unmounted) return;
             reconnecting = true;
             try {
-                if (activeChannelRef.current) {
-                    const chToClose = activeChannelRef.current;
-                    activeChannelRef.current = null;
-                    let rmTimer: ReturnType<typeof setTimeout> | null = null;
-                    try {
-                        await Promise.race([
-                            Promise.resolve(supabase.removeChannel(chToClose)).catch(() => {}),
-                            new Promise<void>((resolve) => {
-                                rmTimer = setTimeout(resolve, 5_000);
-                            }),
-                        ]);
-                    } finally {
-                        if (rmTimer) clearTimeout(rmTimer);
-                    }
-                }
+                const chToClose = activeChannelRef.current;
+                activeChannelRef.current = null;
+                await safeDisposeRealtimeChannel(supabase, chToClose, 'exchange-core');
                 if (!unmounted) {
                     const stepDelay = RECONNECT_BACKOFF_STEPS_MS[Math.min(reconnectAttempt, RECONNECT_BACKOFF_STEPS_MS.length - 1)];
                     const jitter = Math.floor(Math.random() * 3000);
@@ -1564,8 +1586,9 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             }
             tableDebounceTimers.clear();
             if (activeChannelRef.current) {
-                supabase.removeChannel(activeChannelRef.current);
+                const ch = activeChannelRef.current;
                 activeChannelRef.current = null;
+                void safeDisposeRealtimeChannel(supabase, ch, 'exchange-core');
             }
             clearInterval(offlineWatchdogInterval);
             window.removeEventListener('hashchange', handleHashRouteSync);

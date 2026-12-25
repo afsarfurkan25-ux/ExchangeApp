@@ -1,0 +1,463 @@
+import type { RealtimeChannel, SupabaseClient } from '@supabase/supabase-js';
+import type { Rate, Settings } from '../context/ExchangeContext';
+import { formatDisplayPrice, isEmptySellValue } from './priceGuard';
+import { formatTurkeyDateDots, formatTurkeyTimeHMS, getSyncedNowMs } from './turkeyClock';
+
+export const MAX_BLACKBOX_EVENTS = 60;
+const BLACKBOX_STORAGE_KEY = 'kurmatik_blackbox_ring_v1';
+const DEDUP_COOLDOWN_MS = 5_000;
+
+export interface BlackboxEventRecord {
+    ts: number;
+    time: string;
+    type: string;
+    reason: string;
+    availRamMb?: number;
+    totalRamMb?: number;
+    lowMemory?: boolean;
+    jsHeapUsedMb?: number;
+    webView?: string;
+    rasterMode?: string;
+    crashes?: number;
+    surfaceLocks?: number;
+}
+
+export interface TvDiagnosticsReport {
+    platform: 'android-tv' | 'electron-pc' | 'web';
+    appVersion: string;
+    versionCode?: number;
+    deviceModel: string;
+    hardware: string;
+    androidVersion: string;
+    webViewVersion: string;
+    screenResolution: string;
+    isTelevision: boolean;
+    totalRamMb: number;
+    availRamMb: number;
+    thresholdRamMb?: number;
+    lowMemory: boolean;
+    isLowRamDevice: boolean;
+    jsHeapUsedMb?: number;
+    jsHeapLimitMb?: number;
+    rasterMode: string;
+    softwareLayerActive: boolean;
+    persistedSafeOverride: boolean | null;
+    sessionCrashCount: number;
+    sessionSurfaceLockCount: number;
+    sessionRecoveryCount: number;
+    totalPersistedRecoveries: number;
+    lastPixelHealth: string;
+    lastPixelCheckAtMs: number;
+    isOnline: boolean;
+    events: BlackboxEventRecord[];
+}
+
+interface PerformanceWithMemory extends Performance {
+    memory?: {
+        usedJSHeapSize: number;
+        totalJSHeapSize: number;
+        jsHeapSizeLimit: number;
+    };
+}
+
+let memoryRingFallback: BlackboxEventRecord[] = [];
+let lastDedupSig = '';
+let lastDedupAtMs = 0;
+let globalListenersCleanup: (() => void) | null = null;
+let snapshotSyncTimer: ReturnType<typeof setTimeout> | null = null;
+let lastSyncedSnapshotSig = '';
+
+export function sanitizeBlackboxText(raw: unknown, maxLen = 220): string {
+    const str = typeof raw === 'string'
+        ? raw
+        : raw instanceof Error
+            ? `${raw.name}: ${raw.message}`
+            : String(raw ?? '');
+    const cleaned = str
+        .replace(/(access_token|refresh_token|apikey|token|password|secret)=[^&\s]+/gi, '$1=[REDACTED]')
+        .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
+        .replace(/[\r\n\t]+/g, ' ')
+        .trim();
+    return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen)}...` : cleaned;
+}
+
+function readJsHeapStats(): { usedMb?: number; limitMb?: number } {
+    if (typeof performance === 'undefined') return {};
+    const mem = (performance as PerformanceWithMemory).memory;
+    if (!mem || typeof mem.usedJSHeapSize !== 'number') return {};
+    return {
+        usedMb: Math.round(mem.usedJSHeapSize / (1024 * 1024)),
+        limitMb: Math.round(mem.jsHeapSizeLimit / (1024 * 1024)),
+    };
+}
+
+function loadLocalRing(): BlackboxEventRecord[] {
+    if (typeof window === 'undefined') return memoryRingFallback;
+    try {
+        const raw = window.localStorage?.getItem(BLACKBOX_STORAGE_KEY);
+        if (!raw) return memoryRingFallback;
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+            memoryRingFallback = parsed.slice(0, MAX_BLACKBOX_EVENTS);
+            return memoryRingFallback;
+        }
+    } catch {
+        // fallback to in-memory ring
+    }
+    return memoryRingFallback;
+}
+
+function saveLocalRing(events: BlackboxEventRecord[]): void {
+    const bounded = events.slice(0, MAX_BLACKBOX_EVENTS);
+    memoryRingFallback = bounded;
+    if (typeof window === 'undefined') return;
+    try {
+        window.localStorage?.setItem(BLACKBOX_STORAGE_KEY, JSON.stringify(bounded));
+    } catch {
+        // ignore storage quota errors
+    }
+}
+
+function formatNowTr(): string {
+    const now = getSyncedNowMs();
+    return `${formatTurkeyDateDots(now)} ${formatTurkeyTimeHMS(now)}`;
+}
+
+export function extractBrowserOrWebViewVersion(ua: string): string {
+    if (!ua) return 'unknown';
+    const wvMatch = ua.match(/Chrome\/([\d.]+)/i);
+    const isWv = /\bwv\b/i.test(ua);
+    if (wvMatch) {
+        return `${isWv ? 'AndroidWebView' : 'Chromium'}@${wvMatch[1]}`;
+    }
+    const ffMatch = ua.match(/Firefox\/([\d.]+)/i);
+    if (ffMatch) return `Firefox@${ffMatch[1]}`;
+    const sfMatch = ua.match(/Version\/([\d.]+).*Safari/i);
+    if (sfMatch) return `Safari@${sfMatch[1]}`;
+    return sanitizeBlackboxText(ua, 48);
+}
+
+/**
+ * TV / Kiosk üzerinde JS hatası, ağ kopması, Realtime düşmesi veya ErrorBoundary kurtarmasını
+ * sabit 60 kayıtlık döngüsel kara kutuya yazar (Android TV'de yerel RAM & WebView sürümüyle birleşir).
+ */
+export function recordBlackboxEvent(type: string, reason: unknown): void {
+    const safeType = sanitizeBlackboxText(type, 40) || 'INFO';
+    const safeReason = sanitizeBlackboxText(reason, 220);
+    const nowMs = Date.now();
+    const sig = `${safeType}|${safeReason}`;
+
+    if (sig === lastDedupSig && nowMs - lastDedupAtMs < DEDUP_COOLDOWN_MS) {
+        return;
+    }
+    lastDedupSig = sig;
+    lastDedupAtMs = nowMs;
+
+    if (typeof window !== 'undefined' && window.KurmatikAndroidUpdater?.recordJsDiagnostic) {
+        try {
+            window.KurmatikAndroidUpdater.recordJsDiagnostic(safeType, safeReason);
+        } catch {
+            // fallback to local ring
+        }
+    }
+
+    const heap = readJsHeapStats();
+    const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+    const entry: BlackboxEventRecord = {
+        ts: nowMs,
+        time: formatNowTr(),
+        type: safeType,
+        reason: safeReason,
+        ...(heap.usedMb !== undefined ? { jsHeapUsedMb: heap.usedMb } : {}),
+        webView: extractBrowserOrWebViewVersion(ua),
+    };
+
+    const prev = loadLocalRing();
+    saveLocalRing([entry, ...prev].slice(0, MAX_BLACKBOX_EVENTS));
+}
+
+export function clearBlackboxDiagnostics(): void {
+    lastDedupSig = '';
+    lastDedupAtMs = 0;
+    memoryRingFallback = [];
+    if (typeof window !== 'undefined') {
+        try {
+            window.localStorage?.removeItem(BLACKBOX_STORAGE_KEY);
+        } catch {
+            // ignore
+        }
+        try {
+            window.KurmatikAndroidUpdater?.clearDiagnostics?.();
+        } catch {
+            // ignore
+        }
+    }
+}
+
+export function setAndroidSafeRasterMode(forceSoftware: boolean): boolean {
+    if (typeof window !== 'undefined' && window.KurmatikAndroidUpdater?.setForceSafeRasterMode) {
+        try {
+            return Boolean(window.KurmatikAndroidUpdater.setForceSafeRasterMode(forceSoftware));
+        } catch {
+            return false;
+        }
+    }
+    return false;
+}
+
+export function getDiagnosticsReport(fallbackVersion = ''): TvDiagnosticsReport {
+    const heap = readJsHeapStats();
+    const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+    const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+    const viewport = typeof window !== 'undefined'
+        ? `${window.innerWidth}x${window.innerHeight} @${Number((window.devicePixelRatio || 1).toFixed(2))}x`
+        : '0x0';
+
+    if (typeof window !== 'undefined' && window.KurmatikAndroidUpdater?.getDiagnosticsJson) {
+        try {
+            const raw = window.KurmatikAndroidUpdater.getDiagnosticsJson();
+            if (raw) {
+                const parsed = JSON.parse(raw) as Record<string, unknown>;
+                const nativeEvents = Array.isArray(parsed.events)
+                    ? (parsed.events as BlackboxEventRecord[]).slice(0, MAX_BLACKBOX_EVENTS)
+                    : [];
+                return {
+                    platform: 'android-tv',
+                    appVersion: String(parsed.appVersion || fallbackVersion || ''),
+                    versionCode: typeof parsed.versionCode === 'number' ? parsed.versionCode : undefined,
+                    deviceModel: String(parsed.deviceModel || 'Android TV'),
+                    hardware: String(parsed.hardware || 'SoC'),
+                    androidVersion: String(parsed.androidVersion || 'Android'),
+                    webViewVersion: String(parsed.webViewVersion || extractBrowserOrWebViewVersion(ua)),
+                    screenResolution: String(parsed.screenResolution || viewport),
+                    isTelevision: Boolean(parsed.isTelevision),
+                    totalRamMb: Number(parsed.totalRamMb) || 0,
+                    availRamMb: Number(parsed.availRamMb) || 0,
+                    thresholdRamMb: typeof parsed.thresholdRamMb === 'number' ? parsed.thresholdRamMb : undefined,
+                    lowMemory: Boolean(parsed.lowMemory),
+                    isLowRamDevice: Boolean(parsed.isLowRamDevice),
+                    jsHeapUsedMb: heap.usedMb,
+                    jsHeapLimitMb: heap.limitMb,
+                    rasterMode: String(parsed.rasterMode || 'SAFE_SOFTWARE_1080P'),
+                    softwareLayerActive: Boolean(parsed.softwareLayerActive),
+                    persistedSafeOverride: typeof parsed.persistedSafeOverride === 'boolean' ? parsed.persistedSafeOverride : null,
+                    sessionCrashCount: Number(parsed.sessionCrashCount) || 0,
+                    sessionSurfaceLockCount: Number(parsed.sessionSurfaceLockCount) || 0,
+                    sessionRecoveryCount: Number(parsed.sessionRecoveryCount) || 0,
+                    totalPersistedRecoveries: Number(parsed.totalPersistedRecoveries) || 0,
+                    lastPixelHealth: String(parsed.lastPixelHealth || 'WAITING_FIRST_SAMPLE'),
+                    lastPixelCheckAtMs: Number(parsed.lastPixelCheckAtMs) || 0,
+                    isOnline,
+                    events: nativeEvents.length > 0 ? nativeEvents : loadLocalRing(),
+                };
+            }
+        } catch {
+            // fallback below
+        }
+    }
+
+    const isElectron = typeof window !== 'undefined' && Boolean(window.electronAPI);
+    const navMemGb = typeof navigator !== 'undefined' && 'deviceMemory' in navigator
+        ? Number((navigator as Navigator & { deviceMemory?: number }).deviceMemory || 0)
+        : 0;
+
+    return {
+        platform: isElectron ? 'electron-pc' : 'web',
+        appVersion: fallbackVersion,
+        deviceModel: isElectron ? 'Windows PC Kiosk' : 'Web Tarayıcı',
+        hardware: sanitizeBlackboxText(typeof navigator !== 'undefined' ? navigator.platform : 'Web', 48),
+        androidVersion: '—',
+        webViewVersion: extractBrowserOrWebViewVersion(ua),
+        screenResolution: viewport,
+        isTelevision: false,
+        totalRamMb: navMemGb > 0 ? Math.round(navMemGb * 1024) : 0,
+        availRamMb: 0,
+        lowMemory: false,
+        isLowRamDevice: navMemGb > 0 && navMemGb <= 2,
+        jsHeapUsedMb: heap.usedMb,
+        jsHeapLimitMb: heap.limitMb,
+        rasterMode: 'BROWSER_COMPOSITOR',
+        softwareLayerActive: false,
+        persistedSafeOverride: null,
+        sessionCrashCount: 0,
+        sessionSurfaceLockCount: 0,
+        sessionRecoveryCount: 0,
+        totalPersistedRecoveries: 0,
+        lastPixelHealth: 'DOM_ACTIVE',
+        lastPixelCheckAtMs: Date.now(),
+        isOnline,
+        events: loadLocalRing(),
+    };
+}
+
+/**
+ * user_presence.device_info sütunu için hafif ve okunabilir canlı telemetri özeti üretir.
+ */
+export function buildPresenceDeviceInfo(): string {
+    const rep = getDiagnosticsReport();
+    if (rep.platform === 'android-tv') {
+        const ramPart = rep.totalRamMb > 0 ? `RAM ${rep.availRamMb}/${rep.totalRamMb}MB` : 'RAM ?';
+        const verPart = rep.appVersion ? `v${rep.appVersion}` : '';
+        return sanitizeBlackboxText(
+            `Android TV ${verPart} (${rep.deviceModel}) • ${rep.rasterMode} • ${ramPart} • ${rep.webViewVersion} • Kurtarma:${rep.sessionCrashCount + rep.sessionSurfaceLockCount}`,
+            180
+        );
+    }
+    if (rep.platform === 'electron-pc') {
+        const heapPart = rep.jsHeapUsedMb ? ` • Heap:${rep.jsHeapUsedMb}MB` : '';
+        return sanitizeBlackboxText(`Windows PC Kiosk • ${rep.screenResolution}${heapPart}`, 180);
+    }
+    return sanitizeBlackboxText(`Web • ${rep.webViewVersion} • ${rep.screenResolution}`, 180);
+}
+
+/**
+ * Android TV Yerel Vitrin Kalkanına (NativeShowcaseShieldView) son geçerli kurları sıfır-gereksiz
+ * çağrıyla (yalnızca veri imzası gerçekten değiştiğinde, 400ms birleştirilmiş) senkronlar.
+ */
+export function syncShowcaseSnapshotToNativeShield(
+    displayRates: Rate[],
+    displaySettings: Settings,
+    liveRates: { has: string; ons: string }
+): void {
+    if (typeof window === 'undefined' || !window.KurmatikAndroidUpdater?.syncNativeShowcaseSnapshot) {
+        return;
+    }
+
+    const visibleRows = displayRates
+        .filter((r) => r.isVisible !== false && Boolean(r.name?.trim()))
+        .slice(0, 15)
+        .map((r) => ({
+            name: r.name.trim(),
+            buy: formatDisplayPrice(r.buy),
+            sell: isEmptySellValue(r.sell) ? '' : formatDisplayPrice(r.sell),
+        }));
+
+    if (visibleRows.length === 0) return;
+
+    const payloadObj = {
+        shopName: (displaySettings.shopName || 'KURMATİK').trim(),
+        scrollingText: (displaySettings.scrollingText || '').trim(),
+        has: liveRates.has || '—',
+        ons: liveRates.ons || '—',
+        rates: visibleRows,
+    };
+
+    const serialized = JSON.stringify(payloadObj);
+    if (serialized === lastSyncedSnapshotSig) {
+        return;
+    }
+    lastSyncedSnapshotSig = serialized;
+
+    if (snapshotSyncTimer) {
+        clearTimeout(snapshotSyncTimer);
+    }
+    snapshotSyncTimer = setTimeout(() => {
+        snapshotSyncTimer = null;
+        try {
+            window.KurmatikAndroidUpdater?.syncNativeShowcaseSnapshot?.(serialized);
+        } catch {
+            // ignore bridge race
+        }
+    }, 400);
+}
+
+/**
+ * @supabase/realtime-js'te çevrimdışı kopma anında removeChannel() 'timed out' döndüğünde
+ * channel.teardown() çağrılmadığı için kanalın this.channels dizisinde asılı kalıp her yeniden
+ * bağlanmada mükerrer .on() dinleyicileri biriktirmesi (7/24 bellek sızıntısı) hatasını kökten kapatır!
+ */
+export async function safeDisposeRealtimeChannel(
+    client: Pick<SupabaseClient, 'removeChannel'> & { getChannels?: () => RealtimeChannel[] },
+    channel: RealtimeChannel | null,
+    topicName?: string
+): Promise<void> {
+    const forceTeardown = (ch: RealtimeChannel) => {
+        try {
+            (ch as unknown as { teardown?: () => void }).teardown?.();
+        } catch {
+            // ignore
+        }
+    };
+
+    if (channel) {
+        let rmTimer: ReturnType<typeof setTimeout> | null = null;
+        try {
+            await Promise.race([
+                Promise.resolve(client.removeChannel(channel)).catch(() => {}),
+                new Promise<void>((resolve) => {
+                    rmTimer = setTimeout(resolve, 4_000);
+                }),
+            ]);
+        } finally {
+            if (rmTimer) clearTimeout(rmTimer);
+        }
+        forceTeardown(channel);
+    }
+
+    if (topicName && typeof client.getChannels === 'function') {
+        const expectedRealtimeTopic = topicName.startsWith('realtime:') ? topicName : `realtime:${topicName}`;
+        const lingering = client.getChannels().filter(
+            (c) => (c as unknown as { topic?: string })?.topic === expectedRealtimeTopic
+        );
+        for (const stale of lingering) {
+            try {
+                await Promise.race([
+                    Promise.resolve(client.removeChannel(stale)).catch(() => {}),
+                    new Promise<void>((r) => setTimeout(r, 1_000)),
+                ]);
+            } catch {
+                // ignore
+            }
+            forceTeardown(stale);
+        }
+    }
+}
+
+export function installGlobalBlackboxListeners(): void {
+    if (typeof window === 'undefined' || globalListenersCleanup) return;
+
+    const onError = (ev: ErrorEvent) => {
+        const msg = ev?.error || ev?.message || 'Bilinmeyen JS hatasi';
+        const loc = ev?.filename ? ` (${ev.filename.split('/').pop()}:${ev.lineno || 0})` : '';
+        recordBlackboxEvent('JS_ERROR', `${ sanitizeBlackboxText(msg, 170) }${loc}`);
+    };
+
+    const onRejection = (ev: PromiseRejectionEvent) => {
+        recordBlackboxEvent('UNHANDLED_PROMISE', ev?.reason || 'Promise reddedildi');
+    };
+
+    const onOffline = () => {
+        recordBlackboxEvent('NETWORK_OFFLINE', 'Cihaz ag baglantisi koptu; yerel onbellek devrede');
+    };
+
+    const onOnline = () => {
+        recordBlackboxEvent('NETWORK_ONLINE', 'Cihaz ag baglantisi yeniden kuruldu');
+    };
+
+    window.addEventListener('error', onError);
+    window.addEventListener('unhandledrejection', onRejection);
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', onOnline);
+
+    globalListenersCleanup = () => {
+        window.removeEventListener('error', onError);
+        window.removeEventListener('unhandledrejection', onRejection);
+        window.removeEventListener('offline', onOffline);
+        window.removeEventListener('online', onOnline);
+        globalListenersCleanup = null;
+    };
+}
+
+export function resetBlackboxStateForTests(): void {
+    if (globalListenersCleanup) {
+        globalListenersCleanup();
+    }
+    if (snapshotSyncTimer) {
+        clearTimeout(snapshotSyncTimer);
+        snapshotSyncTimer = null;
+    }
+    lastSyncedSnapshotSig = '';
+    lastDedupSig = '';
+    lastDedupAtMs = 0;
+    memoryRingFallback = [];
+}

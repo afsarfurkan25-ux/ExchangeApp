@@ -1,0 +1,355 @@
+package com.kurmatik.exchangeapp;
+
+import android.annotation.TargetApi;
+import android.app.Activity;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.os.Build;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.Looper;
+import android.util.Log;
+import android.view.PixelCopy;
+import android.view.Window;
+import android.webkit.WebView;
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Kurmatik Exchange — Donanım Düzeyinde Görsel Yüzey Sağlığı Dedektörü (PixelCopy & Raster Denetçisi)
+ *
+ * MStar/MediaTek/Realtek/Amlogic SoC ve Mali-400/470/G31 GPU'lu düşük RAM'li Android TV'lerde
+ * EGL_CONTEXT_LOST veya VRAM taşması yaşandığında onRenderProcessGone HİÇ tetiklenmeyebilir ve
+ * Blink JS motorunda #root.childElementCount > 0 kalmaya devam edebilir; buna rağmen fiziksel
+ * yüzey (Surface) tamamen düz siyah (#000000), düz beyaz (#FFFFFF, boş GL tamponu) veya hiç
+ * glif/çizgi boyanmamış düz arka plan (#0A0E1A) olarak kilitlenebilir.
+ *
+ * Bu sınıf 96x54 (yalnızca ~20 KB sabit tampon, sıfır GC çöpü) ölçekli örneklemeyle hem
+ * SurfaceFlinger pencere yüzeyini (PixelCopy) hem de perde kalkmadan önceki WebView iç çizimini
+ * analiz ederek "Zombi Siyah/Beyaz Ekran" kör noktasını donanım düzeyinde kapatır.
+ */
+public class VisualSurfaceHealthDetector {
+    private static final String TAG = "KurmatikSurfaceGuard";
+    static final int SAMPLE_WIDTH = 96;
+    static final int SAMPLE_HEIGHT = 54;
+
+    public enum Verdict {
+        HEALTHY,
+        LOCKED_WHITE,
+        LOCKED_BLACK,
+        LOCKED_FLAT_UNPAINTED,
+        CAPTURE_ERROR
+    }
+
+    public static final class AnalysisResult {
+        public final Verdict verdict;
+        public final int minLuma;
+        public final int maxLuma;
+        public final int foregroundPixels;
+        public final int distinctBuckets;
+        public final float nearWhiteRatio;
+        public final float nearBlackRatio;
+        public final String summary;
+
+        public AnalysisResult(
+                Verdict verdict,
+                int minLuma,
+                int maxLuma,
+                int foregroundPixels,
+                int distinctBuckets,
+                float nearWhiteRatio,
+                float nearBlackRatio,
+                String summary
+        ) {
+            this.verdict = verdict;
+            this.minLuma = minLuma;
+            this.maxLuma = maxLuma;
+            this.foregroundPixels = foregroundPixels;
+            this.distinctBuckets = distinctBuckets;
+            this.nearWhiteRatio = nearWhiteRatio;
+            this.nearBlackRatio = nearBlackRatio;
+            this.summary = summary;
+        }
+
+        public boolean isHealthy() {
+            return verdict == Verdict.HEALTHY;
+        }
+
+        public boolean isSurfaceAnomaly() {
+            return verdict == Verdict.LOCKED_WHITE
+                    || verdict == Verdict.LOCKED_BLACK
+                    || verdict == Verdict.LOCKED_FLAT_UNPAINTED;
+        }
+    }
+
+    public interface SurfaceCheckCallback {
+        void onResult(AnalysisResult result);
+    }
+
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final HandlerThread pixelThread;
+    private final Handler pixelHandler;
+    private final AtomicBoolean copyInFlight = new AtomicBoolean(false);
+    private Bitmap windowSampleBitmap;
+    private Bitmap webViewSampleBitmap;
+    private final int[] windowPixelBuffer = new int[SAMPLE_WIDTH * SAMPLE_HEIGHT];
+    private final int[] webViewPixelBuffer = new int[SAMPLE_WIDTH * SAMPLE_HEIGHT];
+
+    public VisualSurfaceHealthDetector() {
+        pixelThread = new HandlerThread("KurmatikPixelHealth");
+        pixelThread.start();
+        pixelHandler = new Handler(pixelThread.getLooper());
+    }
+
+    private synchronized Bitmap ensureWindowBitmap() {
+        if (windowSampleBitmap == null || windowSampleBitmap.isRecycled()) {
+            windowSampleBitmap = Bitmap.createBitmap(SAMPLE_WIDTH, SAMPLE_HEIGHT, Bitmap.Config.ARGB_8888);
+        }
+        return windowSampleBitmap;
+    }
+
+    private synchronized Bitmap ensureWebViewBitmap() {
+        if (webViewSampleBitmap == null || webViewSampleBitmap.isRecycled()) {
+            webViewSampleBitmap = Bitmap.createBitmap(SAMPLE_WIDTH, SAMPLE_HEIGHT, Bitmap.Config.ARGB_8888);
+        }
+        return webViewSampleBitmap;
+    }
+
+    /**
+     * Perdeyi (NativeShowcaseShieldView) kaldırmadan ÖNCE yeni WebView'ın gerçekten anlamlı piksel
+     * (metin, tablo çizgisi, altın/yeşil fiyat) boyayıp boyamadığını doğrular (Aşama 1).
+     */
+    public void inspectWebViewInternalDraw(final WebView webView, final SurfaceCheckCallback callback) {
+        if (callback == null) return;
+        if (webView == null || webView.getWidth() < 32 || webView.getHeight() < 32) {
+            callback.onResult(new AnalysisResult(
+                    Verdict.CAPTURE_ERROR, 0, 0, 0, 0, 0f, 0f, "WEBVIEW_NOT_LAID_OUT"
+            ));
+            return;
+        }
+
+        mainHandler.post(() -> {
+            try {
+                if (webView.getWidth() < 32 || webView.getHeight() < 32) {
+                    callback.onResult(new AnalysisResult(
+                            Verdict.CAPTURE_ERROR, 0, 0, 0, 0, 0f, 0f, "WEBVIEW_ZERO_BOUNDS"
+                    ));
+                    return;
+                }
+                final Bitmap bmp = ensureWebViewBitmap();
+                bmp.eraseColor(0x00000000);
+                Canvas canvas = new Canvas(bmp);
+                float sx = (float) SAMPLE_WIDTH / (float) webView.getWidth();
+                float sy = (float) SAMPLE_HEIGHT / (float) webView.getHeight();
+                canvas.scale(sx, sy);
+                webView.draw(canvas);
+                bmp.getPixels(webViewPixelBuffer, 0, SAMPLE_WIDTH, 0, 0, SAMPLE_WIDTH, SAMPLE_HEIGHT);
+                final int[] snapshot = webViewPixelBuffer.clone();
+
+                pixelHandler.post(() -> {
+                    final AnalysisResult res = analyzePixelBuffer(snapshot, SAMPLE_WIDTH, SAMPLE_HEIGHT);
+                    mainHandler.post(() -> callback.onResult(res));
+                });
+            } catch (Throwable t) {
+                Log.w(TAG, "WebView iç çizim örneklemesi başarısız: " + t.getMessage());
+                callback.onResult(new AnalysisResult(
+                        Verdict.CAPTURE_ERROR, 0, 0, 0, 0, 0f, 0f, "DRAW_ERR:" + t.getClass().getSimpleName()
+                ));
+            }
+        });
+    }
+
+    /**
+     * Fiziksel TV HDMI çıkışına giden gerçek Window Surface tamponunu donanım PixelCopy ile örnekler (Aşama 2 & 7/24 Bekçi).
+     */
+    @TargetApi(Build.VERSION_CODES.O)
+    public void inspectWindowSurface(
+            final Activity activity,
+            final WebView fallbackWebView,
+            final SurfaceCheckCallback callback
+    ) {
+        if (callback == null) return;
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            return;
+        }
+
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            inspectWebViewInternalDraw(fallbackWebView, callback);
+            return;
+        }
+
+        Window window = activity.getWindow();
+        if (window == null || window.getDecorView() == null
+                || window.getDecorView().getWidth() < 32
+                || window.getDecorView().getHeight() < 32) {
+            callback.onResult(new AnalysisResult(
+                    Verdict.CAPTURE_ERROR, 0, 0, 0, 0, 0f, 0f, "WINDOW_NOT_READY"
+            ));
+            return;
+        }
+
+        if (!copyInFlight.compareAndSet(false, true)) {
+            return;
+        }
+
+        try {
+            final Bitmap dest = ensureWindowBitmap();
+            dest.eraseColor(0x00000000);
+            PixelCopy.request(window, dest, copyResult -> {
+                try {
+                    if (copyResult == PixelCopy.SUCCESS) {
+                        synchronized (VisualSurfaceHealthDetector.this) {
+                            dest.getPixels(windowPixelBuffer, 0, SAMPLE_WIDTH, 0, 0, SAMPLE_WIDTH, SAMPLE_HEIGHT);
+                        }
+                        final AnalysisResult res = analyzePixelBuffer(windowPixelBuffer, SAMPLE_WIDTH, SAMPLE_HEIGHT);
+                        mainHandler.post(() -> callback.onResult(res));
+                    } else {
+                        final String codeDesc = "PIXELCOPY_ERR_" + copyResult;
+                        mainHandler.post(() -> callback.onResult(new AnalysisResult(
+                                Verdict.CAPTURE_ERROR, 0, 0, 0, 0, 0f, 0f, codeDesc
+                        )));
+                    }
+                } catch (Throwable t) {
+                    mainHandler.post(() -> callback.onResult(new AnalysisResult(
+                            Verdict.CAPTURE_ERROR, 0, 0, 0, 0, 0f, 0f, "COPY_PARSE_ERR"
+                    )));
+                } finally {
+                    copyInFlight.set(false);
+                }
+            }, pixelHandler);
+        } catch (Throwable t) {
+            copyInFlight.set(false);
+            Log.w(TAG, "PixelCopy isteği başlatılamadı: " + t.getMessage());
+            callback.onResult(new AnalysisResult(
+                    Verdict.CAPTURE_ERROR, 0, 0, 0, 0, 0f, 0f, "REQUEST_EXCEPTION"
+            ));
+        }
+    }
+
+    /**
+     * Saf tam sayı bit aritmetiğiyle (sıfır nesne tahsisi, JVM birim testleriyle %100 uyumlu)
+     * örneklenmiş ekran piksellerini sınıflandırır.
+     */
+    public static AnalysisResult analyzePixelBuffer(int[] pixels, int width, int height) {
+        if (pixels == null || width <= 0 || height <= 0 || pixels.length < width * height) {
+            return new AnalysisResult(Verdict.CAPTURE_ERROR, 0, 0, 0, 0, 0f, 0f, "INVALID_BUFFER");
+        }
+
+        int marginX = width >= 16 ? 2 : 0;
+        int marginY = height >= 16 ? 2 : 0;
+        int startX = marginX;
+        int endX = width - marginX;
+        int startY = marginY;
+        int endY = height - marginY;
+
+        int sampledCount = 0;
+        int nearWhiteCount = 0;
+        int nearBlackCount = 0;
+        int foregroundPixels = 0;
+        int minLuma = 255;
+        int maxLuma = 0;
+        long bucketMask = 0L; // 64 kuantize RGB kovası (64-bit bitmask -> sıfır dizi tahsisi!)
+
+        for (int y = startY; y < endY; y++) {
+            int rowOffset = y * width;
+            for (int x = startX; x < endX; x++) {
+                int px = pixels[rowOffset + x];
+                int a = (px >>> 24) & 0xFF;
+                int r;
+                int g;
+                int b;
+                if (a < 16) {
+                    // Saydam (boyanmamış) yüzey pikseli SurfaceFlinger altında siyah görünür
+                    r = 0;
+                    g = 0;
+                    b = 0;
+                } else {
+                    r = (px >> 16) & 0xFF;
+                    g = (px >> 8) & 0xFF;
+                    b = px & 0xFF;
+                }
+
+                sampledCount++;
+                int luma = (r * 77 + g * 150 + b * 29) >> 8;
+                if (luma < minLuma) minLuma = luma;
+                if (luma > maxLuma) maxLuma = luma;
+
+                if (r >= 238 && g >= 238 && b >= 238) {
+                    nearWhiteCount++;
+                }
+                if (r <= 8 && g <= 8 && b <= 12) {
+                    nearBlackCount++;
+                }
+
+                int maxChannel = Math.max(r, Math.max(g, b));
+                if (maxChannel >= 85 && luma >= 60) {
+                    foregroundPixels++;
+                }
+
+                int bucket = ((r >> 6) << 4) | ((g >> 6) << 2) | (b >> 6); // 0..63
+                bucketMask |= (1L << bucket);
+            }
+        }
+
+        if (sampledCount <= 0) {
+            return new AnalysisResult(Verdict.CAPTURE_ERROR, 0, 0, 0, 0, 0f, 0f, "EMPTY_SAMPLE");
+        }
+
+        int distinctBuckets = Long.bitCount(bucketMask);
+        float whiteRatio = (float) nearWhiteCount / (float) sampledCount;
+        float blackRatio = (float) nearBlackCount / (float) sampledCount;
+        int lumaSpan = Math.max(0, maxLuma - minLuma);
+
+        Verdict verdict;
+        if (whiteRatio >= 0.84f) {
+            verdict = Verdict.LOCKED_WHITE;
+        } else if (blackRatio >= 0.96f && foregroundPixels < 6) {
+            verdict = Verdict.LOCKED_BLACK;
+        } else if (lumaSpan < 24 && distinctBuckets <= 2 && foregroundPixels < 6) {
+            verdict = Verdict.LOCKED_FLAT_UNPAINTED;
+        } else {
+            verdict = Verdict.HEALTHY;
+        }
+
+        String summary = String.format(
+                Locale.US,
+                "%s(luma=%d..%d,fg=%d,buckets=%d,w=%.2f,b=%.2f)",
+                verdict.name(),
+                minLuma,
+                maxLuma,
+                foregroundPixels,
+                distinctBuckets,
+                whiteRatio,
+                blackRatio
+        );
+        return new AnalysisResult(
+                verdict,
+                minLuma,
+                maxLuma,
+                foregroundPixels,
+                distinctBuckets,
+                whiteRatio,
+                blackRatio,
+                summary
+        );
+    }
+
+    public void shutdown() {
+        mainHandler.removeCallbacksAndMessages(null);
+        pixelHandler.removeCallbacksAndMessages(null);
+        try {
+            pixelThread.quitSafely();
+        } catch (Throwable ignored) {
+        }
+        synchronized (this) {
+            if (windowSampleBitmap != null && !windowSampleBitmap.isRecycled()) {
+                windowSampleBitmap.recycle();
+                windowSampleBitmap = null;
+            }
+            if (webViewSampleBitmap != null && !webViewSampleBitmap.isRecycled()) {
+                webViewSampleBitmap.recycle();
+                webViewSampleBitmap = null;
+            }
+        }
+    }
+}

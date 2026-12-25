@@ -157,8 +157,8 @@ const HeaderView: React.FC<HeaderProps & { core: ShowcaseCoreValue }> = React.me
             }}>
                 {isStaleOrOffline && (
                     <div className="header-offline-badge" style={{
-                        background: 'rgba(245, 158, 11, 0.18)',
-                        border: '1px solid #F59E0B',
+                        background: isOffline ? 'rgba(245, 158, 11, 0.24)' : 'rgba(245, 158, 11, 0.18)',
+                        border: '1.5px solid #F59E0B',
                         color: '#FBBF24',
                         padding: '2px 8px',
                         borderRadius: '6px',
@@ -168,7 +168,8 @@ const HeaderView: React.FC<HeaderProps & { core: ShowcaseCoreValue }> = React.me
                         flexDirection: 'column',
                         alignItems: 'center',
                         gap: '1px',
-                        animation: isOffline ? 'kurmatik-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite' : 'none',
+                        // 7/24 Mali GPU Koruması: Gece 12 saatlik modem kapanışında 60 FPS sonsuz opaklık animasyonu (2.5M kare!) çalıştırılmaz
+                        animation: 'none',
                         whiteSpace: 'nowrap',
                     }}>
                         <span>⚠ Piyasa Kapalı / Çevrimdışı</span>

@@ -25,6 +25,11 @@ declare global {
             canAutoStartOnBoot?: () => boolean;
             requestAutoStartPermission?: () => boolean;
             notifyShowcaseReady?: () => void;
+            syncNativeShowcaseSnapshot?: (snapshotJson: string) => void;
+            getDiagnosticsJson?: () => string;
+            recordJsDiagnostic?: (type: string, reason: string) => void;
+            clearDiagnostics?: () => void;
+            setForceSafeRasterMode?: (forceSoftware: boolean) => boolean;
         };
         __kurmatikHandleBack?: () => 'handled' | 'at_root';
     }

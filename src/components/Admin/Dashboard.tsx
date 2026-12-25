@@ -11,6 +11,7 @@ import NotificationBell from '../Shared/NotificationBell';
 import ProfileModal from '../Shared/ProfileModal';
 import AppUpdateModal from '../Shared/AppUpdateModal';
 import DeviceInstallModal from '../Shared/DeviceInstallModal';
+import TvDiagnosticsPanel from '../Shared/TvDiagnosticsPanel';
 import { useAppUpdater } from '../../hooks/useAppUpdater';
 
 import { Zap } from 'lucide-react';
@@ -94,7 +95,7 @@ const Dashboard: React.FC = () => {
     const [ratesDirty, setRatesDirty] = useState(false);
     const [tickerDirty, setTickerDirty] = useState(false);
     const [membersDirty, setMembersDirty] = useState(false);
-    const [activeTab, setActiveTab] = useState<'home' | 'rates' | 'members' | 'history' | 'user_tracking' | 'kar_hesaplama' | 'announcements'>('home');
+    const [activeTab, setActiveTab] = useState<'home' | 'rates' | 'members' | 'history' | 'user_tracking' | 'kar_hesaplama' | 'announcements' | 'diagnostics'>('home');
     const [isSidebarOpen, setIsSidebarOpen] = useState(() => typeof window === 'undefined' || window.innerWidth > 768);
 
     const [dropdownOpen, setDropdownOpen] = useState(false);
@@ -1070,6 +1071,13 @@ const Dashboard: React.FC = () => {
                             onClick={() => handleSelectTab('kar_hesaplama')}
                             isOpen={isSidebarOpen}
                         />
+                        <SidebarItem
+                            label="TV Kara Kutu & Tanı"
+                            tab="diagnostics"
+                            activeTab={activeTab}
+                            onClick={() => handleSelectTab('diagnostics')}
+                            isOpen={isSidebarOpen}
+                        />
 
                     </ul>
                 </nav>
@@ -1144,6 +1152,7 @@ const Dashboard: React.FC = () => {
                             {activeTab === 'user_tracking' && 'Anlık Kullanıcı Takibi'}
                             {activeTab === 'kar_hesaplama' && 'Kar Hesaplama'}
                             {activeTab === 'announcements' && 'Duyuru ve Bildirim Yönetimi'}
+                            {activeTab === 'diagnostics' && 'TV Kara Kutu & Donanım Tanı'}
 
                         </h1>
                         <p style={{ color: '#8B97B8', fontSize: '14px', marginTop: '4px' }}>Kurmatik.net Yönetim Sistemi</p>
@@ -1416,6 +1425,9 @@ const Dashboard: React.FC = () => {
                             onRefresh={() => refreshTables(['history_logs'])}
                         />
                     )}
+                    {activeTab === 'diagnostics' && (
+                        <TvDiagnosticsPanel showFleetOverview={true} />
+                    )}
                 </div>
             </main >
 
@@ -1628,6 +1640,7 @@ const SidebarItem: React.FC<SidebarItemProps> = ({ label, tab, activeTab, onClic
                     {tab === 'history' && '📜'}
                     {tab === 'user_tracking' && '📊'}
                     {tab === 'kar_hesaplama' && '💰'}
+                    {tab === 'diagnostics' && '🛡️'}
                 </div>
                 {isOpen && <span style={{ fontWeight: isActive ? 700 : 500, fontSize: '14px', whiteSpace: 'nowrap' }}>{label}</span>}
             </button>

@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { supabase } from '../supabaseClient';
 import type { Member } from '../context/ExchangeContext';
+import { buildPresenceDeviceInfo } from '../utils/tvBlackbox';
 
 export function usePresence(currentUser: Member | null, onInvalidMember?: () => void) {
     const pingIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -28,6 +29,7 @@ export function usePresence(currentUser: Member | null, onInvalidMember?: () => 
                     member_role: normalizedRole,
                     is_online: true,
                     last_seen: new Date().toISOString(),
+                    device_info: buildPresenceDeviceInfo(),
                 }, { onConflict: 'member_id' });
 
                 if (error && !cancelled) {

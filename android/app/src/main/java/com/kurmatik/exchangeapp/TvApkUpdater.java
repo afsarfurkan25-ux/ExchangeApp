@@ -100,6 +100,45 @@ public class TvApkUpdater {
         });
     }
 
+    @JavascriptInterface
+    public void syncNativeShowcaseSnapshot(final String snapshotJson) {
+        if (!isTrustedLocalWebViewOrigin()) return;
+        if (snapshotJson == null || snapshotJson.isEmpty() || snapshotJson.length() > 32_768) return;
+        mainHandler.post(() -> {
+            if (!activity.isFinishing() && !activity.isDestroyed()) {
+                activity.updateNativeShowcaseSnapshot(snapshotJson);
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public String getDiagnosticsJson() {
+        return activity.getBlackboxDiagnosticsJson(getLocalVersionName(), getLocalVersionCode());
+    }
+
+    @JavascriptInterface
+    public void recordJsDiagnostic(final String type, final String reason) {
+        if (!isTrustedLocalWebViewOrigin()) return;
+        activity.recordBlackboxEventFromJs(type, reason);
+    }
+
+    @JavascriptInterface
+    public void clearDiagnostics() {
+        if (!isTrustedLocalWebViewOrigin()) return;
+        activity.clearBlackboxDiagnostics();
+    }
+
+    @JavascriptInterface
+    public boolean setForceSafeRasterMode(final boolean forceSoftware) {
+        if (!isTrustedLocalWebViewOrigin()) return false;
+        mainHandler.post(() -> {
+            if (!activity.isFinishing() && !activity.isDestroyed()) {
+                activity.setUserForceSafeRasterMode(forceSoftware);
+            }
+        });
+        return true;
+    }
+
     public void scheduleSilentStartupPrefetch() {
         // TV açılışından 15 sn sonra yeni APK varsa arka planda sessizce önbelleğe indir (ekranı bölmez)
         mainHandler.postDelayed(() -> {
@@ -134,6 +173,8 @@ public class TvApkUpdater {
             obj.put("versionCode", getLocalVersionCode());
             obj.put("canInstall", canInstallPackages());
             obj.put("canAutoStartOnBoot", canAutoStartOnBoot());
+            obj.put("rasterMode", activity.getActiveRasterModeLabel());
+            obj.put("softwareLayerActive", activity.isSoftwareLayerActive());
             return obj.toString();
         } catch (Exception e) {
             return "{\"versionName\":\"\",\"versionCode\":0,\"canInstall\":false,\"canAutoStartOnBoot\":true}";
