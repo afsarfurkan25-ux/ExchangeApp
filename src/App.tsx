@@ -93,6 +93,9 @@ const ProtectedRoute = ({ children, roles }: { children: React.ReactElement; rol
 };
 
 const LAYOUT_STORAGE_KEY = 'kurmatik_layout_widths_v1';
+const HEADER_FALLBACK_STYLE: React.CSSProperties = { height: '48px', flexShrink: 0, borderRadius: 0 };
+const TABLE_FALLBACK_STYLE: React.CSSProperties = { flex: 1, minWidth: 0 };
+const BOTTOM_BAR_FALLBACK_STYLE: React.CSSProperties = { height: '40px', flexShrink: 0, borderRadius: 0 };
 
 interface LocalLayoutOverride {
   rightPanelWidth?: number;
@@ -280,32 +283,38 @@ const DisplayScreenCore: React.FC<{ core: ShowcaseCoreValue }> = React.memo(({ c
     return () => window.removeEventListener('keydown', handleKeyDown, true);
   }, [goToLoginOrPanel]);
 
+  const handleProductColResize = useCallback((pct: number) => {
+    updateLocalLayout({ productColWidth: pct });
+  }, [updateLocalLayout]);
+
+  const handleToggleLayoutTuner = useCallback(() => {
+    setIsLayoutTunerOpen((prev) => !prev);
+  }, []);
+
   const visibleRates = useMemo(
     () => displayRates.filter((r) => r.isVisible !== false),
     [displayRates]
   );
 
-  const userSettings = {
-    shopName: displaySettings.shopName,
-    scrollingText: displaySettings.scrollingText,
-  };
-
   // Sağ panel kuyumcu adı ayrıştırma: "COSKUN" -> Üstte "COSKUN", altta "— KUYUMCULUK —"
   // Eğer mağaza adının sonunda zaten "KUYUMCULUK" veya "SARRAFİYE" yazılıysa tekrarı önleyip alt satıra alır
   const { mainBrandText, subBrandText, brandLenScale } = useMemo(() => {
-    const raw = (userSettings.shopName || 'KURMATİK').trim();
+    const raw = (displaySettings.shopName || 'KURMATİK').trim();
     const suffixMatch = raw.match(/^(.*?)\s+(KUYUMCULUK|SARRAFİYE|SARRAFIYE|KUYUMCU)$/i);
     const main = (suffixMatch ? suffixMatch[1].trim() : raw) || raw;
     const sub = suffixMatch ? suffixMatch[2].toLocaleUpperCase('tr-TR') : 'KUYUMCULUK';
     const scale = main.length > 7 ? Math.max(0.52, Number((7 / main.length).toFixed(3))) : 1;
     return { mainBrandText: main, subBrandText: sub, brandLenScale: scale };
-  }, [userSettings.shopName]);
+  }, [displaySettings.shopName]);
 
   // TV Mode & Ekran Uyku Engelleme (Wake Lock)
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showCursor, setShowCursor] = useState(true);
   const showCursorRef = useRef(true);
   const [isInfoPanelOpen, setIsInfoPanelOpen] = useState(false);
+  const handleOpenInfoPanel = useCallback(() => {
+    setIsInfoPanelOpen(true);
+  }, []);
   const containerRef = useRef<HTMLDivElement>(null);
   const cursorTimeout = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
@@ -436,8 +445,8 @@ const DisplayScreenCore: React.FC<{ core: ShowcaseCoreValue }> = React.memo(({ c
         zIndex: 10
       }} />
 
-      <WidgetErrorBoundary name="Header" fallbackStyle={{ height: '48px', flexShrink: 0, borderRadius: 0 }}>
-        <Header bannerText={userSettings.scrollingText} onLogoClick={goToLoginOrPanel} />
+      <WidgetErrorBoundary name="Header" fallbackStyle={HEADER_FALLBACK_STYLE}>
+        <Header bannerText={displaySettings.scrollingText} onLogoClick={goToLoginOrPanel} />
       </WidgetErrorBoundary>
 
       <div ref={mainContentRef} className="main-content" style={{
@@ -448,11 +457,11 @@ const DisplayScreenCore: React.FC<{ core: ShowcaseCoreValue }> = React.memo(({ c
         padding: '4px 6px'
       }}>
         {/* Left: Rate Table */}
-        <WidgetErrorBoundary name="RateTable" fallbackStyle={{ flex: 1, minWidth: 0 }}>
+        <WidgetErrorBoundary name="RateTable" fallbackStyle={TABLE_FALLBACK_STYLE}>
           <RateTable
             rates={visibleRates}
             productColWidth={effectiveProductColWidth}
-            onProductColResize={(pct) => updateLocalLayout({ productColWidth: pct })}
+            onProductColResize={handleProductColResize}
           />
         </WidgetErrorBoundary>
 
@@ -503,7 +512,7 @@ const DisplayScreenCore: React.FC<{ core: ShowcaseCoreValue }> = React.memo(({ c
           {/* 1. Sağ Panel Kuyumcu İsmi Kutusu (Madde 2: Üst banner ile yer değiştirdi, gölgesiz ve ekran boyutuna duyarlı) */}
           <div
             className="right-shop-card"
-            aria-label={userSettings.shopName || 'Kuyumcu Adı'}
+            aria-label={displaySettings.shopName || 'Kuyumcu Adı'}
             style={{
               background: 'linear-gradient(145deg, rgba(20, 28, 50, 0.88), rgba(13, 18, 36, 0.96))',
               borderRadius: '10px',
@@ -733,13 +742,13 @@ const DisplayScreenCore: React.FC<{ core: ShowcaseCoreValue }> = React.memo(({ c
         </div>
       )}
 
-      <WidgetErrorBoundary name="BottomBar" fallbackStyle={{ height: '40px', flexShrink: 0, borderRadius: 0 }}>
+      <WidgetErrorBoundary name="BottomBar" fallbackStyle={BOTTOM_BAR_FALLBACK_STYLE}>
         <BottomBar
           isFullscreen={isFullscreen}
           onToggleFullscreen={toggleFullscreen}
           isLayoutTunerOpen={isLayoutTunerOpen}
-          onToggleLayoutTuner={() => setIsLayoutTunerOpen((prev) => !prev)}
-          onOpenInfoPanel={() => setIsInfoPanelOpen(true)}
+          onToggleLayoutTuner={handleToggleLayoutTuner}
+          onOpenInfoPanel={handleOpenInfoPanel}
         />
       </WidgetErrorBoundary>
     </div>

@@ -143,6 +143,7 @@ export function createKapalicarsiHasOnsSource({ onQuotes, onSuccess, onFailure }
     let inFlightFast = false;
     let inFlightAnchor = false;
     let stopped = false;
+    let consecutiveAnchorFailures = 0;
 
     let anchor = {
         hasBid: null,
@@ -166,12 +167,30 @@ export function createKapalicarsiHasOnsSource({ onQuotes, onSuccess, onFailure }
         if (inFlightAnchor || stopped) return;
         inFlightAnchor = true;
         try {
-            const rawText = await fetchTextStreamTolerant(TRUNCGIL_V3_URL, 7000);
+            let rawText = null;
+            let lastErr = null;
+            for (let attempt = 0; attempt < 2; attempt++) {
+                try {
+                    rawText = await fetchTextStreamTolerant(TRUNCGIL_V3_URL, 7000);
+                    break;
+                } catch (err) {
+                    lastErr = err;
+                    // Truncgil :00/:15/:30/:45 yenilemesinde kısa kesinti verirse 1.5 sn sonra tek sefer sessizce yeniden dene
+                    if (attempt === 0 && !stopped) {
+                        await new Promise((resolve) => setTimeout(resolve, 1500));
+                    }
+                }
+            }
+            if (stopped) return;
+            if (rawText === null) {
+                throw lastErr || new Error('Truncgil akışı boş döndü');
+            }
             const data = salvageTruncgilPayload(rawText);
             if (!data) {
                 throw new Error('Truncgil JSON gövdesi ayrıştırılamadı');
             }
 
+            consecutiveAnchorFailures = 0;
             const hasObj = data?.['gram-has-altin'];
             const onsObj = data?.['ons'];
             const usdObj = data?.['USD'];
@@ -219,9 +238,14 @@ export function createKapalicarsiHasOnsSource({ onQuotes, onSuccess, onFailure }
                 }
             }
         } catch (err) {
-            logThrottled(`${SOURCE_NAME}:anchor-warn`, 60_000, () =>
-                log.warn(`${SOURCE_NAME}: Kapalıçarşı referans yenileme uyarısı -> ${err.message}`)
-            );
+            consecutiveAnchorFailures += 1;
+            // Swissquote + Binance yedeği aktifken geçici 15 dakikalık Truncgil kopmaları hata logunu şişirmesin;
+            // yalnızca ardışık 3 başarısızlıkta (ve en fazla 30 dakikada bir) uyarı yaz!
+            if (consecutiveAnchorFailures >= 3) {
+                logThrottled(`${SOURCE_NAME}:anchor-warn`, 30 * 60_000, () =>
+                    log.warn(`${SOURCE_NAME}: Kapalıçarşı referans yenileme uyarısı (${consecutiveAnchorFailures}x) -> ${err.message}`)
+                );
+            }
         } finally {
             inFlightAnchor = false;
         }

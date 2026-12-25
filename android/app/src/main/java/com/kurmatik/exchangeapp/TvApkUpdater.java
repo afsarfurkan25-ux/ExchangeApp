@@ -126,6 +126,11 @@ public class TvApkUpdater {
     }
 
     @JavascriptInterface
+    public String getPresenceSummary() {
+        return activity.getBlackboxPresenceSummary(getLocalVersionName());
+    }
+
+    @JavascriptInterface
     public void recordJsDiagnostic(final String type, final String reason) {
         if (!isTrustedLocalWebViewOrigin()) return;
         activity.recordBlackboxEventFromJs(type, reason);

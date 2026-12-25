@@ -13,6 +13,7 @@ import { TvDiagnosticsModal } from '../Shared/TvDiagnosticsPanel';
 import { RealtimeClient, type RealtimeChannel } from '@supabase/realtime-js';
 import {
     MAX_BLACKBOX_EVENTS,
+    buildPresenceDeviceInfo,
     clearBlackboxDiagnostics,
     forceEvictTopicChannels,
     getDiagnosticsReport,
@@ -22,6 +23,7 @@ import {
     safeDisposeRealtimeChannel,
     syncShowcaseSnapshotToNativeShield,
 } from '../../utils/tvBlackbox';
+import { applyZeroMarginHasOnsOverlay } from '../../utils/priceGuard';
 import {
     ShowcaseCoreContext,
     LiveQuotesContext,
@@ -774,6 +776,110 @@ describe('7/24 (168 Saat = 7 Gün) TV Vitrin Sıfır-Yenileme ve Dayanıklılık
             expect(sanitizePersistedClockOffsetMs(realServerMs + 60_000, preNtpOffset, 0)).toBe(0);
 
             unsub();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('Native Android TV 7/24 Sabit Ekran Modu: Saat 1 sn yerine dakikada 1 yenilenir (saniye ibresiz), InfoCarousel 24 saat boyunca 0 otomatik slayt döner, değişmeyen satır referansı korunur ve hafif presence özeti kullanılır', () => {
+        vi.useFakeTimers();
+        try {
+            vi.setSystemTime(new Date(Date.UTC(2026, 11, 25, 6, 0, 0))); // 09:00:00 TRT
+            const diagSpy = vi.fn(() => '{"events":[]}');
+            const summarySpy = vi.fn(() => 'Android TV v1.3.42 (TEST_BOX) • SAFE_SOFTWARE_1080P • RAM 412/1024MB • Kurtarma:0');
+            window.KurmatikAndroidUpdater = {
+                getAppInfoJson: () => '{}',
+                getUpdaterStatusJson: () => '{"state":"idle"}',
+                checkForUpdates: vi.fn(),
+                installDownloadedUpdate: vi.fn().mockReturnValue(true),
+                getDiagnosticsJson: diagSpy,
+                getPresenceSummary: summarySpy,
+            };
+
+            let clockUpdates = 0;
+            let carouselUpdates = 0;
+            const noQrSettings: Settings = { ...baseSettings, qrUrl: '' };
+            const core = makeCore({ displaySettings: noQrSettings });
+
+            const { container } = render(
+                <MemoryRouter>
+                    <ShowcaseCoreContext.Provider value={core}>
+                        <LiveQuotesContext.Provider value={makeLive('6000.00', '3630.00')}>
+                            <ShowcaseHistoryContext.Provider value={[]}>
+                                <Profiler id="TvStaticClock" onRender={(_id, phase) => { if (phase === 'update') clockUpdates++; }}>
+                                    <Clock />
+                                </Profiler>
+                                <Profiler id="TvStaticCarousel" onRender={(_id, phase) => { if (phase === 'update') carouselUpdates++; }}>
+                                    <InfoCarousel />
+                                </Profiler>
+                            </ShowcaseHistoryContext.Provider>
+                        </LiveQuotesContext.Provider>
+                    </ShowcaseCoreContext.Provider>
+                </MemoryRouter>
+            );
+
+            // Native TV saatte HH:MM göstermeli ve saniye çizgisi (3. <line>) OLMAMALI
+            expect(screen.getByText('09:00')).toBeInTheDocument();
+            expect(screen.queryByText('09:00:00')).toBeNull();
+            const handSvgs = container.querySelectorAll('.clock-inner-scale svg');
+            expect(handSvgs[1].querySelectorAll('line').length).toBe(2);
+
+            // İlk mount'taki 0ms canlı halka başlangıç tohumlamasını (1 kere) tamamla; ardından 24 saat boyunca SIFIR (0) ek grafik render'ı olmalı!
+            act(() => {
+                vi.advanceTimersByTime(50);
+            });
+            const settledCarouselUpdates = carouselUpdates;
+
+            // 59 saniye boyunca SIFIR (0) saat veya grafik render'ı!
+            act(() => {
+                vi.advanceTimersByTime(59_000);
+            });
+            expect(clockUpdates).toBe(0);
+            expect(carouselUpdates).toBe(settledCarouselUpdates);
+
+            // Tam dakika dönümünde saat 1 kez güncellenip 09:01 olur, grafik yine 0 kez döner
+            act(() => {
+                vi.advanceTimersByTime(2_000);
+            });
+            expect(screen.getByText('09:01')).toBeInTheDocument();
+            expect(clockUpdates).toBe(1);
+            expect(carouselUpdates).toBe(settledCarouselUpdates);
+
+            // 1 saat boyunca (60 ayrı dakika adımı) grafik HİÇ otomatik slayt döndürmemeli (0 ek render!), saat tam 60 kez güncellenmeli (günde 1.440)
+            for (let m = 0; m < 60; m++) {
+                act(() => {
+                    vi.advanceTimersByTime(60_000);
+                });
+            }
+            expect(screen.getByText('10:01')).toBeInTheDocument();
+            expect(clockUpdates).toBe(61);
+            expect(carouselUpdates).toBe(settledCarouselUpdates);
+
+            // Değişmeyen satırların nesne referansı korunmalı (RateRow React.memo bozulmaz)
+            const mixedRates: Rate[] = [
+                { id: 1, name: 'HAS ALTIN', buy: '6000.00', sell: '6005.00', type: 'gold', isVisible: true, liveSymbol: 'HAS' },
+                { id: 2, name: 'Çeyrek Altın', buy: '9800.00', sell: '10200.00', type: 'gold', isVisible: true },
+            ];
+            const afterHasChange = applyZeroMarginHasOnsOverlay(
+                mixedRates,
+                [{ symbol: 'HAS', bid: 6012, ask: 6018, change_pct: 0.2, is_stale: false }],
+                true
+            );
+            expect(afterHasChange[0]).not.toBe(mixedRates[0]);
+            expect(afterHasChange[1]).toBe(mixedRates[1]);
+
+            const identicalOverlay = applyZeroMarginHasOnsOverlay(
+                afterHasChange,
+                [{ symbol: 'HAS', bid: 6012, ask: 6018, change_pct: 0.2, is_stale: false }],
+                true
+            );
+            expect(identicalOverlay).toBe(afterHasChange);
+
+            // buildPresenceDeviceInfo 90 sn kalp atışlarında ağır JSON parse yerine hafif getPresenceSummary çağırmalı
+            const summary = buildPresenceDeviceInfo();
+            expect(summary).toContain('TEST_BOX');
+            expect(summarySpy).toHaveBeenCalledTimes(1);
+            expect(diagSpy).not.toHaveBeenCalled();
         } finally {
             vi.useRealTimers();
         }

@@ -73,7 +73,7 @@ import java.util.List;
 public class MainActivity extends BridgeActivity {
     private static final String TAG = "KurmatikTV";
     private static final int DARK_SHOWCASE_BG = Color.parseColor("#0A0E1A");
-    private static final long WATCHDOG_INTERVAL_MS = 30_000L; // 30 saniyede bir tam DOM + PixelCopy yüzey denetimi
+    private static final long WATCHDOG_INTERVAL_MS = 60_000L; // 60 sn'de bir sakin DOM + PixelCopy yüzey denetimi (2x daha az GPU readback; çökme olayı 0 ms'de yakalanır)
     private static final long LOAD_STALL_RECOVERY_MS = 22_000L; // Kalkanı körlemesine düşürmez; takılı kalan WebView'ı kalkan altında tazeler
     private static final long HEARTBEAT_CALLBACK_TIMEOUT_MS = 8_000L;
     private static final long BACK_EXIT_CONFIRM_WINDOW_MS = 2_500L;
@@ -381,6 +381,10 @@ public class MainActivity extends BridgeActivity {
 
     public String getBlackboxDiagnosticsJson(String versionName, int versionCode) {
         return ensureBlackbox().toDiagnosticsJson(versionName, versionCode, activeSoftwareLayer);
+    }
+
+    public String getBlackboxPresenceSummary(String versionName) {
+        return ensureBlackbox().getPresenceSummary(versionName, activeSoftwareLayer);
     }
 
     public void recordBlackboxEventFromJs(String type, String reason) {

@@ -123,19 +123,42 @@ const ClockView: React.FC<{ qrUrl?: string }> = React.memo(({ qrUrl }) => {
         };
     }, []);
 
-    // Ekranda QR Kod açıkken (30 sn boyunca) görünmeyen saniye ibresini boşuna çizme (TV CPU/GPU tasarrufu)
+    // 7/24 Sabit TV Koruması:
+    // - Android TV'de (isNativeTv=true) 1 Hz saniye ibresi yerine tam dakika başı hizalı HH:MM çalışır
+    //   (86.400 yerine günde yalnızca ~1.440 yeniden boyama = %98,3 daha az ekran yenilemesi!).
+    // - Saat <-> QR geçişi de aynı 60 sn ritmine hizalanır; ekran her dakikanın 59.9 saniyesinde %100 sabit kalır.
     useEffect(() => {
         if (!effectiveShowClock) return;
-        const timer = setInterval(() => {
-            setNowMs(getSyncedNowMs());
-        }, 1000);
-        return () => {
-            clearInterval(timer);
+        if (!isNativeTv) {
+            const timer = setInterval(() => {
+                setNowMs(getSyncedNowMs());
+            }, 1000);
+            return () => clearInterval(timer);
+        }
+
+        let cancelled = false;
+        let minuteTimer: ReturnType<typeof setTimeout> | null = null;
+        const scheduleNextMinute = () => {
+            if (cancelled) return;
+            const current = getSyncedNowMs();
+            const msIntoMinute = ((current % 60_000) + 60_000) % 60_000;
+            const delayMs = Math.max(250, 60_000 - msIntoMinute + 150);
+            minuteTimer = setTimeout(() => {
+                if (cancelled) return;
+                setNowMs(getSyncedNowMs());
+                scheduleNextMinute();
+            }, delayMs);
         };
-    }, [effectiveShowClock]);
+        scheduleNextMinute();
+        return () => {
+            cancelled = true;
+            if (minuteTimer) clearTimeout(minuteTimer);
+        };
+    }, [effectiveShowClock, isNativeTv]);
 
     useEffect(() => {
         if (!hasValidQr) return;
+        const togglePeriodMs = isNativeTv ? 60_000 : 30_000;
         const viewTimer = setInterval(() => {
             setShowingClock((prev) => {
                 const next = !prev;
@@ -144,15 +167,18 @@ const ClockView: React.FC<{ qrUrl?: string }> = React.memo(({ qrUrl }) => {
                 }
                 return next;
             });
-        }, 30000);
+        }, togglePeriodMs);
         return () => clearInterval(viewTimer);
-    }, [hasValidQr]);
+    }, [hasValidQr, isNativeTv]);
 
     const { hours, minutes, seconds, dayOfWeek, dayOfMonth, month } = getTurkeyTimeParts(nowMs);
 
     const secondDeg = (seconds / 60) * 360;
-    const minuteDeg = ((minutes + seconds / 60) / 60) * 360;
+    const minuteDeg = (isNativeTv ? minutes / 60 : (minutes + seconds / 60) / 60) * 360;
     const hourDeg = ((hours % 12 + minutes / 60) / 12) * 360;
+    const digitalText = (isNativeTv ? [hours, minutes] : [hours, minutes, seconds])
+        .map((v) => String(v).padStart(2, '0'))
+        .join(':');
 
     return (
         <div className="clock-card" style={{
@@ -230,17 +256,19 @@ const ClockView: React.FC<{ qrUrl?: string }> = React.memo(({ qrUrl }) => {
                             strokeLinecap="round"
                             transform={`rotate(${minuteDeg} 100 100)`}
                         />
-                        {/* Saniye */}
-                        <line
-                            x1="100"
-                            y1="113"
-                            x2="100"
-                            y2="23"
-                            stroke="#EF4444"
-                            strokeWidth="2.1"
-                            strokeLinecap="round"
-                            transform={`rotate(${secondDeg} 100 100)`}
-                        />
+                        {/* Saniye (yalnızca Web/PC'de; Android TV 7/24 sabit ekran modunda 1 Hz çizim yapılmaz) */}
+                        {!isNativeTv && (
+                            <line
+                                x1="100"
+                                y1="113"
+                                x2="100"
+                                y2="23"
+                                stroke="#EF4444"
+                                strokeWidth="2.1"
+                                strokeLinecap="round"
+                                transform={`rotate(${secondDeg} 100 100)`}
+                            />
+                        )}
                         <circle cx="100" cy="100" r="6.8" fill="#F5D56E" />
                     </svg>
                 </div>
@@ -262,7 +290,7 @@ const ClockView: React.FC<{ qrUrl?: string }> = React.memo(({ qrUrl }) => {
                         letterSpacing: '1.6px',
                         lineHeight: 1.05,
                     }}>
-                        {[hours, minutes, seconds].map(v => String(v).padStart(2, '0')).join(':')}
+                        {digitalText}
                     </div>
                     <div style={{
                         fontFamily: "'DM Sans', sans-serif",

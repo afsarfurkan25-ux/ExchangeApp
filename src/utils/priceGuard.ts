@@ -460,7 +460,7 @@ export function applyMemberIsolationToRates(baseRates: Rate[], prefs: MemberShop
 
         const baseBuy = parseTurkishPrice(rate.buy);
         if (baseBuy === null || baseBuy <= 0) {
-            return { ...rate, isVisible };
+            return isVisible === rate.isVisible ? rate : { ...rate, isVisible };
         }
 
         // Satış fiyatı olmayan (yalnızca alış) satırlar için üye alış marjı / özel alış desteği
@@ -470,10 +470,15 @@ export function applyMemberIsolationToRates(baseRates: Rate[], prefs: MemberShop
                 if (cBuy !== null) {
                     const rBuy = roundHalfUp(cBuy, 2);
                     if (rBuy > 0) {
-                        return { ...rate, buy: rBuy.toFixed(2), sell: '', isVisible };
+                        const fmtBuy = rBuy.toFixed(2);
+                        return rate.buy === fmtBuy && rate.sell === '' && isVisible === rate.isVisible
+                            ? rate
+                            : { ...rate, buy: fmtBuy, sell: '', isVisible };
                     }
                 }
-                return { ...rate, sell: '', isVisible, isStale: true };
+                return rate.sell === '' && isVisible === rate.isVisible && rate.isStale === true
+                    ? rate
+                    : { ...rate, sell: '', isVisible, isStale: true };
             }
             if ((Number(prefs.marginBuy) || 0) !== 0) {
                 const mBuy = Number(prefs.marginBuy) || 0;
@@ -482,16 +487,21 @@ export function applyMemberIsolationToRates(baseRates: Rate[], prefs: MemberShop
                     : baseBuy * (1 - mBuy / 100);
                 const rBuy = roundHalfUp(adjBuy, 2);
                 if (Number.isFinite(adjBuy) && rBuy > 0) {
-                    return { ...rate, buy: rBuy.toFixed(2), sell: '', isVisible };
+                    const fmtBuy = rBuy.toFixed(2);
+                    return rate.buy === fmtBuy && rate.sell === '' && isVisible === rate.isVisible
+                        ? rate
+                        : { ...rate, buy: fmtBuy, sell: '', isVisible };
                 }
-                return { ...rate, sell: '', isVisible, isStale: true };
+                return rate.sell === '' && isVisible === rate.isVisible && rate.isStale === true
+                    ? rate
+                    : { ...rate, sell: '', isVisible, isStale: true };
             }
-            return { ...rate, sell: '', isVisible };
+            return rate.sell === '' && isVisible === rate.isVisible ? rate : { ...rate, sell: '', isVisible };
         }
 
         const baseSell = parseTurkishPrice(rate.sell);
         if (baseSell === null || baseSell <= 0) {
-            return { ...rate, isVisible };
+            return isVisible === rate.isVisible ? rate : { ...rate, isVisible };
         }
 
         // 1. Üye özel alış/satış fiyatı girdiyse doğrula; merkez kur kaymasıyla ters makasa düştüyse bayat işaretle
@@ -502,15 +512,21 @@ export function applyMemberIsolationToRates(baseRates: Rate[], prefs: MemberShop
                 const rBuy = roundHalfUp(cBuy, 2);
                 const rSell = roundHalfUp(cSell, 2);
                 if (rBuy > 0 && rSell > 0 && rBuy <= rSell) {
-                    return {
-                        ...rate,
-                        buy: rBuy.toFixed(2),
-                        sell: rSell.toFixed(2),
-                        isVisible,
-                    };
+                    const fmtBuy = rBuy.toFixed(2);
+                    const fmtSell = rSell.toFixed(2);
+                    return rate.buy === fmtBuy && rate.sell === fmtSell && isVisible === rate.isVisible
+                        ? rate
+                        : {
+                            ...rate,
+                            buy: fmtBuy,
+                            sell: fmtSell,
+                            isVisible,
+                        };
                 }
             }
-            return { ...rate, isVisible, isStale: true };
+            return isVisible === rate.isVisible && rate.isStale === true
+                ? rate
+                : { ...rate, isVisible, isStale: true };
         }
 
         // 2. Dükkan genel marjını uygula
@@ -526,18 +542,24 @@ export function applyMemberIsolationToRates(baseRates: Rate[], prefs: MemberShop
                 const rBuy = roundHalfUp(calc.buy, 2);
                 const rSell = roundHalfUp(calc.sell, 2);
                 if (rBuy > 0 && rSell > 0 && rBuy <= rSell) {
-                    return {
-                        ...rate,
-                        buy: rBuy.toFixed(2),
-                        sell: rSell.toFixed(2),
-                        isVisible,
-                    };
+                    const fmtBuy = rBuy.toFixed(2);
+                    const fmtSell = rSell.toFixed(2);
+                    return rate.buy === fmtBuy && rate.sell === fmtSell && isVisible === rate.isVisible
+                        ? rate
+                        : {
+                            ...rate,
+                            buy: fmtBuy,
+                            sell: fmtSell,
+                            isVisible,
+                        };
                 }
             }
-            return { ...rate, isVisible, isStale: true };
+            return isVisible === rate.isVisible && rate.isStale === true
+                ? rate
+                : { ...rate, isVisible, isStale: true };
         }
 
-        return { ...rate, isVisible };
+        return isVisible === rate.isVisible ? rate : { ...rate, isVisible };
     });
 }
 
@@ -588,7 +610,8 @@ export function applyZeroMarginHasOnsOverlay(
     }
     if (bySymbol.size === 0) return rates;
 
-    return rates.map((rate) => {
+    let changed = false;
+    const next = rates.map((rate) => {
         const targetSym = resolveZeroMarginLiveSymbol(rate, isApiMode);
         if (!targetSym) return rate;
         const quote = bySymbol.get(targetSym);
@@ -601,13 +624,27 @@ export function applyZeroMarginHasOnsOverlay(
         const pct = quote.change_pct !== null && quote.change_pct !== undefined && Number.isFinite(Number(quote.change_pct))
             ? Number(quote.change_pct).toFixed(2)
             : (rate.change || '0.00');
+        const fmtBuy = rBuy.toFixed(2);
+        const fmtSell = rSell.toFixed(2);
+        const nextStale = Boolean(quote.is_stale);
 
+        if (
+            rate.buy === fmtBuy &&
+            rate.sell === fmtSell &&
+            (rate.change || '0.00') === pct &&
+            Boolean(rate.isStale) === nextStale
+        ) {
+            return rate;
+        }
+
+        changed = true;
         return {
             ...rate,
-            buy: rBuy.toFixed(2),
-            sell: rSell.toFixed(2),
+            buy: fmtBuy,
+            sell: fmtSell,
             change: pct,
-            isStale: Boolean(quote.is_stale),
+            isStale: nextStale,
         };
     });
+    return changed ? next : rates;
 }

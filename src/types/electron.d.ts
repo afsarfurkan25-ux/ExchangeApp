@@ -27,6 +27,7 @@ declare global {
             notifyShowcaseReady?: () => void;
             syncNativeShowcaseSnapshot?: (snapshotJson: string) => void;
             getDiagnosticsJson?: () => string;
+            getPresenceSummary?: () => string;
             recordJsDiagnostic?: (type: string, reason: string) => void;
             clearDiagnostics?: () => void;
             setForceSafeRasterMode?: (forceSoftware: boolean) => boolean;

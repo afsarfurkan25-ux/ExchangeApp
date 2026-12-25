@@ -698,4 +698,23 @@ public class TvSurfaceAndBlackboxUnitTest {
             handoffApk.delete();
         }
     }
+
+    @Test
+    public void blackboxPresenceSummaryFormatsLightweightTelemetryWithoutParsingEventRing() {
+        String summary = TvBlackbox.formatPresenceSummary(
+                "1.3.42",
+                "ONVO OV43F250",
+                "SAFE_SOFTWARE_1080P",
+                312L,
+                1024L,
+                "com.google.android.webview@120.0.6099.230",
+                2
+        );
+        assertTrue(summary.contains("v1.3.42"));
+        assertTrue(summary.contains("ONVO OV43F250"));
+        assertTrue(summary.contains("SAFE_SOFTWARE_1080P"));
+        assertTrue(summary.contains("RAM 312/1024MB"));
+        assertTrue(summary.contains("Kurtarma:2"));
+        assertTrue(summary.length() <= 180);
+    }
 }

@@ -305,6 +305,17 @@ export function getDiagnosticsReport(fallbackVersion = ''): TvDiagnosticsReport 
  * user_presence.device_info sütunu için hafif ve okunabilir canlı telemetri özeti üretir.
  */
 export function buildPresenceDeviceInfo(): string {
+    // 90 sn kalp atışlarında 60 kayıtlık kara kutu JSON dizisini ayrıştırmadan hafif yerel özeti kullan (0 GC şişmesi!)
+    if (typeof window !== 'undefined' && window.KurmatikAndroidUpdater?.getPresenceSummary) {
+        try {
+            const lightweight = window.KurmatikAndroidUpdater.getPresenceSummary();
+            if (lightweight && lightweight.trim().length > 0) {
+                return sanitizeBlackboxText(lightweight, 180);
+            }
+        } catch {
+            // fallback below
+        }
+    }
     const rep = getDiagnosticsReport();
     if (rep.platform === 'android-tv') {
         const ramPart = rep.totalRamMb > 0 ? `RAM ${rep.availRamMb}/${rep.totalRamMb}MB` : 'RAM ?';

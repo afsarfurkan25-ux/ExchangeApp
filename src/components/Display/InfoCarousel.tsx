@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useExchange } from '../../hooks/useExchange';
 import { useOptionalShowcaseCore, useOptionalShowcaseHistory } from '../../context/ShowcaseContexts';
 import type { HistoryLog, Rate, Settings } from '../../context/ExchangeContext';
@@ -88,21 +88,169 @@ const InfoCarousel: React.FC = () => {
     return <InfoCarouselLegacyBridge />;
 };
 
+const StaticChartDefs = React.memo(() => (
+    <defs>
+        <linearGradient id="tvChartGradUp" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#22C55E" stopOpacity="0.32" />
+            <stop offset="100%" stopColor="#22C55E" stopOpacity="0.02" />
+        </linearGradient>
+        <linearGradient id="tvChartGradDown" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#F87171" stopOpacity="0.32" />
+            <stop offset="100%" stopColor="#F87171" stopOpacity="0.02" />
+        </linearGradient>
+        <linearGradient id="tvChartGradFlat" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#F5D56E" stopOpacity="0.32" />
+            <stop offset="100%" stopColor="#F5D56E" stopOpacity="0.02" />
+        </linearGradient>
+    </defs>
+));
+
+const TrendChartSvg = React.memo<{
+    pts: HistoryPoint[];
+    changeVal: number;
+    width: number;
+    height: number;
+}>(({ pts, changeVal, width, height }) => {
+    const values = pts.map((p) => p.price);
+    const rawMin = Math.min(...values);
+    const rawMax = Math.max(...values);
+    const padRange = rawMax === rawMin ? Math.max(rawMax * 0.005, 1) : (rawMax - rawMin) * 0.12;
+    const minVal = Math.max(0, rawMin - padRange);
+    const maxVal = rawMax + padRange;
+    const range = maxVal - minVal || 1;
+
+    const yTickStrings = [0, 0.5, 1].map((t) => {
+        const val = minVal + range * t;
+        return val >= 100 ? Math.round(val).toLocaleString('tr-TR') : val.toFixed(2);
+    });
+    const maxLabelLen = Math.max(...yTickStrings.map((s) => s.length));
+    const dynamicLeftPad = Math.max(46, Math.ceil(maxLabelLen * 6.8 + 10));
+
+    const pad = { top: 14, right: 12, bottom: 22, left: dynamicLeftPad };
+    const chartW = Math.max(60, width - pad.left - pad.right);
+    const chartH = Math.max(50, height - pad.top - pad.bottom);
+
+    const coords = pts.map((pt, i) => ({
+        x: pad.left + (i / Math.max(1, pts.length - 1)) * chartW,
+        y: pad.top + chartH - ((pt.price - minVal) / range) * chartH,
+    }));
+
+    const pathD = coords.map((p, i) => {
+        if (i === 0) return `M ${p.x.toFixed(1)} ${p.y.toFixed(1)}`;
+        const prev = coords[i - 1];
+        const cpx1 = (prev.x + (p.x - prev.x) * 0.4).toFixed(1);
+        const cpx2 = (prev.x + (p.x - prev.x) * 0.6).toFixed(1);
+        return `C ${cpx1} ${prev.y.toFixed(1)} ${cpx2} ${p.y.toFixed(1)} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`;
+    }).join(' ');
+
+    const firstPt = coords[0];
+    const lastPt = coords[coords.length - 1];
+    const fillD = `${pathD} L ${lastPt.x.toFixed(1)} ${(pad.top + chartH).toFixed(1)} L ${firstPt.x.toFixed(1)} ${(pad.top + chartH).toFixed(1)} Z`;
+
+    const lineColor = changeVal > 0 ? '#22C55E' : changeVal < 0 ? '#F87171' : '#F5D56E';
+    // 3 sabit SVG gradyan kimliği: slayt değişiminde gradyan ID yeniden yaratılmadığı için 1 karelik siyah dolgu flaşı sıfırlanır!
+    const gradId = changeVal > 0 ? 'tvChartGradUp' : changeVal < 0 ? 'tvChartGradDown' : 'tvChartGradFlat';
+
+    const yTicks = [0, 0.5, 1].map((t, idx) => ({
+        label: yTickStrings[idx],
+        y: pad.top + chartH - t * chartH,
+    }));
+
+    const firstLabel = pts[0]?.label || '';
+    const lastLabel = pts[pts.length - 1]?.label || 'Güncel';
+
+    return (
+        <svg
+            viewBox={`0 0 ${width} ${height}`}
+            preserveAspectRatio="xMidYMid meet"
+            style={{ width: '100%', height: '100%', display: 'block' }}
+        >
+            <StaticChartDefs />
+
+            {yTicks.map((tick, i) => (
+                <g key={i}>
+                    <line
+                        x1={pad.left}
+                        y1={tick.y}
+                        x2={pad.left + chartW}
+                        y2={tick.y}
+                        stroke="rgba(255,255,255,0.08)"
+                        strokeDasharray={i === 1 ? '3 3' : undefined}
+                        strokeWidth="1"
+                    />
+                    <text
+                        x={pad.left - 6}
+                        y={tick.y + 3.5}
+                        fill="#94A3B8"
+                        fontSize="10.5"
+                        fontWeight="700"
+                        textAnchor="end"
+                        fontFamily="'JetBrains Mono', monospace"
+                    >
+                        {tick.label}
+                    </text>
+                </g>
+            ))}
+
+            {firstLabel && (
+                <text
+                    x={pad.left}
+                    y={height - 4}
+                    fill="#64748B"
+                    fontSize="10"
+                    textAnchor="start"
+                    fontFamily="'JetBrains Mono', monospace"
+                >
+                    {firstLabel}
+                </text>
+            )}
+            {lastLabel && (
+                <text
+                    x={pad.left + chartW}
+                    y={height - 4}
+                    fill="#94A3B8"
+                    fontSize="10"
+                    fontWeight="700"
+                    textAnchor="end"
+                    fontFamily="'JetBrains Mono', monospace"
+                >
+                    {lastLabel}
+                </text>
+            )}
+
+            <path d={fillD} fill={`url(#${gradId})`} />
+            <path
+                d={pathD}
+                fill="none"
+                stroke={lineColor}
+                strokeWidth="2.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+            />
+            <circle cx={lastPt.x} cy={lastPt.y} r="4.2" fill={lineColor} />
+            <circle cx={lastPt.x} cy={lastPt.y} r="8" fill="none" stroke={lineColor} strokeWidth="1.4" opacity="0.45" />
+        </svg>
+    );
+});
+
 const InfoCarouselView: React.FC<{
     displayRates: Rate[];
     displaySettings: Settings;
     historyLogs: HistoryLog[];
     lastUpdated: Date;
 }> = React.memo(({ displayRates, displaySettings, historyLogs, lastUpdated }) => {
+    const isNativeTv = typeof window !== 'undefined' && Boolean(window.KurmatikAndroidUpdater);
     const chartItemsConfig = displaySettings?.chartItems;
     const [currentSlide, setCurrentSlide] = useState(0);
     const [liveRingBuffer, setLiveRingBuffer] = useState<Record<string, HistoryPoint[]>>(loadPersistedRing);
     const [chartEl, setChartEl] = useState<HTMLDivElement | null>(null);
     const [chartSize, setChartSize] = useState<{ w: number; h: number }>({ w: 260, h: 280 });
+    const lastRingSigRef = useRef<string>('');
 
     useEffect(() => {
         if (!chartEl || typeof ResizeObserver === 'undefined') return;
-        const update = () => {
+        let resizeTimer: ReturnType<typeof setTimeout> | null = null;
+        const applyMeasure = () => {
             const rect = chartEl.getBoundingClientRect();
             const nextW = Math.max(160, Math.round(rect.width - 10));
             const nextH = Math.max(96, Math.round(rect.height - 8));
@@ -112,14 +260,28 @@ const InfoCarouselView: React.FC<{
                     : prev
             );
         };
-        update();
-        const ro = new ResizeObserver(update);
+        applyMeasure();
+        const ro = new ResizeObserver(() => {
+            if (resizeTimer) clearTimeout(resizeTimer);
+            resizeTimer = setTimeout(applyMeasure, 150);
+        });
         ro.observe(chartEl);
-        return () => ro.disconnect();
+        return () => {
+            if (resizeTimer) clearTimeout(resizeTimer);
+            ro.disconnect();
+        };
     }, [chartEl]);
 
     // Oturumsuz TV vitrinlerinde dahi gelen gerçek kur değişimlerini render dışındaki güvenli efektte 24 noktalık halkada biriktir
+    // (Fiyat imzası değişmediyse setTimeout veya state kontrolü dahi çalıştırmaz -> 0 gereksiz render!)
     useEffect(() => {
+        const ringSig = displayRates
+            .filter((r) => Boolean(r.name) && r.isVisible !== false && !isEmptySellValue(r.sell))
+            .map((r) => `${r.name}=${r.sell}`)
+            .join('|');
+        if (ringSig === lastRingSigRef.current) return;
+        lastRingSigRef.current = ringSig;
+
         const stampMs = lastUpdated instanceof Date ? lastUpdated.getTime() : 0;
         const nowLabel = stampMs > 0 ? formatTrShortTime(stampMs) : 'Canlı';
         const timer = setTimeout(() => {
@@ -261,157 +423,21 @@ const InfoCarouselView: React.FC<{
             .filter((s): s is ChartSlide => s !== null);
     }, [displayRates, chartItemsConfig, historyLogs, liveRingBuffer]);
 
+    // 7/24 Sabit Vitrin Modu: Android TV'de otomatik slayt döndürme KAPALIDIR (günde 12.342 gereksiz SVG çizimini sıfırlar!).
+    // Web/PC tarayıcısında birden fazla ürün seçiliyse 30 sn sakin geçiş yapılır; noktalardan manuel geçiş her cihazda açıktır.
     useEffect(() => {
-        if (slides.length <= 1) return;
+        if (isNativeTv || slides.length <= 1) return;
         const interval = setInterval(() => {
             setCurrentSlide((prev) => (prev + 1) % slides.length);
-        }, 7000);
+        }, 30_000);
         return () => clearInterval(interval);
-    }, [slides.length]);
+    }, [isNativeTv, slides.length]);
 
     if (slides.length === 0) return null;
 
     const safeSlideIndex = currentSlide % slides.length;
     const slide = slides[safeSlideIndex];
     if (!slide) return null;
-
-    const renderChart = (pts: HistoryPoint[], changeVal: number) => {
-        const width = chartSize.w;
-        const height = chartSize.h;
-        const values = pts.map((p) => p.price);
-        const rawMin = Math.min(...values);
-        const rawMax = Math.max(...values);
-        const padRange = rawMax === rawMin ? Math.max(rawMax * 0.005, 1) : (rawMax - rawMin) * 0.12;
-        const minVal = Math.max(0, rawMin - padRange);
-        const maxVal = rawMax + padRange;
-        const range = maxVal - minVal || 1;
-
-        const yTickStrings = [0, 0.5, 1].map((t) => {
-            const val = minVal + range * t;
-            return val >= 100 ? Math.round(val).toLocaleString('tr-TR') : val.toFixed(2);
-        });
-        const maxLabelLen = Math.max(...yTickStrings.map((s) => s.length));
-        const dynamicLeftPad = Math.max(46, Math.ceil(maxLabelLen * 6.8 + 10));
-
-        const pad = { top: 14, right: 12, bottom: 22, left: dynamicLeftPad };
-        const chartW = Math.max(60, width - pad.left - pad.right);
-        const chartH = Math.max(50, height - pad.top - pad.bottom);
-
-        const coords = pts.map((pt, i) => ({
-            x: pad.left + (i / Math.max(1, pts.length - 1)) * chartW,
-            y: pad.top + chartH - ((pt.price - minVal) / range) * chartH,
-        }));
-
-        const pathD = coords.map((p, i) => {
-            if (i === 0) return `M ${p.x.toFixed(1)} ${p.y.toFixed(1)}`;
-            const prev = coords[i - 1];
-            const cpx1 = (prev.x + (p.x - prev.x) * 0.4).toFixed(1);
-            const cpx2 = (prev.x + (p.x - prev.x) * 0.6).toFixed(1);
-            return `C ${cpx1} ${prev.y.toFixed(1)} ${cpx2} ${p.y.toFixed(1)} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`;
-        }).join(' ');
-
-        const firstPt = coords[0];
-        const lastPt = coords[coords.length - 1];
-        const fillD = `${pathD} L ${lastPt.x.toFixed(1)} ${(pad.top + chartH).toFixed(1)} L ${firstPt.x.toFixed(1)} ${(pad.top + chartH).toFixed(1)} Z`;
-
-        const lineColor = changeVal > 0 ? '#22C55E' : changeVal < 0 ? '#F87171' : '#F5D56E';
-        // 3 sabit SVG gradyan kimliği: 7sn slayt değişiminde gradyan ID yeniden yaratılmadığı için 1 karelik siyah dolgu flaşı sıfırlanır!
-        const gradId = changeVal > 0 ? 'tvChartGradUp' : changeVal < 0 ? 'tvChartGradDown' : 'tvChartGradFlat';
-
-        const yTicks = [0, 0.5, 1].map((t, idx) => ({
-            label: yTickStrings[idx],
-            y: pad.top + chartH - t * chartH,
-        }));
-
-        const firstLabel = pts[0]?.label || '';
-        const lastLabel = pts[pts.length - 1]?.label || 'Güncel';
-
-        return (
-            <svg
-                viewBox={`0 0 ${width} ${height}`}
-                preserveAspectRatio="xMidYMid meet"
-                style={{ width: '100%', height: '100%', display: 'block' }}
-            >
-                <defs>
-                    <linearGradient id="tvChartGradUp" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#22C55E" stopOpacity="0.32" />
-                        <stop offset="100%" stopColor="#22C55E" stopOpacity="0.02" />
-                    </linearGradient>
-                    <linearGradient id="tvChartGradDown" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#F87171" stopOpacity="0.32" />
-                        <stop offset="100%" stopColor="#F87171" stopOpacity="0.02" />
-                    </linearGradient>
-                    <linearGradient id="tvChartGradFlat" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#F5D56E" stopOpacity="0.32" />
-                        <stop offset="100%" stopColor="#F5D56E" stopOpacity="0.02" />
-                    </linearGradient>
-                </defs>
-
-                {yTicks.map((tick, i) => (
-                    <g key={i}>
-                        <line
-                            x1={pad.left}
-                            y1={tick.y}
-                            x2={pad.left + chartW}
-                            y2={tick.y}
-                            stroke="rgba(255,255,255,0.08)"
-                            strokeDasharray={i === 1 ? '3 3' : undefined}
-                            strokeWidth="1"
-                        />
-                        <text
-                            x={pad.left - 6}
-                            y={tick.y + 3.5}
-                            fill="#94A3B8"
-                            fontSize="10.5"
-                            fontWeight="700"
-                            textAnchor="end"
-                            fontFamily="'JetBrains Mono', monospace"
-                        >
-                            {tick.label}
-                        </text>
-                    </g>
-                ))}
-
-                {firstLabel && (
-                    <text
-                        x={pad.left}
-                        y={height - 4}
-                        fill="#64748B"
-                        fontSize="10"
-                        textAnchor="start"
-                        fontFamily="'JetBrains Mono', monospace"
-                    >
-                        {firstLabel}
-                    </text>
-                )}
-                {lastLabel && (
-                    <text
-                        x={pad.left + chartW}
-                        y={height - 4}
-                        fill="#94A3B8"
-                        fontSize="10"
-                        fontWeight="700"
-                        textAnchor="end"
-                        fontFamily="'JetBrains Mono', monospace"
-                    >
-                        {lastLabel}
-                    </text>
-                )}
-
-                <path d={fillD} fill={`url(#${gradId})`} />
-                <path
-                    d={pathD}
-                    fill="none"
-                    stroke={lineColor}
-                    strokeWidth="2.6"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                />
-                <circle cx={lastPt.x} cy={lastPt.y} r="4.2" fill={lineColor} />
-                <circle cx={lastPt.x} cy={lastPt.y} r="8" fill="none" stroke={lineColor} strokeWidth="1.4" opacity="0.45" />
-            </svg>
-        );
-    };
 
     return (
         <div className="info-carousel-card" style={{
@@ -496,7 +522,12 @@ const InfoCarouselView: React.FC<{
                         overflow: 'hidden',
                     }}
                 >
-                    {renderChart(slide.points, slide.changeVal)}
+                    <TrendChartSvg
+                        pts={slide.points}
+                        changeVal={slide.changeVal}
+                        width={chartSize.w}
+                        height={chartSize.h}
+                    />
                 </div>
             </div>
 

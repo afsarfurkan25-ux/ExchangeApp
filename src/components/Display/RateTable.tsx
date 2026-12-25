@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { type Rate } from '../../context/ExchangeContext';
 import { useExchange } from '../../hooks/useExchange';
 import { useOptionalShowcaseCore } from '../../context/ShowcaseContexts';
@@ -213,13 +213,18 @@ const RateTableView: React.FC<RateTableViewProps> = React.memo(({
         };
     }, [rates]);
 
-    // Split rates into gold and currency based on type and visibility
-    const goldRates = rates.filter(r => r.type === 'gold' && r.isVisible !== false);
-    const currencyRates = rates.filter(r => r.type === 'currency' && r.isVisible !== false);
+    // Split rates into gold and currency based on type and visibility (memoized to avoid re-allocating on unrelated flash clears)
+    const { goldRates, currencyRates, effectiveThStyle } = useMemo(() => {
+        const golds = rates.filter(r => r.type === 'gold' && r.isVisible !== false);
+        const currencies = rates.filter(r => r.type === 'currency' && r.isVisible !== false);
+        const needsScroll = golds.length + currencies.length > 14;
+        return {
+            goldRates: golds,
+            currencyRates: currencies,
+            effectiveThStyle: needsScroll ? thStyle : { ...thStyle, position: 'relative' as const },
+        };
+    }, [rates]);
     const needsTableScroll = goldRates.length + currencyRates.length > 14;
-    const effectiveThStyle: React.CSSProperties = needsTableScroll
-        ? thStyle
-        : { ...thStyle, position: 'relative' };
 
     return (
         <div ref={tableWrapperRef} className="rate-table-wrapper" style={{

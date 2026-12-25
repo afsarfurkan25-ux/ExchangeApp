@@ -504,6 +504,13 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         liveMarketRatesRef.current = liveMarketRates;
     }, [liveMarketRates]);
 
+    const prevLiveRatesRef = useRef<{ has: string; ons: string; hasChange: string; onsChange: string }>({
+        has: '—',
+        ons: '—',
+        hasChange: '0.00',
+        onsChange: '0.00',
+    });
+
     const liveRates = useMemo(() => {
         const pick = (symbol: string) => liveMarketRates.find(l => l.symbol === symbol);
         const has = pick('HAS');
@@ -516,12 +523,23 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             const num = typeof n === 'number' ? n : Number(n);
             return n === null || n === undefined || n === '' || !Number.isFinite(num) ? '0.00' : num.toFixed(2);
         };
-        return {
+        const next = {
             has: fmt(has?.ask),
             ons: fmt(ons?.ask),
             hasChange: pct(has?.change_pct),
             onsChange: pct(ons?.change_pct),
         };
+        const prev = prevLiveRatesRef.current;
+        if (
+            prev.has === next.has &&
+            prev.ons === next.ons &&
+            prev.hasChange === next.hasChange &&
+            prev.onsChange === next.onsChange
+        ) {
+            return prev;
+        }
+        prevLiveRatesRef.current = next;
+        return next;
     }, [liveMarketRates]);
 
     // Piyasa Kapalı / Çevrimdışı tespiti (manuel modda yanıltıcı bayat uyarısı vermez)
@@ -535,21 +553,33 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
 
     // Kiracı (Multi-Tenant) İzolasyonu:
     // Üye rolündeki kuyumcu giriş yaptığında YALNIZCA kendi ekranı etkilenir (boş metin/QR temizlemesi merkez veriyi sızdırmaz).
+    const prevDisplaySettingsRef = useRef<Settings>({
+        ...defaultSettings,
+        qrUrl: normalizeQrUrl(defaultSettings.qrUrl, true),
+    });
+
     const displaySettings = useMemo<Settings>(() => {
+        let next: Settings;
         if (!currentUser || currentUser.role === 'Admin' || currentUser.role === 'Yönetici') {
-            return {
+            next = {
                 ...settings,
                 qrUrl: normalizeQrUrl(settings.qrUrl, true),
             };
+        } else {
+            const prefs = memberPreferences ?? buildDefaultMemberPrefs(currentUser, settings);
+            next = {
+                ...settings,
+                shopName: prefs.shopName || currentUser.shopName || settings.shopName,
+                scrollingText: prefs.scrollingText ?? settings.scrollingText,
+                qrUrl: normalizeQrUrl(prefs.qrUrl, true),
+                displayFontSize: prefs.displayFontSize || settings.displayFontSize,
+            };
         }
-        const prefs = memberPreferences ?? buildDefaultMemberPrefs(currentUser, settings);
-        return {
-            ...settings,
-            shopName: prefs.shopName || currentUser.shopName || settings.shopName,
-            scrollingText: prefs.scrollingText ?? settings.scrollingText,
-            qrUrl: normalizeQrUrl(prefs.qrUrl, true),
-            displayFontSize: prefs.displayFontSize || settings.displayFontSize,
-        };
+        if (areSettingsEqual(prevDisplaySettingsRef.current, next)) {
+            return prevDisplaySettingsRef.current;
+        }
+        prevDisplaySettingsRef.current = next;
+        return next;
     }, [currentUser, settings, memberPreferences]);
 
     const prevStableDisplayRatesRef = useRef<Rate[]>(defaultRates);
@@ -925,9 +955,10 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
 
             if (mapped.length > 0) {
                 const nowIso = new Date(getSyncedNowMs()).toISOString();
-                // Canlı API otomasyonu (isApiMode) kurları güncellediğinde Geçmiş Listeleme ekranına anlık canlı akış yansıt
+                // Canlı API otomasyonu (isApiMode) kurları güncellediğinde YALNIZCA yönetim/üye paneli açıkken Geçmiş Listeleme ekranına anlık canlı akış yansıt
+                // (7/24 vitrin #/ ekranında ilgisiz ürünler için bellek ve InfoCarousel re-render'ı üretmez!)
                 const prevList = ratesRef.current;
-                if (initialRatesSeededRef.current && prevList.length > 0 && !detectedManualBatchId) {
+                if (initialRatesSeededRef.current && prevList.length > 0 && !detectedManualBatchId && isInteractiveAdminOrMemberRoute()) {
                     const liveDiffLogs: HistoryLog[] = [];
                     const autoBatchId = `live-${nowIso.slice(0, 19)}`;
                     for (const nextR of mapped) {
@@ -954,11 +985,10 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                         }
                     }
                     if (liveDiffLogs.length > 0) {
-                        const maxRows = isInteractiveAdminOrMemberRoute() ? 500 : 120;
                         setHistoryLogs((prev) => {
                             const existingIds = new Set(prev.map((h) => h.id));
                             const fresh = liveDiffLogs.filter((l) => !existingIds.has(l.id));
-                            return fresh.length > 0 ? [...fresh, ...prev].slice(0, maxRows) : prev;
+                            return fresh.length > 0 ? [...fresh, ...prev].slice(0, 500) : prev;
                         });
                     }
                 }
@@ -1302,15 +1332,19 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 if (cached.rates && cached.rates.length > 0) {
                     const validCachedRates = cached.rates.filter((r) => validateRateRow(r).valid);
                     if (validCachedRates.length > 0) {
-                        ratesRef.current = validCachedRates;
-                        setRates(validCachedRates);
                         setHasHydratedRealRates(true);
+                        if (!areRateListsEqual(ratesRef.current, validCachedRates)) {
+                            ratesRef.current = validCachedRates;
+                            setRates(validCachedRates);
+                        }
                     }
                 }
                 if (cached.tickerItems !== undefined) {
-                    tickerItemsRef.current = cached.tickerItems;
-                    setTickerItems(cached.tickerItems);
                     setHasHydratedTickerItems(true);
+                    if (!areTickerListsEqual(tickerItemsRef.current, cached.tickerItems)) {
+                        tickerItemsRef.current = cached.tickerItems;
+                        setTickerItems(cached.tickerItems);
+                    }
                 }
                 if (cached.settings) {
                     const cachedMeta = parseInfoPanelMetadata(cached.settings.infoPanelText);
@@ -1320,15 +1354,20 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                             ? normalizeQrUrl(cached.settings.qrUrl, true)
                             : DEFAULT_QR_URL,
                     };
-                    settingsRef.current = hydratedSettings;
-                    setSettings(hydratedSettings);
+                    if (!areSettingsEqual(settingsRef.current, hydratedSettings)) {
+                        settingsRef.current = hydratedSettings;
+                        setSettings(hydratedSettings);
+                    }
                 }
                 if (cached.liveMarketRates && cached.liveMarketRates.length > 0) {
-                    liveMarketRatesRef.current = cached.liveMarketRates;
-                    setLiveMarketRates(cached.liveMarketRates);
+                    if (!areLiveMarketListsEqual(liveMarketRatesRef.current, cached.liveMarketRates)) {
+                        liveMarketRatesRef.current = cached.liveMarketRates;
+                        setLiveMarketRates(cached.liveMarketRates);
+                    }
                 }
                 if (cached.lastSyncedAt && !Number.isNaN(Date.parse(cached.lastSyncedAt))) {
-                    setLastUpdated(new Date(cached.lastSyncedAt));
+                    const parsedLastMs = Date.parse(cached.lastSyncedAt);
+                    setLastUpdated((prev) => (prev.getTime() === parsedLastMs ? prev : new Date(parsedLastMs)));
                 }
             } catch (e) {
                 console.error('Error loading offline cache:', e);

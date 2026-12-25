@@ -75,6 +75,10 @@ public class TvBlackbox {
     private long lastPixelCheckEpochMs = 0L;
     private String lastDedupSignature = "";
     private long lastDedupElapsedMs = 0L;
+    private String cachedWebViewVersion = null;
+    private long cachedWebViewVersionAtElapsedMs = 0L;
+    private String cachedDeviceModel = null;
+    private static final long WEBVIEW_VERSION_CACHE_MS = 30L * 60_000L;
 
     public TvBlackbox(Context context) {
         this.appContext = context.getApplicationContext();
@@ -350,7 +354,7 @@ public class TvBlackbox {
         lastDedupElapsedMs = nowElapsedMs;
 
         MemorySnapshot mem = getMemorySnapshot(appContext);
-        String wvVer = getWebViewVersion(appContext);
+        String wvVer = getCachedWebViewVersion();
         String rasterLabel = getActiveRasterModeLabel(softwareLayerActive);
 
         try {
@@ -404,6 +408,64 @@ public class TvBlackbox {
         }
     }
 
+    private String getCachedDeviceModel() {
+        if (cachedDeviceModel == null) {
+            cachedDeviceModel = (Build.MANUFACTURER + " " + Build.MODEL).trim();
+        }
+        return cachedDeviceModel;
+    }
+
+    private String getCachedWebViewVersion() {
+        long nowElapsed = SystemClock.elapsedRealtime();
+        if (cachedWebViewVersion == null
+                || (nowElapsed - cachedWebViewVersionAtElapsedMs) >= WEBVIEW_VERSION_CACHE_MS) {
+            cachedWebViewVersion = getWebViewVersion(appContext);
+            cachedWebViewVersionAtElapsedMs = nowElapsed;
+        }
+        return cachedWebViewVersion;
+    }
+
+    public static String formatPresenceSummary(
+            String appVersion,
+            String deviceModel,
+            String rasterMode,
+            long availRamMb,
+            long totalRamMb,
+            String webViewVersion,
+            int totalRecoveries
+    ) {
+        String ramPart = totalRamMb > 0L
+                ? ("RAM " + availRamMb + "/" + totalRamMb + "MB")
+                : "RAM ?";
+        String verPart = (appVersion != null && !appVersion.isEmpty()) ? ("v" + appVersion) : "";
+        String safeModel = sanitizeDiagnosticText(deviceModel != null ? deviceModel : "Android TV");
+        String safeWv = sanitizeDiagnosticText(webViewVersion != null ? webViewVersion : "unknown");
+        String raw = "Android TV " + verPart + " (" + safeModel + ") • "
+                + rasterMode + " • " + ramPart + " • " + safeWv + " • Kurtarma:" + totalRecoveries;
+        if (raw.length() > 180) {
+            return raw.substring(0, 180);
+        }
+        return raw;
+    }
+
+    /**
+     * 90 saniyelik presence kalp atışları için ultra-hafif telemetri özeti:
+     * SharedPreferences'taki 60 kayıtlık events_ring_json dizisini HİÇ okumaz/parse etmez
+     * ve WebView sürümünü 30 dk önbellekten döndürür (sıfır GC şişmesi!).
+     */
+    public synchronized String getPresenceSummary(String appVersionName, boolean softwareLayerActive) {
+        MemorySnapshot mem = getMemorySnapshot(appContext);
+        return formatPresenceSummary(
+                appVersionName,
+                getCachedDeviceModel(),
+                getActiveRasterModeLabel(softwareLayerActive),
+                mem.availRamMb,
+                mem.totalRamMb,
+                getCachedWebViewVersion(),
+                sessionTotalCrashCount + sessionSurfaceLockCount
+        );
+    }
+
     public synchronized String toDiagnosticsJson(String appVersionName, int appVersionCode, boolean softwareLayerActive) {
         try {
             MemorySnapshot mem = getMemorySnapshot(appContext);
@@ -412,10 +474,10 @@ public class TvBlackbox {
             root.put("platform", "android-tv");
             root.put("appVersion", appVersionName != null ? appVersionName : "");
             root.put("versionCode", appVersionCode);
-            root.put("deviceModel", (Build.MANUFACTURER + " " + Build.MODEL).trim());
+            root.put("deviceModel", getCachedDeviceModel());
             root.put("hardware", (Build.HARDWARE + " / " + Build.BOARD).trim());
             root.put("androidVersion", "Android " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")");
-            root.put("webViewVersion", getWebViewVersion(appContext));
+            root.put("webViewVersion", getCachedWebViewVersion());
             root.put("screenResolution", dm.widthPixels + "x" + dm.heightPixels + " @" + dm.densityDpi + "dpi");
             root.put("isTelevision", isTelevisionDevice(appContext));
             root.put("totalRamMb", mem.totalRamMb);
