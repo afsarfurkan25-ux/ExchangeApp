@@ -69,7 +69,33 @@ export function useAppUpdater(): UseAppUpdaterResult {
     const [updaterStatus, setUpdaterStatus] = useState<NativeUpdaterStatus>(readInitialUpdaterStatus);
     const [needsAutoStartPermission, setNeedsAutoStartPermission] = useState<boolean>(readInitialAutoStartNeeded);
     const timersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+    const androidWatchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const manualTriggerActiveRef = useRef(false);
+
+    const clearAndroidWatchdog = useCallback(() => {
+        if (androidWatchdogRef.current !== null) {
+            clearTimeout(androidWatchdogRef.current);
+            timersRef.current.delete(androidWatchdogRef.current);
+            androidWatchdogRef.current = null;
+        }
+    }, []);
+
+    const armAndroidWatchdog = useCallback((timeoutMs = 45_000) => {
+        clearAndroidWatchdog();
+        const watchdog = setTimeout(() => {
+            timersRef.current.delete(watchdog);
+            androidWatchdogRef.current = null;
+            manualTriggerActiveRef.current = false;
+            setIsBusy(false);
+            setUpdaterStatus((prev) =>
+                prev.state === 'checking' || prev.state === 'downloading'
+                    ? { ...prev, state: 'idle' }
+                    : prev
+            );
+        }, timeoutMs);
+        androidWatchdogRef.current = watchdog;
+        timersRef.current.add(watchdog);
+    }, [clearAndroidWatchdog]);
 
     const trackTimer = useCallback((fn: () => void, delayMs: number) => {
         const timer = setTimeout(() => {
@@ -133,7 +159,9 @@ export function useAppUpdater(): UseAppUpdaterResult {
 
             if (detail.state === 'checking' || detail.state === 'downloading') {
                 setIsBusy(true);
+                armAndroidWatchdog(45_000);
             } else {
+                clearAndroidWatchdog();
                 setIsBusy(false);
             }
 
@@ -164,6 +192,7 @@ export function useAppUpdater(): UseAppUpdaterResult {
         }
 
         return () => {
+            clearAndroidWatchdog();
             timers.forEach(clearTimeout);
             timers.clear();
             unsubElectron?.();
@@ -172,7 +201,7 @@ export function useAppUpdater(): UseAppUpdaterResult {
                 window.removeEventListener('kurmatik-autostart-permission', handleAutoStartEvent);
             }
         };
-    }, [scheduleResetToIdle]);
+    }, [scheduleResetToIdle, armAndroidWatchdog, clearAndroidWatchdog]);
 
     const triggerGetUpdates = useCallback(async (
         refreshAllData: () => Promise<void>,
@@ -225,14 +254,11 @@ export function useAppUpdater(): UseAppUpdaterResult {
         if (currentPlatform === 'android' && window.KurmatikAndroidUpdater) {
             manualTriggerActiveRef.current = true;
             try {
+                armAndroidWatchdog(45_000);
                 window.KurmatikAndroidUpdater.checkForUpdates(false);
-                // İlerleme ve bitiş 'kurmatik-apk-updater' CustomEvent üzerinden asenkron gelir;
-                // olası ağ kilitlenmesine karşı 45 sn güvenlik zaman aşımı:
-                trackTimer(() => {
-                    setIsBusy(false);
-                }, 45_000);
             } catch (err) {
                 console.error('Android TV APK güncelleme kontrolü hatası:', err);
+                clearAndroidWatchdog();
                 manualTriggerActiveRef.current = false;
                 setIsBusy(false);
             }
@@ -252,7 +278,7 @@ export function useAppUpdater(): UseAppUpdaterResult {
             return;
         }
         scheduleResetToIdle(2500);
-    }, [updaterStatus.state, scheduleResetToIdle, trackTimer]);
+    }, [updaterStatus.state, scheduleResetToIdle, trackTimer, armAndroidWatchdog, clearAndroidWatchdog]);
 
     const confirmInstallUpdate = useCallback(async () => {
         const currentPlatform = detectPlatform();

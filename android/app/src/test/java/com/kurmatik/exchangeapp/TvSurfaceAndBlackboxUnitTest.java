@@ -2,6 +2,8 @@ package com.kurmatik.exchangeapp;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import java.io.File;
@@ -10,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.Test;
 
 public class TvSurfaceAndBlackboxUnitTest {
@@ -550,20 +553,149 @@ public class TvSurfaceAndBlackboxUnitTest {
         assertEquals("", TvApkUpdater.computeFileSha256(null));
         assertEquals("", TvApkUpdater.computeFileSha256(new File("non-existent-kurmatik-file.apk")));
 
-        // 6. .sha256 yan dosyası (sidecar) okuma/yazma ve bozuk yan dosya koruması
+        // 6. .sha256 yan dosyası (sidecar) atomik okuma/yazma ve bozuk/eksik yan dosya reddi
         File sidecar = File.createTempFile("kurmatik-sidecar-test-", ".sha256");
+        File apkCandidate = File.createTempFile("kurmatik-apk-candidate-", ".apk");
         try {
-            TvApkUpdater.writeSha256SidecarQuietly(sidecar, shaBuildB.toUpperCase());
-            assertEquals(shaBuildB, TvApkUpdater.readSha256SidecarQuietly(sidecar));
+            byte[] validApkBytes = new byte[520 * 1024];
+            Arrays.fill(validApkBytes, (byte) 0x3C);
+            try (FileOutputStream fos = new FileOutputStream(apkCandidate, false)) {
+                fos.write(validApkBytes);
+            }
+            String realApkSha = TvApkUpdater.computeFileSha256(apkCandidate);
+            assertTrue(TvApkUpdater.isValidSha256Hex(realApkSha));
 
-            // Geçersiz özet yazılırsa mevcut geçerli yan dosyayı bozmaz; bozuk içerik "" döner
+            // Yan dosya henüz yazılmamışsa veya silinmişse DOĞRULANMAMIŞ APK ASLA KABUL EDİLMEZ!
+            //noinspection ResultOfMethodCallIgnored
+            sidecar.delete();
+            assertEquals(
+                    "",
+                    TvApkUpdater.verifyCachedApkSha256AgainstSidecar(
+                            apkCandidate, sidecar, TvApkUpdater.MIN_VALID_APK_BYTES
+                    )
+            );
+
+            // Atomik yan dosya yazımı başarılı olduğunda birebir eşleşir
+            assertTrue(TvApkUpdater.writeSha256SidecarAtomically(sidecar, realApkSha.toUpperCase()));
+            assertEquals(realApkSha, TvApkUpdater.readSha256SidecarQuietly(sidecar));
+            assertEquals(
+                    realApkSha,
+                    TvApkUpdater.verifyCachedApkSha256AgainstSidecar(
+                            apkCandidate, sidecar, TvApkUpdater.MIN_VALID_APK_BYTES
+                    )
+            );
+
+            // Yan dosya bozulduğunda (non-hex veya boş 0 bayt) "" dönerek doğrulamayı kesinlikle REDDEDER!
             try (FileOutputStream fos = new FileOutputStream(sidecar, false)) {
                 fos.write("corrupted-non-hex-sidecar".getBytes(StandardCharsets.UTF_8));
             }
             assertEquals("", TvApkUpdater.readSha256SidecarQuietly(sidecar));
+            assertEquals(
+                    "",
+                    TvApkUpdater.verifyCachedApkSha256AgainstSidecar(
+                            apkCandidate, sidecar, TvApkUpdater.MIN_VALID_APK_BYTES
+                    )
+            );
+
+            // Yan dosya geçerli hex ama farklı bir APK özetiyse reddeder
+            assertTrue(TvApkUpdater.writeSha256SidecarAtomically(sidecar, shaBuildA));
+            assertEquals(
+                    "",
+                    TvApkUpdater.verifyCachedApkSha256AgainstSidecar(
+                            apkCandidate, sidecar, TvApkUpdater.MIN_VALID_APK_BYTES
+                    )
+            );
         } finally {
             //noinspection ResultOfMethodCallIgnored
             sidecar.delete();
+            //noinspection ResultOfMethodCallIgnored
+            apkCandidate.delete();
+        }
+    }
+
+    @Test
+    public void apkUpdaterRejectsDeMorganVersionDowngradePromotesSilentCheckAndStagesIsolatedInstallCopy()
+            throws Exception {
+        final String shaOld = "1111111122222222333333334444444455555555666666667777777788888888";
+
+        // 1. De Morgan regresyon testi: archiveCode < installedCode (43 < 44) iken versionName daha yüksek
+        // ("2.0.0" > "1.3.40") görünse dahi Android PackageManager INSTALL_FAILED_VERSION_DOWNGRADE
+        // fırlatacağı için KESİNLİKLE reddedilmelidir!
+        assertFalse(TvApkUpdater.isArchiveNewerThanInstalled(43, "2.0.0", 44, "1.3.40"));
+        assertFalse(TvApkUpdater.isArchiveNewerThanInstalled(0, "2.0.0", 44, "1.3.40"));
+        assertFalse(TvApkUpdater.isArchiveNewerThanInstalled(44, "1.3.40", 44, "1.3.40"));
+        assertFalse(TvApkUpdater.isArchiveNewerThanInstalled(44, "1.3.39", 44, "1.3.40"));
+        assertTrue(TvApkUpdater.isArchiveNewerThanInstalled(45, "1.3.41", 44, "1.3.40"));
+        assertTrue(TvApkUpdater.isArchiveNewerThanInstalled(44, "1.3.41", 44, "1.3.40"));
+
+        // 2. İndirme öncesi önbellek geçersiz kılma politikası:
+        // - Eşit versionCode + farklı SHA-256 (hatalı hotfix) -> hemen silinmeli (true)
+        assertTrue(TvApkUpdater.shouldInvalidateCachedApkBeforeDownload(
+                43, "1.3.39", 3_618_712L, shaOld, 43, "1.3.39"
+        ));
+        // - Sunucu geri alması (rollback: cached 45 > remote 44) -> hemen silinmeli (true)
+        assertTrue(TvApkUpdater.shouldInvalidateCachedApkBeforeDownload(
+                45, "1.3.41", 3_625_070L, shaOld, 44, "1.3.40"
+        ));
+        // - Geçerli ara sürüm yedeği (local 42 < cached 43 < remote 44) -> yeni .part inip doğrulanana dek KORUNMALI (false)
+        assertFalse(TvApkUpdater.shouldInvalidateCachedApkBeforeDownload(
+                43, "1.3.39", 3_622_817L, shaOld, 44, "1.3.40"
+        ));
+
+        // 3. Sessiz açılış denetimi (checkForUpdates(true)) sürerken kullanıcı "Güncellemeleri Al"
+        // (checkForUpdates(false)) tıkladığında denetim etkileşimli moda yükseltilir ve "up-to-date" / "error"
+        // bitiş olayları yutulmadan WebView JS katmanına iletilir!
+        AtomicBoolean activeSilent = new AtomicBoolean(true);
+        assertFalse(TvApkUpdater.shouldDispatchUpdaterEventToJs(activeSilent.get(), "checking"));
+        assertFalse(TvApkUpdater.shouldDispatchUpdaterEventToJs(activeSilent.get(), "up-to-date"));
+        assertFalse(TvApkUpdater.shouldDispatchUpdaterEventToJs(activeSilent.get(), "error"));
+        assertTrue(TvApkUpdater.shouldDispatchUpdaterEventToJs(activeSilent.get(), "downloaded"));
+
+        // İkinci bir sessiz çağrı etkileşimli moda yükseltmez
+        assertFalse(TvApkUpdater.promoteCheckToInteractiveIfNeeded(activeSilent, true));
+        assertTrue(activeSilent.get());
+
+        // Kullanıcının manuel tıklaması (requestedSilent=false) anında etkileşimli moda yükseltir!
+        assertTrue(TvApkUpdater.promoteCheckToInteractiveIfNeeded(activeSilent, false));
+        assertFalse(activeSilent.get());
+        assertTrue(TvApkUpdater.shouldDispatchUpdaterEventToJs(activeSilent.get(), "downloading"));
+        assertTrue(TvApkUpdater.shouldDispatchUpdaterEventToJs(activeSilent.get(), "up-to-date"));
+        assertTrue(TvApkUpdater.shouldDispatchUpdaterEventToJs(activeSilent.get(), "error"));
+
+        // 4. PackageInstaller FileProvider yarışı koruması: Kurmatik-Exchange-TV-install.apk kopyası
+        // hazırlandıktan sonra arka planda Kurmatik-Exchange-TV.apk silinse veya yeni sürümle değişse bile
+        // kurulum kopyası bozulmadan kalır!
+        File sourceApk = File.createTempFile("kurmatik-src-", ".apk");
+        File handoffApk = File.createTempFile("kurmatik-handoff-", ".apk");
+        //noinspection ResultOfMethodCallIgnored
+        handoffApk.delete();
+        try {
+            byte[] payload = new byte[512 * 1024];
+            Arrays.fill(payload, (byte) 0x7E);
+            try (FileOutputStream fos = new FileOutputStream(sourceApk, false)) {
+                fos.write(payload);
+            }
+            String srcSha = TvApkUpdater.computeFileSha256(sourceApk);
+
+            // Yanlış SHA-256 ile kopyalama reddedilir
+            assertNull(TvApkUpdater.stageApkForPackageInstaller(sourceApk, handoffApk, shaOld));
+            assertFalse(handoffApk.exists());
+
+            // Doğru SHA-256 ile izole kurulum kopyası üretilir
+            File staged = TvApkUpdater.stageApkForPackageInstaller(sourceApk, handoffApk, srcSha);
+            assertNotNull(staged);
+            assertTrue(staged.isFile());
+            assertEquals(srcSha, TvApkUpdater.computeFileSha256(staged));
+
+            // Kaynak APK arka planda silinse dahi PackageInstaller'ın okuduğu handoff dosyası sağlamdır
+            assertTrue(sourceApk.delete());
+            assertTrue(handoffApk.isFile());
+            assertEquals(srcSha, TvApkUpdater.computeFileSha256(handoffApk));
+        } finally {
+            //noinspection ResultOfMethodCallIgnored
+            sourceApk.delete();
+            //noinspection ResultOfMethodCallIgnored
+            handoffApk.delete();
         }
     }
 }

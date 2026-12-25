@@ -29,16 +29,51 @@ if (-not $curVerMatch.Success -or -not $curCodeMatch.Success) {
 $currentVersion = $curVerMatch.Groups[1].Value
 $currentCode = [int]$curCodeMatch.Groups[1].Value
 
+function Compare-Semver([string]$A, [string]$B) {
+    $pa = ($A -replace '^[^0-9]+', '').Split('.')
+    $pb = ($B -replace '^[^0-9]+', '').Split('.')
+    $len = [Math]::Max($pa.Length, $pb.Length)
+    for ($i = 0; $i -lt $len; $i++) {
+        $na = if ($i -lt $pa.Length -and ($pa[$i] -replace '[^0-9].*$', '') -ne '') { [int]($pa[$i] -replace '[^0-9].*$', '') } else { 0 }
+        $nb = if ($i -lt $pb.Length -and ($pb[$i] -replace '[^0-9].*$', '') -ne '') { [int]($pb[$i] -replace '[^0-9].*$', '') } else { 0 }
+        if ($na -ne $nb) { return $na.CompareTo($nb) }
+    }
+    return 0
+}
+
+$liveVersionCode = 0
+$liveVersionName = ""
+$liveApkSha256 = ""
+$existingLiveManifestPath = Join-Path $WebRoot "indir\android-latest.json"
+if (Test-Path $existingLiveManifestPath) {
+    try {
+        $existingLiveJson = [System.IO.File]::ReadAllText($existingLiveManifestPath) | ConvertFrom-Json
+        if ($existingLiveJson.versionCode) { $liveVersionCode = [int]$existingLiveJson.versionCode }
+        if ($existingLiveJson.versionName) { $liveVersionName = ([string]$existingLiveJson.versionName).Trim() }
+        if ($existingLiveJson.sha256) { $liveApkSha256 = ([string]$existingLiveJson.sha256).Trim().ToLower() }
+    } catch {
+        # Bozuk eski manifest varsa görmezden gel
+    }
+}
+
 if ([string]::IsNullOrWhiteSpace($Version)) {
     $targetVersion = $currentVersion
     $targetCode = $currentCode
     Write-Host "[1/6] Mevcut surum korunuyor: v$targetVersion (versionCode=$targetCode)" -ForegroundColor Yellow
 } else {
     if ($Version -notmatch '^\d+\.\d+\.\d+$') {
-        throw "Gecersiz semver formati: '$Version' (Ornek: 1.3.11)"
+        throw "Gecersiz semver formati: '$Version' (Ornek: 1.3.41)"
+    }
+    $cmpCurrent = Compare-Semver $Version $currentVersion
+    if ($cmpCurrent -lt 0) {
+        throw "Surum dusurme (downgrade) engellendi: Istenen v$Version < mevcut v$currentVersion"
+    }
+    if (-not $SkipDeploy -and -not [string]::IsNullOrWhiteSpace($liveVersionName) -and (Compare-Semver $Version $liveVersionName) -lt 0) {
+        throw "Canli sunucudaki surumden (v$liveVersionName) daha eski bir surum (v$Version) yayinlanamaz!"
     }
     $targetVersion = $Version
-    $targetCode = if ($Version -ne $currentVersion) { $currentCode + 1 } else { $currentCode }
+    $baseCode = if (-not $SkipDeploy -and $liveVersionCode -gt $currentCode) { $liveVersionCode } else { $currentCode }
+    $targetCode = if ($cmpCurrent -gt 0) { $baseCode + 1 } else { $currentCode }
     Write-Host "[1/6] Surum guncelleniyor: v$currentVersion (code=$currentCode) -> v$targetVersion (code=$targetCode)" -ForegroundColor Green
 
     $pkgUpdated = ([regex]'"version"\s*:\s*"[^"]+"').Replace($pkgText, "`"version`": `"$targetVersion`"", 1)
@@ -118,6 +153,10 @@ $localExeSize = (Get-Item $builtExe).Length
 if ($SkipDeploy) {
     Write-Host "[TAMAMLANDI] Derleme hazir (-SkipDeploy secildi). APK=$localApkSize B, EXE=$localExeSize B" -ForegroundColor Green
     exit 0
+}
+
+if ($liveVersionCode -gt 0 -and $targetCode -le $liveVersionCode -and -not [string]::IsNullOrWhiteSpace($liveApkSha256) -and $localApkHash -ne $liveApkSha256) {
+    throw "OTA Surum Cakismasi Engellendi! Canli sunucuda versionCode=$liveVersionCode (v$liveVersionName, sha256=$liveApkSha256) zaten yayinda. Farkli bir APK ikilisini ($localApkHash) ayni veya daha dusuk versionCode ($targetCode) ile yayinlamak kurulu TV'lerin guncellemeyi atlamasina yol acar! Yeni semver ile calistirin: -Version 'x.y.z'"
 }
 
 Write-Host "[5/6] Canli sunucu dizinine ($WebRoot) sifir-kesinti asamali dagitim yapiliyor..." -ForegroundColor Cyan

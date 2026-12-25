@@ -1627,4 +1627,81 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
             delete window.KurmatikAndroidUpdater;
         }
     });
+
+    it('Android TV APK güncelleyici aktif % ilerleme akarken 45sn bekçisini uzatır; olay akışı tamamen kesilirse Denetleniyor kilidini çözer', async () => {
+        vi.useFakeTimers();
+        const checkApkMock = vi.fn(() => {
+            window.dispatchEvent(new CustomEvent('kurmatik-apk-updater', {
+                detail: {
+                    state: 'checking',
+                    version: '1.3.41',
+                    currentVersion: '1.3.41',
+                    percent: 0,
+                },
+            }));
+        });
+
+        window.KurmatikAndroidUpdater = {
+            getAppInfoJson: () => JSON.stringify({ versionName: '1.3.41', versionCode: 45, canInstall: true }),
+            getUpdaterStatusJson: () => JSON.stringify({ state: 'idle', currentVersion: '1.3.41' }),
+            checkForUpdates: checkApkMock,
+            installDownloadedUpdate: vi.fn().mockReturnValue(true),
+        };
+
+        try {
+            const refreshAllDataMock = vi.fn().mockResolvedValue(undefined);
+            const ctx = createMockContext({
+                currentUser: {
+                    id: 'member-1',
+                    name: 'Furkan Afşar',
+                    username: 'afsar45',
+                    password: '',
+                    role: 'Üye',
+                    status: 'Aktif',
+                    shopName: 'AFŞAR SARRAFİYE',
+                },
+                refreshAllData: refreshAllDataMock,
+            });
+
+            renderWithProviders(<UserPanel />, ctx);
+
+            const updateBtn = screen.getByRole('button', { name: /Güncellemeleri Al/i }) as HTMLButtonElement;
+            await act(async () => {
+                fireEvent.click(updateBtn);
+            });
+
+            expect(checkApkMock).toHaveBeenCalledWith(false);
+            expect(updateBtn.textContent).toContain('Denetleniyor...');
+            expect(updateBtn.disabled).toBe(true);
+
+            // 1. Yavaş Wi-Fi üzerinde 30. ve 60. saniyelerde % ilerleme olayları gelmeye devam ederse
+            // bekçi sıfırlanır ve indirme 45. saniyede erken kesilmez!
+            await act(async () => {
+                vi.advanceTimersByTime(30_000);
+                window.dispatchEvent(new CustomEvent('kurmatik-apk-updater', {
+                    detail: { state: 'downloading', version: '1.3.42', percent: 40 },
+                }));
+            });
+            expect(updateBtn.textContent).toContain('İndiriliyor %40...');
+            expect(updateBtn.disabled).toBe(true);
+
+            await act(async () => {
+                vi.advanceTimersByTime(30_000);
+            });
+            // İlk tıklamadan 60 sn geçti ama son %40 olayından yalnızca 30 sn geçtiği için hala aktif
+            expect(updateBtn.textContent).toContain('İndiriliyor %40...');
+            expect(updateBtn.disabled).toBe(true);
+
+            // 2. Olay akışı 45 sn boyunca tamamen kesilirse (köprü/ağ takılması) 'Denetleniyor/İndiriliyor'
+            // sonsuza dek kilitli kalmaz; 'Güncellemeleri Al' düğmesi yeniden etkinleşir!
+            await act(async () => {
+                vi.advanceTimersByTime(16_000);
+            });
+            expect(updateBtn.textContent).toContain('Güncellemeleri Al');
+            expect(updateBtn.disabled).toBe(false);
+        } finally {
+            vi.useRealTimers();
+            delete window.KurmatikAndroidUpdater;
+        }
+    });
 });
