@@ -361,55 +361,168 @@ export function syncShowcaseSnapshotToNativeShield(
     }, 400);
 }
 
+interface InternalPhoenixSocket {
+    channels?: unknown[];
+    sendBuffer?: unknown[];
+    remove?: (phxChannel: unknown) => void;
+    off?: (refs: unknown[]) => void;
+    isConnected?: () => boolean;
+}
+
+interface InternalPhoenixChannel {
+    stateChangeRefs?: unknown[];
+    socket?: InternalPhoenixSocket;
+    teardown?: () => void;
+}
+
+interface InternalRealtimeClient {
+    channels?: RealtimeChannel[];
+    _remove?: (ch: RealtimeChannel) => void;
+    socketAdapter?: {
+        getSocket?: () => InternalPhoenixSocket | undefined;
+    };
+}
+
+interface InternalRealtimeChannel {
+    topic?: string;
+    bindings?: Record<string, unknown>;
+    socket?: InternalRealtimeClient;
+    channelAdapter?: {
+        getChannel?: () => InternalPhoenixChannel | undefined;
+    };
+    teardown?: () => void;
+}
+
 /**
- * @supabase/realtime-js'te çevrimdışı kopma anında removeChannel() 'timed out' döndüğünde
- * channel.teardown() çağrılmadığı için kanalın this.channels dizisinde asılı kalıp her yeniden
- * bağlanmada mükerrer .on() dinleyicileri biriktirmesi (7/24 bellek sızıntısı) hatasını kökten kapatır!
+ * Tek bir RealtimeChannel örneğini hem RealtimeClient.channels hem de alt katmandaki
+ * @supabase/phoenix Socket (channels + stateChangeCallbacks + çevrimdışı sendBuffer)
+ * dizilerinden eksiksiz tahliye eder.
+ *
+ * KRİTİK NEDEN: channel.teardown() tek başına phoenixChannel.bindings dizisini sıfırladığı
+ * için _onClose kancası tetiklenmez, kanal RealtimeClient.channels içinde joinedOnce=true
+ * olarak asılı kalır ve bir sonraki supabase.channel(topic).subscribe() çağrısı
+ * "tried to join multiple times" hatasıyla çöker! Bu fonksiyon o kör noktayı kökten kapatır.
  */
-export async function safeDisposeRealtimeChannel(
-    client: Pick<SupabaseClient, 'removeChannel'> & { getChannels?: () => RealtimeChannel[] },
-    channel: RealtimeChannel | null,
-    topicName?: string
-): Promise<void> {
-    const forceTeardown = (ch: RealtimeChannel) => {
+export function forceEvictRealtimeChannelInstance(
+    client: { realtime?: InternalRealtimeClient; getChannels?: () => RealtimeChannel[] },
+    ch: RealtimeChannel
+): void {
+    const internalCh = ch as unknown as InternalRealtimeChannel;
+    const rtClient: InternalRealtimeClient | undefined = internalCh.socket ?? client.realtime;
+    const phxChannel = internalCh.channelAdapter?.getChannel?.();
+    const phxSocket = phxChannel?.socket ?? rtClient?.socketAdapter?.getSocket?.();
+
+    try {
+        internalCh.teardown?.();
+    } catch {
+        // ignore
+    }
+
+    try {
+        if (internalCh.bindings && typeof internalCh.bindings === 'object') {
+            internalCh.bindings = {};
+        }
+    } catch {
+        // ignore
+    }
+
+    if (phxSocket && phxChannel) {
         try {
-            (ch as unknown as { teardown?: () => void }).teardown?.();
+            if (typeof phxSocket.remove === 'function') {
+                phxSocket.remove(phxChannel);
+            } else {
+                if (typeof phxSocket.off === 'function' && Array.isArray(phxChannel.stateChangeRefs)) {
+                    phxSocket.off(phxChannel.stateChangeRefs);
+                }
+                if (Array.isArray(phxSocket.channels)) {
+                    phxSocket.channels = phxSocket.channels.filter((c) => c !== phxChannel);
+                }
+            }
         } catch {
             // ignore
         }
-    };
-
-    if (channel) {
-        let rmTimer: ReturnType<typeof setTimeout> | null = null;
-        try {
-            await Promise.race([
-                Promise.resolve(client.removeChannel(channel)).catch(() => {}),
-                new Promise<void>((resolve) => {
-                    rmTimer = setTimeout(resolve, 4_000);
-                }),
-            ]);
-        } finally {
-            if (rmTimer) clearTimeout(rmTimer);
-        }
-        forceTeardown(channel);
     }
 
-    if (topicName && typeof client.getChannels === 'function') {
-        const expectedRealtimeTopic = topicName.startsWith('realtime:') ? topicName : `realtime:${topicName}`;
-        const lingering = client.getChannels().filter(
-            (c) => (c as unknown as { topic?: string })?.topic === expectedRealtimeTopic
-        );
-        for (const stale of lingering) {
+    // Gece 12 saatlik modem kapanışında phoenixSocket.sendBuffer içinde biriken bayat leave/push çerçevelerini temizle
+    if (phxSocket && Array.isArray(phxSocket.sendBuffer) && phxSocket.sendBuffer.length > 0) {
+        try {
+            if (typeof phxSocket.isConnected === 'function' && !phxSocket.isConnected()) {
+                phxSocket.sendBuffer.length = 0;
+            }
+        } catch {
+            // ignore
+        }
+    }
+
+    if (rtClient) {
+        try {
+            rtClient._remove?.(ch);
+        } catch {
+            // ignore
+        }
+        try {
+            if (Array.isArray(rtClient.channels)) {
+                const idx = rtClient.channels.indexOf(ch);
+                if (idx !== -1) {
+                    rtClient.channels.splice(idx, 1);
+                }
+            }
+        } catch {
+            // ignore
+        }
+    }
+}
+
+export function forceEvictTopicChannels(
+    client: { realtime?: InternalRealtimeClient; getChannels?: () => RealtimeChannel[] },
+    topicName: string
+): void {
+    if (!topicName || typeof client.getChannels !== 'function') return;
+    const expectedRealtimeTopic = topicName.startsWith('realtime:') ? topicName : `realtime:${topicName}`;
+    const snapshot = [...client.getChannels()];
+    for (const candidate of snapshot) {
+        const cTopic = (candidate as unknown as InternalRealtimeChannel)?.topic;
+        if (cTopic === expectedRealtimeTopic || cTopic === topicName) {
+            forceEvictRealtimeChannelInstance(client, candidate);
+        }
+    }
+}
+
+/**
+ * @supabase/realtime-js'te çevrimdışı kopma anında removeChannel() 'timed out' döndüğünde
+ * kanalın RealtimeClient.channels ve Phoenix.Socket.channels dizilerinde joinedOnce=true olarak
+ * asılı kalıp bir sonraki yeniden bağlanmada "tried to join multiple times" çökmesine veya
+ * dinleyici/sendBuffer sızıntısına yol açmasını kökten kapatır!
+ */
+export async function safeDisposeRealtimeChannel(
+    client: Pick<SupabaseClient, 'removeChannel'> & {
+        realtime?: InternalRealtimeClient;
+        getChannels?: () => RealtimeChannel[];
+    },
+    channel: RealtimeChannel | null,
+    topicName?: string
+): Promise<void> {
+    const isBrowserOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+
+    if (channel) {
+        if (!isBrowserOffline) {
+            let rmTimer: ReturnType<typeof setTimeout> | null = null;
             try {
                 await Promise.race([
-                    Promise.resolve(client.removeChannel(stale)).catch(() => {}),
-                    new Promise<void>((r) => setTimeout(r, 1_000)),
+                    Promise.resolve(client.removeChannel(channel)).catch(() => {}),
+                    new Promise<void>((resolve) => {
+                        rmTimer = setTimeout(resolve, 2_500);
+                    }),
                 ]);
-            } catch {
-                // ignore
+            } finally {
+                if (rmTimer) clearTimeout(rmTimer);
             }
-            forceTeardown(stale);
         }
+        forceEvictRealtimeChannelInstance(client, channel);
+    }
+
+    if (topicName) {
+        forceEvictTopicChannels(client, topicName);
     }
 }
 

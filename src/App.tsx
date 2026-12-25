@@ -50,8 +50,33 @@ const ProtectedRoute = ({ children, roles }: { children: React.ReactElement; rol
 
   if (isAuthChecking) {
     return (
-      <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#0d1225', color: '#D4A731' }}>
-        Oturum kontrol ediliyor...
+      <div style={{
+        minHeight: '100vh',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        background: 'linear-gradient(180deg, #0d1225 0%, #0a0e1a 100%)',
+        padding: '24px',
+      }}>
+        <div style={{
+          background: '#131B33',
+          border: '2px solid #D4A731',
+          borderRadius: '16px',
+          padding: '28px 38px',
+          textAlign: 'center',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          gap: '10px',
+          minWidth: '280px',
+        }}>
+          <div style={{ fontSize: '22px', fontWeight: 900, color: '#F5D56E', letterSpacing: '1.5px', fontFamily: 'var(--font-serif)' }}>
+            KURMATİK
+          </div>
+          <div style={{ fontSize: '14px', fontWeight: 700, color: '#F8FAFC' }}>
+            Oturum kontrol ediliyor...
+          </div>
+        </div>
       </div>
     );
   }

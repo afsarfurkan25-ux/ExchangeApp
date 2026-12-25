@@ -2,6 +2,7 @@
 import { useExchange } from '../../hooks/useExchange';
 import { supabase } from '../../supabaseClient';
 import { getSyncedNowMs } from '../../utils/turkeyClock';
+import { forceEvictTopicChannels, safeDisposeRealtimeChannel } from '../../utils/tvBlackbox';
 import DOMPurify from 'dompurify';
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -149,6 +150,7 @@ const UserTracking: React.FC = () => {
         supabase.from('user_presence').select('*').then(({ data }) => {
             if (data) setPresenceList(data as PresenceRow[]);
         });
+        forceEvictTopicChannels(supabase, 'ut-presence');
         const ch = supabase.channel('ut-presence')
             .on('postgres_changes', { event: '*', schema: 'public', table: 'user_presence' }, (payload) => {
                 if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
@@ -165,7 +167,7 @@ const UserTracking: React.FC = () => {
                 }
             })
             .subscribe();
-        return () => { supabase.removeChannel(ch); };
+        return () => { void safeDisposeRealtimeChannel(supabase, ch, 'ut-presence'); };
     }, []);
 
     // Heartbeat countdown & pure timestamp state

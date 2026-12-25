@@ -28,6 +28,7 @@ import { offlineCache } from '../utils/offlineCache';
 import { recordServerEpochSample } from '../utils/turkeyClock';
 import { initAudioUnlockListeners, playPriceUpdateChime, claimNewBatchNotification, markBatchChimeSeenSilently } from '../utils/soundChime';
 import {
+    forceEvictTopicChannels,
     recordBlackboxEvent,
     safeDisposeRealtimeChannel,
     syncShowcaseSnapshotToNativeShield,
@@ -446,6 +447,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
     const [isOffline, setIsOffline] = useState(!navigator.onLine);
     const [fetchFailed, setFetchFailed] = useState(false);
     const [isAuthChecking, setIsAuthChecking] = useState(true);
+    const [hasHydratedRealRates, setHasHydratedRealRates] = useState(false);
     const settingsRef = useRef<Settings>(defaultSettings);
     const ratesRef = useRef<Rate[]>(defaultRates);
     const tickerItemsRef = useRef<TickerItem[]>(defaultTickerItems);
@@ -571,11 +573,13 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         return nextDisplay;
     }, [currentUser, rates, memberPreferences, liveMarketRates, settings.isApiMode]);
 
-    // Android TV Yerel Vitrin Kalkanını (NativeShowcaseShieldView) her zaman son geçerli kurlarla güncel tut:
-    // WebView herhangi bir nedenle yeniden oluşturulurken ekranda 1 ms bile boşluk / fiyat kaybı oluşmaz!
+    // Android TV Yerel Vitrin Kalkanını (NativeShowcaseShieldView) YALNIZCA önbellek veya sunucudan
+    // doğrulanmış gerçek kurlar yüklendikten sonra güncel tut; soğuk açılıştaki kod içi varsayılan
+    // (defaultRates = 3076.00) yer tutucu verilerin kuyumcunun gerçek kayıtlı kurlarını ezmesini kesin engeller!
     useEffect(() => {
+        if (!hasHydratedRealRates) return;
         syncShowcaseSnapshotToNativeShield(displayRates, displaySettings, liveRates);
-    }, [displayRates, displaySettings, liveRates]);
+    }, [hasHydratedRealRates, displayRates, displaySettings, liveRates]);
 
     // İlk açılışta veritabanındaki eski manuel batch kimliğini sessizce kaydet ki sayfa yenilemede eski kur için zil çalmasın
     const initialRatesSeededRef = useRef(false);
@@ -949,6 +953,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     }
                 }
 
+                setHasHydratedRealRates(true);
                 const didRatesChange = !areRateListsEqual(ratesRef.current, mapped);
                 if (didRatesChange) {
                     ratesRef.current = mapped;
@@ -1260,6 +1265,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     if (validCachedRates.length > 0) {
                         ratesRef.current = validCachedRates;
                         setRates(validCachedRates);
+                        setHasHydratedRealRates(true);
                     }
                 }
                 if (cached.tickerItems !== undefined) {
@@ -1348,19 +1354,9 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
 
         // Tüm istemcilerin aynı 'exchange-core' konusunu dinlemesini sağla (STRESS-07: live_rates bellek içi birleştirme + 350ms debounce)
         const createCoreChannel = () => {
-            // Eğer önceki kanal ağ zaman aşımı nedeniyle RealtimeClient.channels dizisinde asılı kaldıysa
-            // teardown() ile zorla sök ki aynı nesne üzerine mükerrer .on() dinleyicisi birikmesin!
-            if (typeof (supabase as unknown as { getChannels?: () => RealtimeChannel[] }).getChannels === 'function') {
-                const existing = (supabase as unknown as { getChannels: () => RealtimeChannel[] }).getChannels()
-                    .filter((c) => (c as unknown as { topic?: string })?.topic === 'realtime:exchange-core');
-                for (const stale of existing) {
-                    try {
-                        (stale as unknown as { teardown?: () => void }).teardown?.();
-                    } catch {
-                        // ignore
-                    }
-                }
-            }
+            // Önceki kanal ağ zaman aşımı nedeniyle RealtimeClient.channels veya Phoenix.Socket.channels
+            // dizisinde joinedOnce=true olarak asılı kaldıysa eksiksiz tahliye et ("tried to join multiple times" çökmesini sıfırlar!)
+            forceEvictTopicChannels(supabase, 'exchange-core');
 
             const ch = supabase.channel('exchange-core')
                 .on('postgres_changes', { event: '*', schema: 'public', table: 'settings' }, () => scheduleDebouncedCoreRefresh('settings', 150))
@@ -1496,14 +1492,22 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     const jitter = Math.floor(Math.random() * 3000);
                     reconnectAttempt += 1;
                     nextReconnectAfterMs = Date.now() + stepDelay + jitter;
-                    createCoreChannel();
+                    try {
+                        createCoreChannel();
+                    } catch (err) {
+                        recordBlackboxEvent('REALTIME_CREATE_ERR', err);
+                    }
                 }
             } finally {
                 reconnecting = false;
             }
         };
 
-        createCoreChannel();
+        try {
+            createCoreChannel();
+        } catch (err) {
+            recordBlackboxEvent('REALTIME_CREATE_ERR', err);
+        }
 
         // 7/24 TV Stabilizasyonu (Madde 1 & Madde 4):
         // - Alt bant HAS & ONS kotası + emniyet doğrulama sorgusu 3 sn / 60 sn yerine TAM SAAT BAŞINDA (her 1 saatte bir) çalışır.
@@ -1544,7 +1548,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 ]).catch(() => {});
             }
             if (Date.now() >= nextReconnectAfterMs) {
-                reconnectCoreChannel();
+                void reconnectCoreChannel().catch(() => {});
             }
         }, 15_000);
 
@@ -1562,7 +1566,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             refreshCore();
             if (!realtimeOk.current) {
                 pollTicks = 0;
-                reconnectCoreChannel();
+                void reconnectCoreChannel().catch(() => {});
             }
         };
         window.addEventListener('online', handleNetworkOnline);
@@ -1794,6 +1798,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             const nowIso = new Date().toISOString();
             ratesRef.current = safeRates;
             setRates(safeRates);
+            setHasHydratedRealRates(true);
             setLastUpdated(new Date(nowIso));
             await offlineCache.saveCore('rates', safeRates);
             await offlineCache.saveCore('lastSyncedAt', nowIso);

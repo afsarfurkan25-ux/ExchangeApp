@@ -18,6 +18,8 @@ import HistoryPanel from '../Admin/HistoryPanel';
 import { WidgetErrorBoundary } from '../Shared/ErrorBoundary';
 import { useTvNavigation } from '../../hooks/useTvNavigation';
 import { recordServerEpochSample, resetServerClockOffsetForTests } from '../../utils/turkeyClock';
+import { offlineCache } from '../../utils/offlineCache';
+import { resetBlackboxStateForTests } from '../../utils/tvBlackbox';
 
 // Supabase ağ isteklerini izole et (gerçek veritabanına dokunmadan çökmezlik ve güvenlik testi)
 const mockRpc = vi.fn();
@@ -1483,5 +1485,75 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
         expect(clockFaceSvgs[0].querySelector('#kurmatikClockFace')).not.toBeNull();
         expect(clockFaceSvgs[1].querySelector('#kurmatikClockFace')).toBeNull();
         expect(clockFaceSvgs[1].querySelectorAll('line').length).toBe(3);
+    });
+
+    it('Android TV soğuk/çevrimdışı açılışta kod içi yer tutucu defaultRates (3076 TL) verisini NativeShowcaseShieldView önbelleğine ASLA yazmaz; yalnızca gerçek kurlar geldiğinde senkronlar', async () => {
+        await offlineCache.clearAll();
+        resetBlackboxStateForTests();
+        const syncShieldSpy = vi.fn();
+        window.KurmatikAndroidUpdater = {
+            getAppInfoJson: () => '{}',
+            getUpdaterStatusJson: () => '{"state":"idle"}',
+            checkForUpdates: vi.fn(),
+            installDownloadedUpdate: vi.fn().mockReturnValue(true),
+            syncNativeShowcaseSnapshot: syncShieldSpy,
+        };
+
+        try {
+            // 1. Soğuk açılışta sunucu henüz yanıt vermemiş / boş dönmüş olsun -> yalnızca kod içi defaultRates (3076.00) bellekte var
+            mockRatesRows.current = [];
+            const box = { ctx: null as ExchangeContextType | null };
+            const ShieldProbe: React.FC = () => {
+                const ctx = useExchange();
+                React.useEffect(() => {
+                    box.ctx = ctx;
+                }, [ctx]);
+                return <div data-testid="shield-rate">{ctx.displayRates[0]?.buy}</div>;
+            };
+
+            render(
+                <ExchangeProvider>
+                    <ShieldProbe />
+                </ExchangeProvider>
+            );
+
+            await act(async () => {
+                await new Promise((r) => setTimeout(r, 600));
+            });
+            // Yerel Android kalkanındaki kayıtlı kuyumcu kurları sahte 3076 TL ile KESİNLİKLE ezilmemeli!
+            expect(syncShieldSpy).not.toHaveBeenCalled();
+
+            // 2. Gerçek 2026 kurları (6150.00 / 6250.00) sunucudan geldiğinde ise 400ms birleştirmeyle yerel kalkana yazılmalı!
+            mockRatesRows.current = [
+                {
+                    id: 1,
+                    name: '24 Ayar (Has) Gram',
+                    buy: '6150.00',
+                    sell: '6250.00',
+                    type: 'gold',
+                    is_visible: true,
+                    is_stale: false,
+                    order_index: 1,
+                },
+            ];
+            await act(async () => {
+                await box.ctx!.refreshAllData();
+            });
+            await waitFor(() => {
+                expect(syncShieldSpy).toHaveBeenCalledTimes(1);
+            });
+            const payload = JSON.parse(syncShieldSpy.mock.calls[0][0] as string) as {
+                rates: Array<{ name: string; buy: string; sell: string }>;
+            };
+            expect(payload.rates[0]).toEqual({
+                name: '24 Ayar (Has) Gram',
+                buy: '6.150',
+                sell: '6.250',
+            });
+        } finally {
+            mockRatesRows.current = null;
+            resetBlackboxStateForTests();
+            delete window.KurmatikAndroidUpdater;
+        }
     });
 });

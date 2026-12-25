@@ -10,10 +10,11 @@ import BottomBar from '../Display/BottomBar';
 import Ticker from '../Display/Ticker';
 import { WidgetErrorBoundary } from '../Shared/ErrorBoundary';
 import { TvDiagnosticsModal } from '../Shared/TvDiagnosticsPanel';
-import type { RealtimeChannel } from '@supabase/supabase-js';
+import { RealtimeClient, type RealtimeChannel } from '@supabase/realtime-js';
 import {
     MAX_BLACKBOX_EVENTS,
     clearBlackboxDiagnostics,
+    forceEvictTopicChannels,
     getDiagnosticsReport,
     installGlobalBlackboxListeners,
     recordBlackboxEvent,
@@ -307,35 +308,85 @@ describe('7/24 (168 Saat = 7 Gün) TV Vitrin Sıfır-Yenileme ve Dayanıklılık
         }
     });
 
-    it('24 saatlik (200x) Wi-Fi kopma ve removeChannel zaman aşımı fırtınasında safeDisposeRealtimeChannel asılı kanalları teardown() ile temizler (0 kanal/dinleyici sızıntısı)', async () => {
-        const activePool: Array<{ topic: string; tornDown: boolean; teardown: () => void }> = [];
+    it('24 saatlik (200x) Wi-Fi kopma ve removeChannel zaman aşımı fırtınasında GERÇEK @supabase/realtime-js + Phoenix kanallarını joinedOnce çökmesi ve dinleyici/sendBuffer sızıntısı olmadan tahliye eder', async () => {
+        class OfflineSimWebSocket {
+            public readyState = 0; // CONNECTING -> çevrimdışı kopma simülasyonu
+            public binaryType = 'arraybuffer';
+            public onopen: (() => void) | null = null;
+            public onclose: (() => void) | null = null;
+            public onerror: (() => void) | null = null;
+            public onmessage: ((ev: unknown) => void) | null = null;
+            public send(): void {}
+            public close(): void {
+                this.readyState = 3;
+            }
+        }
+
+        const realRt = new RealtimeClient('wss://127.0.0.1:1/realtime/v1', {
+            params: { apikey: 'test-anon-key' },
+            transport: OfflineSimWebSocket as unknown as typeof WebSocket,
+            timeout: 25,
+        });
+
+        const clientWrapper = {
+            realtime: realRt as unknown as never,
+            getChannels: () => realRt.getChannels(),
+            // Çevrimdışı kopmada Supabase removeChannel 'timed out' döner ve kanalı havuzda joinedOnce=true bırakır
+            removeChannel: vi.fn().mockResolvedValue('timed out' as const),
+        };
+
+        const phxSocket = (realRt as unknown as {
+            socketAdapter: {
+                getSocket: () => {
+                    channels: unknown[];
+                    sendBuffer: unknown[];
+                    stateChangeCallbacks: { open: unknown[]; close: unknown[]; error: unknown[]; message: unknown[] };
+                };
+            };
+        }).socketAdapter.getSocket();
+
+        let previousInstance: RealtimeChannel | null = null;
+        let baselineOpenCallbacks = -1;
 
         for (let cycle = 0; cycle < 200; cycle++) {
-            const fakeCh = {
-                topic: 'realtime:exchange-core',
-                tornDown: false,
-                teardown() {
-                    this.tornDown = true;
-                    const idx = activePool.indexOf(this);
-                    if (idx !== -1) activePool.splice(idx, 1);
-                },
-            };
-            activePool.push(fakeCh);
+            forceEvictTopicChannels(clientWrapper, 'exchange-core');
+            const ch = realRt
+                .channel('exchange-core')
+                .on('postgres_changes', { event: '*', schema: 'public', table: 'rates' }, () => {})
+                .on('broadcast', { event: 'data-update' }, () => {});
 
-            // Supabase removeChannel çevrimdışı kopmada 'timed out' döner ve kendisi teardown() ÇAĞIRMAZ
-            const fakeClient = {
-                removeChannel: vi.fn().mockResolvedValue('timed out'),
-                getChannels: () => activePool as unknown as RealtimeChannel[],
-            };
+            // Eski sahte teardown() hatasında 2. döngüden itibaren "tried to join multiple times" fırlatıyordu!
+            expect(() => ch.subscribe()).not.toThrow();
+            if (previousInstance) {
+                expect(ch).not.toBe(previousInstance);
+            }
+            previousInstance = ch;
 
-            await safeDisposeRealtimeChannel(
-                fakeClient,
-                fakeCh as unknown as RealtimeChannel,
-                'exchange-core'
-            );
-            expect(fakeCh.tornDown).toBe(true);
-            expect(activePool.length).toBe(0);
+            // Phoenix katmanında hem postgres_changes hem broadcast dinleyicisi eksiksiz bağlı olmalı (0 kayıp, 0 birikme!)
+            const internalPhxCh = (ch as unknown as {
+                channelAdapter: { getChannel: () => { bindings: Array<{ event: string }> } };
+                bindings: { broadcast?: unknown[]; postgres_changes?: unknown[] };
+            });
+            expect(internalPhxCh.bindings.broadcast?.length).toBe(1);
+            expect(internalPhxCh.bindings.postgres_changes?.length).toBe(1);
+            expect(
+                internalPhxCh.channelAdapter.getChannel().bindings.filter((b) => b.event === 'postgres_changes').length
+            ).toBe(1);
+
+            if (baselineOpenCallbacks === -1) {
+                baselineOpenCallbacks = phxSocket.stateChangeCallbacks.open.length;
+            }
+
+            await safeDisposeRealtimeChannel(clientWrapper, ch, 'exchange-core');
+
+            expect(realRt.getChannels().length).toBe(0);
+            expect(phxSocket.channels.length).toBe(0);
+            expect(phxSocket.sendBuffer.length).toBe(0);
+            // Socket bağlantı dinleyicileri 200 döngü sonunda asla büyümemeli!
+            expect(phxSocket.stateChangeCallbacks.open.length).toBeLessThanOrEqual(baselineOpenCallbacks);
         }
+
+        await realRt.disconnect();
     });
 
     it('24 saatlik 500 çökme/bellek/ağ olay fırtınasında Kara Kutu halkası 60 kaydı asla aşmaz, gizli jetonları maskeler ve TV Tanı Penceresinde donanım sağlığını gösterir', () => {

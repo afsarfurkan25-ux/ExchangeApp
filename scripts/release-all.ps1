@@ -87,6 +87,8 @@ if ($env:JAVA_HOME) {
 
 Push-Location (Join-Path $RootDir "android")
 try {
+    .\gradlew.bat testReleaseUnitTest
+    if ($LASTEXITCODE -ne 0) { throw "Gradle testReleaseUnitTest basarisiz oldu!" }
     .\gradlew.bat assembleRelease
     if ($LASTEXITCODE -ne 0) { throw "Gradle assembleRelease basarisiz oldu!" }
 } finally {

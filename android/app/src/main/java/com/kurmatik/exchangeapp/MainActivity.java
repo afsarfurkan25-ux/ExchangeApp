@@ -78,7 +78,9 @@ public class MainActivity extends BridgeActivity {
     private static final long HEARTBEAT_CALLBACK_TIMEOUT_MS = 8_000L;
     private static final long BACK_EXIT_CONFIRM_WINDOW_MS = 2_500L;
     private static final long BACKOFF_RESET_UPTIME_MS = 300_000L; // Yalnızca bekleme süresini yumuşatır; toplam çökme sayacını ASLA sıfırlamaz!
-    private static final int MAX_PRE_HANDOFF_PIXEL_RETRIES = 12;
+    private static final long SURFACE_REBUILD_COOLDOWN_MS = 600_000L; // Ardışık 3 yüzey onarımına rağmen ROM okuma hatası sürerse sonsuz döngüyü önler
+    private static final long DREAM_FOREGROUND_GRACE_MS = 15_000L; // DreamService onStop tetikledikten hemen sonra gelen yayını yakalar
+    private static final int MAX_PRE_HANDOFF_PIXEL_RETRIES = 20;
     private static final long[] CRASH_BACKOFF_MS = {250L, 800L, 2_000L, 4_000L};
     private static final long[] DOM_READY_POLL_STEPS_MS = {80L, 180L, 400L, 850L, 1_600L, 2_800L};
 
@@ -112,6 +114,10 @@ public class MainActivity extends BridgeActivity {
     private int emptyDomStrikeCount = 0;
     private int surfaceAnomalyStrikeCount = 0;
     private int preHandoffVerifyAttempt = 0;
+    private int preHandoffRecoveryStreak = 0;
+    private int consecutiveSurfaceRecoveries = 0;
+    private long surfaceRebuildCooldownUntilMs = 0L;
+    private long lastForegroundActiveElapsedMs = 0L;
     private int domReadyPollStep = 0;
     private long lastRootBackPressElapsedMs = 0L;
 
@@ -174,6 +180,7 @@ public class MainActivity extends BridgeActivity {
                 if (!isNativeShieldVisible()) return;
 
                 if (result.isHealthy()) {
+                    preHandoffRecoveryStreak = 0;
                     ensureBlackbox().updatePixelHealth("PRE_LIFT_" + result.summary);
                     completeVerifiedShieldLift();
                     return;
@@ -189,9 +196,19 @@ public class MainActivity extends BridgeActivity {
                 if (result.verdict == VisualSurfaceHealthDetector.Verdict.CAPTURE_ERROR) {
                     // Özel ROM'da yazılım tuvali boyutu alınamadıysa DOM doğrulamasıyla aç ve hemen Aşama 2 PixelCopy ile denetle
                     completeVerifiedShieldLift();
+                } else if (preHandoffRecoveryStreak >= 1
+                        && result.verdict == VisualSurfaceHealthDetector.Verdict.LOCKED_FLAT_UNPAINTED) {
+                    // 4K HARDWARE_GL (OOP-R) veya özel ROM WebView'larında GPU karoları yazılım Canvas'ına
+                    // çizilmeyebilir; 1 kez onarım denendikten sonra sonsuz 3 sn yıkım döngüsüne girmemek için
+                    // DOM yüksekliğini doğrulayıp Aşama 2 donanım PixelCopy denetimine devret!
+                    verifyDomAndLiftShieldOnPreHandoffFallback(wv, result.summary);
+                } else if (preHandoffRecoveryStreak >= 2) {
+                    // Üst üste 2 ön-teslim kurtarmasına rağmen yazılım tuvali okunamıyorsa sonsuz döngüyü kes
+                    verifyDomAndLiftShieldOnPreHandoffFallback(wv, "STREAK2_" + result.summary);
                 } else {
-                    // 12 deneme boyunca WebView yüzeyi tamamen beyaz/siyah/boş kilitli kaldıysa kalkanı ASLA kaldırma; güvenli modda onar!
-                    Log.e(TAG, "Aşama 1 ön-teslim yüzey kilidi tespit edildi: " + result.summary);
+                    preHandoffRecoveryStreak++;
+                    Log.e(TAG, "Aşama 1 ön-teslim yüzey kilidi tespit edildi (streak="
+                            + preHandoffRecoveryStreak + "): " + result.summary);
                     ensureBlackbox().incrementSurfaceLockCount();
                     ensureBlackbox().persistForceSafeSoftwareRaster(true);
                     ensureBlackbox().recordEvent("PRE_HANDOFF_SURFACE_LOCK", result.summary, activeSoftwareLayer);
@@ -211,7 +228,8 @@ public class MainActivity extends BridgeActivity {
     private final Runnable domHeartbeatTimeoutRunnable = new Runnable() {
         @Override
         public void run() {
-            if (isFinishing() || isDestroyed() || !isActivityStarted || !isDisplayInteractive()) return;
+            if (isFinishing() || isDestroyed() || !isActivityStarted || !isActivityResumed) return;
+            if (!hasWindowFocus() || !isDisplayInteractive()) return;
             emptyDomStrikeCount++;
             Log.w(TAG, "DOM kalp atışı 8 sn içinde yanıt vermedi (JS donması şüphesi, strike=" + emptyDomStrikeCount + ")");
             if (emptyDomStrikeCount >= 2) {
@@ -279,10 +297,21 @@ public class MainActivity extends BridgeActivity {
             if (intent == null || intent.getAction() == null || isFinishing() || isDestroyed()) return;
             String action = intent.getAction();
             if (Intent.ACTION_DREAMING_STARTED.equals(action)) {
-                // Android TV Ekran Koruyucu (DreamService / Ambient Mode) devreye girmeye çalışırsa pencere bayraklarını tazele
+                // DreamService tam ekran TYPE_DREAM penceresi açtığı anda onPause/onStop tetikleyebildiği için
+                // hem aktif durumu hem de son 15 sn içinde vitrinin ön planda olup olmadığını kontrol et!
+                long nowElapsed = SystemClock.elapsedRealtime();
+                boolean dreamInterruptedShowcase = isActivityStarted
+                        || (lastForegroundActiveElapsedMs > 0L
+                        && (nowElapsed - lastForegroundActiveElapsedMs) <= DREAM_FOREGROUND_GRACE_MS);
+                if (!dreamInterruptedShowcase) {
+                    return;
+                }
                 ensureBlackbox().recordEvent("DREAM_INTERCEPTED", "Android TV DreamService sinyali yakalandi; vitrin uyanik tutuluyor", activeSoftwareLayer);
+                pulseScreenWakeFromDream();
                 assertTvDisplayAndPowerShield();
-                if (isActivityStarted) {
+                boolean canReorder = isActivityStarted
+                        || (tvApkUpdater != null && tvApkUpdater.canAutoStartOnBoot());
+                if (canReorder) {
                     try {
                         Intent bringFront = new Intent(MainActivity.this, MainActivity.class);
                         bringFront.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP);
@@ -360,15 +389,47 @@ public class MainActivity extends BridgeActivity {
 
     public void setUserForceSafeRasterMode(boolean forceSoftware) {
         ensureBlackbox().persistForceSafeSoftwareRaster(forceSoftware);
-        ensureBlackbox().recordEvent(
-                "RASTER_MODE_TOGGLE",
-                "Kullanici cizim katmani tercihi: " + (forceSoftware ? "SAFE_SOFTWARE_1080P" : "HARDWARE_GL"),
-                forceSoftware
-        );
         WebView wv = getActiveWebView();
         if (wv != null) {
             configureWebViewSurface(wv);
             wv.invalidate();
+        } else {
+            activeSoftwareLayer = ensureBlackbox().shouldUseSafeSoftwareLayer();
+        }
+        ensureBlackbox().recordEvent(
+                "RASTER_MODE_TOGGLE",
+                "İstenen=" + (forceSoftware ? "SAFE_SOFTWARE_1080P" : "HARDWARE_GL")
+                        + ", Etkin=" + getActiveRasterModeLabel(),
+                activeSoftwareLayer
+        );
+    }
+
+    private void verifyDomAndLiftShieldOnPreHandoffFallback(final WebView wv, final String diagSummary) {
+        if (wv == null) return;
+        try {
+            wv.evaluateJavascript(
+                    "(function(){var r=document.getElementById('root');return (r&&r.childElementCount>0&&r.offsetHeight>80)?'ready':'empty';})()",
+                    domState -> {
+                        if (isFinishing() || isDestroyed() || !isActivityStarted || mainFrameErrorPending) return;
+                        if (domState != null && domState.contains("ready")) {
+                            ensureBlackbox().recordEvent(
+                                    "PRE_HANDOFF_DOM_FALLBACK",
+                                    "Yazilim tuvali kisiti (" + diagSummary + "); DOM hazir -> Asama 2 PixelCopy devraliyor",
+                                    activeSoftwareLayer
+                            );
+                            completeVerifiedShieldLift();
+                        } else {
+                            ensureBlackbox().recordEvent(
+                                    "PRE_HANDOFF_DOM_EMPTY",
+                                    "On-teslimde #root bos (" + diagSummary + ") -> yerel URL yeniden yukleniyor",
+                                    activeSoftwareLayer
+                            );
+                            wv.loadUrl(resolveLocalAppUrl());
+                        }
+                    }
+            );
+        } catch (Throwable t) {
+            completeVerifiedShieldLift();
         }
     }
 
@@ -637,6 +698,8 @@ public class MainActivity extends BridgeActivity {
 
     @SuppressLint("SetJavaScriptEnabled")
     private void configureWebViewSettings(WebView webView) {
+        webView.setHorizontalScrollBarEnabled(false);
+        webView.setVerticalScrollBarEnabled(false);
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -698,42 +761,77 @@ public class MainActivity extends BridgeActivity {
             if (result.isHealthy() || result.verdict == VisualSurfaceHealthDetector.Verdict.CAPTURE_ERROR) {
                 if (result.isHealthy()) {
                     surfaceAnomalyStrikeCount = 0;
+                    consecutiveSurfaceRecoveries = 0;
                 }
                 return;
             }
 
-            // 1. DÜZ BEYAZ GL TAMPONU KİLİTLENMESİ: 0 ms gecikmeyle anında yerel vitrin kalkanını kaldır ve kurtar!
-            if (result.verdict == VisualSurfaceHealthDetector.Verdict.LOCKED_WHITE) {
-                surfaceAnomalyStrikeCount = 0;
-                lastCrashOrLockElapsedMs = SystemClock.elapsedRealtime();
-                ensureBlackbox().incrementSurfaceLockCount();
-                ensureBlackbox().persistForceSafeSoftwareRaster(true);
-                ensureBlackbox().recordEvent("SURFACE_ZOMBIE_LOCK", "Beyaz GL tampon kilidi: " + result.summary, activeSoftwareLayer);
-                showNativeShowcaseShield(0L);
-                recoverWebViewInPlace("SURFACE_LOCKED_WHITE");
+            long nowElapsed = SystemClock.elapsedRealtime();
+            if (nowElapsed < surfaceRebuildCooldownUntilMs) {
                 return;
             }
 
-            // 2. ZOMBİ SİYAH VEYA ÇİZİMSİZ YÜZEY: 1.2 sn arayla 2 ardışık örnekte doğrulanırsa kurtar!
-            surfaceAnomalyStrikeCount++;
-            Log.w(TAG, "Görsel yüzey anomalisi tespit edildi (strike=" + surfaceAnomalyStrikeCount + "): " + result.summary);
-            if (surfaceAnomalyStrikeCount == 1) {
-                watchdogHandler.removeCallbacks(postHandoffWindowSurfaceCheckRunnable);
-                watchdogHandler.postDelayed(postHandoffWindowSurfaceCheckRunnable, 1_200L);
-            } else {
-                surfaceAnomalyStrikeCount = 0;
-                lastCrashOrLockElapsedMs = SystemClock.elapsedRealtime();
-                ensureBlackbox().incrementSurfaceLockCount();
-                ensureBlackbox().persistForceSafeSoftwareRaster(true);
-                ensureBlackbox().recordEvent("SURFACE_ZOMBIE_LOCK", "Siyah/olu GPU yuzeyi: " + result.summary, activeSoftwareLayer);
-                showNativeShowcaseShield(0L);
-                recoverWebViewInPlace("SURFACE_" + result.verdict.name());
+            // LAYER_TYPE_SOFTWARE zaten aktifken PixelCopy siyah/düz döndüyse önce WebView iç çizimini doğrula
+            // (OEM HWComposer katman uyumsuzluğunda sağlıklı yazılım WebView'ını gereksiz yıkmayı engeller!)
+            if (activeSoftwareLayer && result.verdict != VisualSurfaceHealthDetector.Verdict.LOCKED_WHITE) {
+                ensureSurfaceDetector().inspectWebViewInternalDraw(wv, internalRes -> {
+                    if (isFinishing() || isDestroyed() || !isActivityStarted || !isActivityResumed) return;
+                    if (internalRes.isHealthy()) {
+                        surfaceAnomalyStrikeCount = 0;
+                        consecutiveSurfaceRecoveries = 0;
+                        ensureBlackbox().updatePixelHealth("SW_INTERNAL_" + internalRes.summary);
+                        return;
+                    }
+                    handleConfirmedSurfaceAnomalyStrike(result);
+                });
+                return;
             }
+
+            handleConfirmedSurfaceAnomalyStrike(result);
         });
     }
 
+    private void handleConfirmedSurfaceAnomalyStrike(VisualSurfaceHealthDetector.AnalysisResult result) {
+        surfaceAnomalyStrikeCount++;
+        long retryDelayMs = (result.verdict == VisualSurfaceHealthDetector.Verdict.LOCKED_WHITE) ? 350L : 1_200L;
+        Log.w(TAG, "Görsel yüzey anomalisi tespit edildi (strike=" + surfaceAnomalyStrikeCount + "): " + result.summary);
+        if (surfaceAnomalyStrikeCount == 1) {
+            watchdogHandler.removeCallbacks(postHandoffWindowSurfaceCheckRunnable);
+            watchdogHandler.postDelayed(postHandoffWindowSurfaceCheckRunnable, retryDelayMs);
+            return;
+        }
+
+        surfaceAnomalyStrikeCount = 0;
+        consecutiveSurfaceRecoveries++;
+        long nowElapsed = SystemClock.elapsedRealtime();
+        lastCrashOrLockElapsedMs = nowElapsed;
+        ensureBlackbox().incrementSurfaceLockCount();
+        ensureBlackbox().persistForceSafeSoftwareRaster(true);
+
+        if (consecutiveSurfaceRecoveries > 3 && activeSoftwareLayer) {
+            surfaceRebuildCooldownUntilMs = nowElapsed + SURFACE_REBUILD_COOLDOWN_MS;
+            ensureBlackbox().recordEvent(
+                    "SURFACE_REBUILD_COOLDOWN",
+                    "3 ardisik yuzey onarimi sonrasi 10dk soguma (ROM PixelCopy kisiti): " + result.summary,
+                    activeSoftwareLayer
+            );
+            return;
+        }
+
+        ensureBlackbox().recordEvent(
+                "SURFACE_ZOMBIE_LOCK",
+                (result.verdict == VisualSurfaceHealthDetector.Verdict.LOCKED_WHITE
+                        ? "Beyaz GL tampon kilidi: "
+                        : "Siyah/olu GPU yuzeyi: ") + result.summary,
+                activeSoftwareLayer
+        );
+        showNativeShowcaseShield(0L);
+        recoverWebViewInPlace("SURFACE_" + result.verdict.name());
+    }
+
     private void verifyDomHeartbeat() {
-        if (!isDisplayInteractive()) {
+        if (!isDisplayInteractive() || !isActivityResumed || !hasWindowFocus()) {
+            watchdogHandler.removeCallbacks(domHeartbeatTimeoutRunnable);
             return;
         }
         final WebView wv = getActiveWebView();
@@ -814,6 +912,7 @@ public class MainActivity extends BridgeActivity {
         long now = SystemClock.elapsedRealtime();
         if (now - lastRootBackPressElapsedMs <= BACK_EXIT_CONFIRM_WINDOW_MS) {
             lastRootBackPressElapsedMs = 0L;
+            lastForegroundActiveElapsedMs = 0L;
             finish();
         } else {
             lastRootBackPressElapsedMs = now;
@@ -848,6 +947,7 @@ public class MainActivity extends BridgeActivity {
     public void onResume() {
         super.onResume();
         isActivityResumed = true;
+        lastForegroundActiveElapsedMs = SystemClock.elapsedRealtime();
 
         assertTvDisplayAndPowerShield();
         applyImmersiveFullscreen();
@@ -872,7 +972,11 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onPause() {
+        if (isActivityResumed) {
+            lastForegroundActiveElapsedMs = SystemClock.elapsedRealtime();
+        }
         isActivityResumed = false;
+        watchdogHandler.removeCallbacks(domHeartbeatTimeoutRunnable);
         super.onPause();
         // TV üzerinde yarı saydam sistem bildirimleri (ses çubuğu, kumanda pili, Wi-Fi uyarısı, HDMI-CEC)
         // onPause() tetiklerken vitrin arkada %100 görünür kalır; WebView çizimi ve zamanlayıcıları durdurulmaz!
@@ -1135,6 +1239,12 @@ public class MainActivity extends BridgeActivity {
             View content = findViewById(android.R.id.content);
             if (content instanceof ViewGroup) {
                 parentGroup = (ViewGroup) content;
+                for (int i = parentGroup.getChildCount() - 1; i >= 0; i--) {
+                    View child = parentGroup.getChildAt(i);
+                    if (child != nativeShieldView) {
+                        parentGroup.removeViewAt(i);
+                    }
+                }
                 insertIndex = 0;
             }
         }
@@ -1165,7 +1275,25 @@ public class MainActivity extends BridgeActivity {
             Bridge oldBridge = this.bridge;
             boolean rebuiltFullBridge = false;
             try {
-                if (oldBridge != null) {
+                List<Class<? extends Plugin>> allPlugins = new ArrayList<>(initialPlugins);
+                try {
+                    PluginManager loader = new PluginManager(getAssets());
+                    allPlugins.addAll(loader.loadPluginClasses());
+                } catch (PluginLoadException ignored) {
+                }
+
+                // KRİTİK SIRA: Yalnızca freshBridge hatasız oluştuktan SONRA oldBridge kapatılır;
+                // aksi halde Google Play arka plan WebView güncellemesi sırasında create() hata fırlatırsa
+                // yedekteki oldBridge ölü HandlerThread ile kalırdı!
+                Bridge freshBridge = new Bridge.Builder(this)
+                        .addPlugins(allPlugins)
+                        .setConfig(config)
+                        .create();
+                this.bridge = freshBridge;
+                freshBridge.setWebViewClient(createSurvivalWebViewClient(freshBridge));
+                rebuiltFullBridge = true;
+
+                if (oldBridge != null && oldBridge != freshBridge) {
                     try {
                         oldBridge.onStop();
                     } catch (Throwable ignored) {
@@ -1175,20 +1303,20 @@ public class MainActivity extends BridgeActivity {
                     } catch (Throwable ignored) {
                     }
                 }
-                List<Class<? extends Plugin>> allPlugins = new ArrayList<>(initialPlugins);
-                try {
-                    PluginManager loader = new PluginManager(getAssets());
-                    allPlugins.addAll(loader.loadPluginClasses());
-                } catch (PluginLoadException ignored) {
-                }
 
-                Bridge freshBridge = new Bridge.Builder(this)
-                        .addPlugins(allPlugins)
-                        .setConfig(config)
-                        .create();
-                this.bridge = freshBridge;
-                freshBridge.setWebViewClient(createSurvivalWebViewClient(freshBridge));
-                rebuiltFullBridge = true;
+                if (isActivityStarted) {
+                    try {
+                        freshBridge.onStart();
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (isActivityResumed) {
+                    try {
+                        freshBridge.getApp().fireStatusChange(true);
+                        freshBridge.onResume();
+                    } catch (Throwable ignored) {
+                    }
+                }
             } catch (Throwable bridgeErr) {
                 Log.w(TAG, "Tam Bridge yeniden inşası yedeğe devredildi: " + bridgeErr.getMessage());
                 if (oldBridge != null) {
@@ -1277,6 +1405,22 @@ public class MainActivity extends BridgeActivity {
         }
         ensureCpuWakeLock();
         ensureHighPerfWifiLock();
+    }
+
+    @SuppressWarnings("deprecation")
+    private void pulseScreenWakeFromDream() {
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                PowerManager.WakeLock dreamBreaker = pm.newWakeLock(
+                        PowerManager.SCREEN_BRIGHT_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                        "Kurmatik::TvDreamBreaker"
+                );
+                dreamBreaker.setReferenceCounted(false);
+                dreamBreaker.acquire(3_000L);
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     private void ensureCpuWakeLock() {

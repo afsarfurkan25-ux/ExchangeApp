@@ -1,8 +1,9 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import type { ReactNode } from 'react';
+import type { RealtimeChannel } from '@supabase/supabase-js';
 import { supabase } from '../supabaseClient';
 import { useExchange } from '../hooks/useExchange';
-import { safeDisposeRealtimeChannel } from '../utils/tvBlackbox';
+import { forceEvictTopicChannels, safeDisposeRealtimeChannel } from '../utils/tvBlackbox';
 
 export type AnnouncementType = 'onemli' | 'uyari' | 'bilgi' | 'basari' | 'duyuru';
 
@@ -176,24 +177,64 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
             }
         };
 
-        const channel = supabase.channel('announcements_changes')
-            .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'announcements' }, handleNewAnnouncement)
-            .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'announcements' }, (payload) => {
-                const deletedId = payload.old?.id as string | undefined;
-                if (!deletedId) return;
-                setAnnouncements(prev => prev.filter(a => a.id !== deletedId));
-                setActiveToasts(prev => prev.filter(t => t.id !== deletedId));
-                setActiveFlash(prev => prev?.id === deletedId ? null : prev);
-            })
-            .subscribe();
+        let activeAnnChannel: RealtimeChannel | null = null;
+        let annSubscribed = false;
+        let unmounted = false;
+        let reconnectingAnn = false;
+
+        const createAnnouncementsChannel = () => {
+            forceEvictTopicChannels(supabase, 'announcements_changes');
+            const ch = supabase.channel('announcements_changes')
+                .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'announcements' }, handleNewAnnouncement)
+                .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'announcements' }, (payload) => {
+                    const deletedId = payload.old?.id as string | undefined;
+                    if (!deletedId) return;
+                    setAnnouncements(prev => prev.filter(a => a.id !== deletedId));
+                    setActiveToasts(prev => prev.filter(t => t.id !== deletedId));
+                    setActiveFlash(prev => prev?.id === deletedId ? null : prev);
+                })
+                .subscribe((status) => {
+                    annSubscribed = status === 'SUBSCRIBED';
+                });
+            activeAnnChannel = ch;
+            return ch;
+        };
+
+        const handleAnnOnline = async () => {
+            if (unmounted || annSubscribed || reconnectingAnn) return;
+            reconnectingAnn = true;
+            try {
+                const prev = activeAnnChannel;
+                activeAnnChannel = null;
+                await safeDisposeRealtimeChannel(supabase, prev, 'announcements_changes');
+                if (!unmounted) {
+                    createAnnouncementsChannel();
+                }
+            } catch {
+                // ignore
+            } finally {
+                reconnectingAnn = false;
+            }
+        };
+
+        try {
+            createAnnouncementsChannel();
+        } catch {
+            // ignore
+        }
+        window.addEventListener('online', handleAnnOnline);
 
         return () => {
+            unmounted = true;
+            window.removeEventListener('online', handleAnnOnline);
             timers.forEach(clearTimeout);
             timers.clear();
             setActiveFlash(null);
             setActiveToasts([]);
             setTriggerShake(false);
-            void safeDisposeRealtimeChannel(supabase, channel, 'announcements_changes');
+            const ch = activeAnnChannel;
+            activeAnnChannel = null;
+            void safeDisposeRealtimeChannel(supabase, ch, 'announcements_changes');
         };
     }, []);
 
@@ -249,7 +290,7 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
         };
     }, []);
 
-    const markAsRead = async (id: string) => {
+    const markAsRead = useCallback(async (id: string) => {
         if (!userId) return;
         setAnnouncements(prev => prev.map(a => a.id === id ? { ...a, is_read: true } : a));
 
@@ -263,9 +304,9 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
             console.error('markAsRead error:', error);
             setAnnouncements(prev => prev.map(a => a.id === id ? { ...a, is_read: false } : a));
         }
-    };
+    }, [userId]);
 
-    const markAllAsRead = async () => {
+    const markAllAsRead = useCallback(async () => {
         if (!userId) return;
         const unreadIds = announcements.filter(a => !a.is_read).map(a => a.id);
         if (unreadIds.length === 0) return;
@@ -286,9 +327,9 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
             const failedSet = new Set(unreadIds);
             setAnnouncements(prev => prev.map(a => failedSet.has(a.id) ? { ...a, is_read: false } : a));
         }
-    };
+    }, [userId, announcements]);
 
-    const deleteAnnouncement = async (id: string) => {
+    const deleteAnnouncement = useCallback(async (id: string) => {
         try {
             const { error } = await supabase.from('announcements').delete().eq('id', id);
             if (error) throw error;
@@ -300,9 +341,9 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
             console.error('Failed to delete announcement', err);
             return false;
         }
-    };
+    }, []);
 
-    const sendAnnouncement = async (data: Omit<Announcement, 'id' | 'created_at'>) => {
+    const sendAnnouncement = useCallback(async (data: Omit<Announcement, 'id' | 'created_at'>) => {
         try {
             const { error } = await supabase.from('announcements').insert([{
                 ...data,
@@ -315,25 +356,39 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
             console.error('Failed to send announcement', err);
             return false;
         }
-    };
+    }, [userName, userId, fetchAnnouncements]);
 
-    const hideFlash = () => setActiveFlash(null);
-    const removeToast = (id: string) => setActiveToasts(prev => prev.filter(t => t.id !== id));
+    const hideFlash = useCallback(() => setActiveFlash(null), []);
+    const removeToast = useCallback((id: string) => setActiveToasts(prev => prev.filter(t => t.id !== id)), []);
+
+    const providerValue = useMemo<NotificationContextProps>(() => ({
+        announcements,
+        unreadCount,
+        markAsRead,
+        markAllAsRead,
+        deleteAnnouncement,
+        sendAnnouncement,
+        activeFlash,
+        hideFlash,
+        activeToasts,
+        removeToast,
+        triggerShake,
+    }), [
+        announcements,
+        unreadCount,
+        markAsRead,
+        markAllAsRead,
+        deleteAnnouncement,
+        sendAnnouncement,
+        activeFlash,
+        hideFlash,
+        activeToasts,
+        removeToast,
+        triggerShake,
+    ]);
 
     return (
-        <NotificationContext.Provider value={{
-            announcements,
-            unreadCount,
-            markAsRead,
-            markAllAsRead,
-            deleteAnnouncement,
-            sendAnnouncement,
-            activeFlash,
-            hideFlash,
-            activeToasts,
-            removeToast,
-            triggerShake,
-        }}>
+        <NotificationContext.Provider value={providerValue}>
             {children}
         </NotificationContext.Provider>
     );

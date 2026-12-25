@@ -94,6 +94,30 @@ public class TvSurfaceAndBlackboxUnitTest {
     }
 
     @Test
+    public void detectsBrokenOemPixelCopySentinelAndZeroAlphaReadbacksWithoutMaskingRealBlackLock() {
+        int[] untouchedSentinel = new int[96 * 54];
+        Arrays.fill(untouchedSentinel, VisualSurfaceHealthDetector.SENTINEL_UNTOUCHED_PIXEL);
+        assertTrue(VisualSurfaceHealthDetector.isInvalidWindowReadback(untouchedSentinel, 96, 54));
+
+        int[] zeroAlphaRomReadback = new int[96 * 54];
+        Arrays.fill(zeroAlphaRomReadback, 0x00000000);
+        assertTrue(VisualSurfaceHealthDetector.isInvalidWindowReadback(zeroAlphaRomReadback, 96, 54));
+
+        // Gerçek opak siyah GL kilidi (0xFF000000) ve düz beyaz GL tamponu (0xFFFFFFFF) geçerli okumadır
+        int[] realOpaqueBlackLock = new int[96 * 54];
+        Arrays.fill(realOpaqueBlackLock, 0xFF000000);
+        assertFalse(VisualSurfaceHealthDetector.isInvalidWindowReadback(realOpaqueBlackLock, 96, 54));
+        assertEquals(
+                VisualSurfaceHealthDetector.Verdict.LOCKED_BLACK,
+                VisualSurfaceHealthDetector.analyzePixelBuffer(realOpaqueBlackLock, 96, 54).verdict
+        );
+
+        int[] realOpaqueWhiteLock = new int[96 * 54];
+        Arrays.fill(realOpaqueWhiteLock, 0xFFFFFFFF);
+        assertFalse(VisualSurfaceHealthDetector.isInvalidWindowReadback(realOpaqueWhiteLock, 96, 54));
+    }
+
+    @Test
     public void sanitizesTokensAndSecretsFromBlackboxLogs() {
         String dirty = "Fetch error https://x.supabase.co/rest?apikey=eyJhbGci123&access_token=sec999 Authorization: Bearer myJwt.123.456";
         String clean = TvBlackbox.sanitizeDiagnosticText(dirty);

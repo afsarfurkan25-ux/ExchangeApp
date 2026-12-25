@@ -32,6 +32,7 @@ public class VisualSurfaceHealthDetector {
     private static final String TAG = "KurmatikSurfaceGuard";
     static final int SAMPLE_WIDTH = 96;
     static final int SAMPLE_HEIGHT = 54;
+    static final int SENTINEL_UNTOUCHED_PIXEL = 0x01FE02FD;
 
     public enum Verdict {
         HEALTHY,
@@ -90,6 +91,7 @@ public class VisualSurfaceHealthDetector {
     private final HandlerThread pixelThread;
     private final Handler pixelHandler;
     private final AtomicBoolean copyInFlight = new AtomicBoolean(false);
+    private final AtomicBoolean shuttingDown = new AtomicBoolean(false);
     private Bitmap windowSampleBitmap;
     private Bitmap webViewSampleBitmap;
     private final int[] windowPixelBuffer = new int[SAMPLE_WIDTH * SAMPLE_HEIGHT];
@@ -120,7 +122,7 @@ public class VisualSurfaceHealthDetector {
      * (metin, tablo çizgisi, altın/yeşil fiyat) boyayıp boyamadığını doğrular (Aşama 1).
      */
     public void inspectWebViewInternalDraw(final WebView webView, final SurfaceCheckCallback callback) {
-        if (callback == null) return;
+        if (callback == null || shuttingDown.get()) return;
         if (webView == null || webView.getWidth() < 32 || webView.getHeight() < 32) {
             callback.onResult(new AnalysisResult(
                     Verdict.CAPTURE_ERROR, 0, 0, 0, 0, 0f, 0f, "WEBVIEW_NOT_LAID_OUT"
@@ -168,7 +170,7 @@ public class VisualSurfaceHealthDetector {
             final WebView fallbackWebView,
             final SurfaceCheckCallback callback
     ) {
-        if (callback == null) return;
+        if (callback == null || shuttingDown.get()) return;
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
             return;
         }
@@ -194,12 +196,28 @@ public class VisualSurfaceHealthDetector {
 
         try {
             final Bitmap dest = ensureWindowBitmap();
-            dest.eraseColor(0x00000000);
+            dest.eraseColor(SENTINEL_UNTOUCHED_PIXEL);
             PixelCopy.request(window, dest, copyResult -> {
                 try {
+                    if (shuttingDown.get()) {
+                        return;
+                    }
                     if (copyResult == PixelCopy.SUCCESS) {
                         synchronized (VisualSurfaceHealthDetector.this) {
                             dest.getPixels(windowPixelBuffer, 0, SAMPLE_WIDTH, 0, 0, SAMPLE_WIDTH, SAMPLE_HEIGHT);
+                        }
+                        if (isInvalidWindowReadback(windowPixelBuffer, SAMPLE_WIDTH, SAMPLE_HEIGHT)) {
+                            // Bazı MStar/Realtek TV ROM'larında HWComposer OSD düzlemi PixelCopy tamponuna
+                            // yazmaz (dokunulmamış sentinel) veya alfa=0 sıfırlar; sahte LOCKED_BLACK döngüsünü
+                            // önleyip doğrudan WebView iç çizim denetimine düş!
+                            if (fallbackWebView != null) {
+                                mainHandler.post(() -> inspectWebViewInternalDraw(fallbackWebView, callback));
+                            } else {
+                                mainHandler.post(() -> callback.onResult(new AnalysisResult(
+                                        Verdict.CAPTURE_ERROR, 0, 0, 0, 0, 0f, 0f, "PIXELCOPY_ROM_UNREADABLE"
+                                )));
+                            }
+                            return;
                         }
                         final AnalysisResult res = analyzePixelBuffer(windowPixelBuffer, SAMPLE_WIDTH, SAMPLE_HEIGHT);
                         mainHandler.post(() -> callback.onResult(res));
@@ -224,6 +242,29 @@ public class VisualSurfaceHealthDetector {
                     Verdict.CAPTURE_ERROR, 0, 0, 0, 0, 0f, 0f, "REQUEST_EXCEPTION"
             ));
         }
+    }
+
+    /**
+     * Tam opak (#0A0E1A) DecorView penceresinde PixelCopy.SUCCESS döndüğü halde tampona hiç
+     * yazılmadığını (SENTINEL_UNTOUCHED_PIXEL korundu) veya OEM gralloc/HWComposer tarafından
+     * alfa=0 sıfırlandığını tespit eder — bozuk ROM'larda sonsuz sahte kurtarma döngüsünü engeller.
+     */
+    public static boolean isInvalidWindowReadback(int[] pixels, int width, int height) {
+        if (pixels == null || width <= 0 || height <= 0 || pixels.length < width * height) {
+            return true;
+        }
+        int total = width * height;
+        int sentinelHits = 0;
+        int zeroAlphaHits = 0;
+        for (int i = 0; i < total; i++) {
+            int px = pixels[i];
+            if (px == SENTINEL_UNTOUCHED_PIXEL) {
+                sentinelHits++;
+            } else if (((px >>> 24) & 0xFF) == 0) {
+                zeroAlphaHits++;
+            }
+        }
+        return (sentinelHits * 10 >= total * 9) || (zeroAlphaHits * 50 >= total * 49);
     }
 
     /**
@@ -335,21 +376,24 @@ public class VisualSurfaceHealthDetector {
     }
 
     public void shutdown() {
+        shuttingDown.set(true);
         mainHandler.removeCallbacksAndMessages(null);
         pixelHandler.removeCallbacksAndMessages(null);
+        pixelHandler.post(() -> {
+            synchronized (VisualSurfaceHealthDetector.this) {
+                if (!copyInFlight.get() && windowSampleBitmap != null && !windowSampleBitmap.isRecycled()) {
+                    windowSampleBitmap.recycle();
+                }
+                windowSampleBitmap = null;
+                if (webViewSampleBitmap != null && !webViewSampleBitmap.isRecycled()) {
+                    webViewSampleBitmap.recycle();
+                }
+                webViewSampleBitmap = null;
+            }
+        });
         try {
             pixelThread.quitSafely();
         } catch (Throwable ignored) {
-        }
-        synchronized (this) {
-            if (windowSampleBitmap != null && !windowSampleBitmap.isRecycled()) {
-                windowSampleBitmap.recycle();
-                windowSampleBitmap = null;
-            }
-            if (webViewSampleBitmap != null && !webViewSampleBitmap.isRecycled()) {
-                webViewSampleBitmap.recycle();
-                webViewSampleBitmap = null;
-            }
         }
     }
 }
