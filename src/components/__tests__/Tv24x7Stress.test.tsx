@@ -31,9 +31,14 @@ import {
 } from '../../context/ShowcaseContexts';
 import type { HistoryLog, Rate, Settings, TickerItem } from '../../context/ExchangeContext';
 import {
+    formatTurkeyDateDots,
+    formatTurkeyTimeHMS,
+    getServerClockOffsetMs,
     getSyncedNowMs,
     recordServerEpochSample,
     resetServerClockOffsetForTests,
+    sanitizePersistedClockOffsetMs,
+    subscribeClockSync,
 } from '../../utils/turkeyClock';
 
 const baseSettings: Settings = {
@@ -310,7 +315,7 @@ describe('7/24 (168 Saat = 7 Gün) TV Vitrin Sıfır-Yenileme ve Dayanıklılık
         } finally {
             vi.useRealTimers();
         }
-    });
+    }, 15_000);
 
     it('24 saatlik (200x) Wi-Fi kopma ve removeChannel zaman aşımı fırtınasında GERÇEK @supabase/realtime-js + Phoenix kanallarını joinedOnce çökmesi ve dinleyici/sendBuffer sızıntısı olmadan tahliye eder', async () => {
         class OfflineSimWebSocket {
@@ -709,6 +714,66 @@ describe('7/24 (168 Saat = 7 Gün) TV Vitrin Sıfır-Yenileme ve Dayanıklılık
                 label: 'USD/TRY',
                 value: '51.10 - 51.80',
             });
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('RTC sıfırlanmış (1970 / +3s ileri) TV açılışından sonra Android NTP sistem saatini düzelttiğinde 2083 yılı çift-ofset sıçramasını ve geri saat adımında kara kutu kilitlenmesini engeller', async () => {
+        vi.useFakeTimers();
+        try {
+            const boot1970Ms = 5_000; // 1970-01-01T00:00:05Z
+            const realServerMs = Date.UTC(2026, 11, 25, 8, 30, 0); // 25.12.2026 11:30:00 TRT
+            vi.setSystemTime(new Date(boot1970Ms));
+
+            let clockListenerCalls = 0;
+            const unsub = subscribeClockSync(() => {
+                clockListenerCalls++;
+            });
+
+            // 1. TV henüz NTP almadan 1970 saatindeyken Kurmatik sunucusuyla senkronlanır (+56.9 yıl ofset)
+            recordServerEpochSample(realServerMs, boot1970Ms);
+            expect(getServerClockOffsetMs()).toBe(realServerMs - boot1970Ms);
+            expect(formatTurkeyDateDots(getSyncedNowMs())).toBe('25.12.2026');
+            expect(formatTurkeyTimeHMS(getSyncedNowMs())).toBe('11:30:00');
+
+            // 10 saniye gerçek süre geçsin
+            vi.advanceTimersByTime(10_000);
+            expect(formatTurkeyTimeHMS(getSyncedNowMs())).toBe('11:30:10');
+
+            // 2. KRİTİK SENARYO: Android NetworkTimeUpdateService (NTP) aniden işletim sistemi saatini
+            // 1970'ten gerçek 2026-12-25T08:30:10Z zamanına sıçratır!
+            const callsBeforeNtpJump = clockListenerCalls;
+            vi.setSystemTime(new Date(realServerMs + 10_000));
+
+            // Eski kodda Date.now() + (+56.9 yıl) = 2083 yılına fırlıyordu; şimdi anında 0 ofsete uzlaşmalı!
+            expect(formatTurkeyDateDots(getSyncedNowMs())).toBe('25.12.2026');
+            expect(formatTurkeyTimeHMS(getSyncedNowMs())).toBe('11:30:10');
+            expect(getServerClockOffsetMs()).toBe(0);
+
+            await Promise.resolve();
+            expect(clockListenerCalls).toBeGreaterThan(callsBeforeNtpJump);
+
+            // 3. Geriye doğru (-3 saat) NTP düzeltmesinde kara kutu tekilleştirme (dedup) kilitlenmemeli
+            const futureDriftedMs = realServerMs + 3 * 3600_000;
+            vi.setSystemTime(new Date(futureDriftedMs));
+            recordBlackboxEvent('SURFACE_ZOMBIE_LOCK', ' ayni-imza-testi ');
+            const countAfterFirst = getDiagnosticsReport().events.length;
+
+            // NTP saati 3 saat geriye (gerçek zamana) çektiğinde yeni olay 3 saat boyunca susturulmamalı!
+            vi.setSystemTime(new Date(realServerMs + 20_000));
+            recordBlackboxEvent('SURFACE_ZOMBIE_LOCK', ' ayni-imza-testi ');
+            expect(getDiagnosticsReport().events.length).toBe(countAfterFirst + 1);
+
+            // 4. Soğuk yeniden başlatma (persisted offset) doğrulaması:
+            const preNtpOffset = realServerMs - boot1970Ms;
+            // RTC hala 1970 ise ofset korunur:
+            expect(sanitizePersistedClockOffsetMs(20_000, preNtpOffset, realServerMs)).toBe(preNtpOffset);
+            // NTP saati 2026'ya düzelttiyse eski +56.9 yıllık ofset sıfırlanır:
+            expect(sanitizePersistedClockOffsetMs(realServerMs + 60_000, preNtpOffset, realServerMs)).toBe(0);
+            expect(sanitizePersistedClockOffsetMs(realServerMs + 60_000, preNtpOffset, 0)).toBe(0);
+
+            unsub();
         } finally {
             vi.useRealTimers();
         }

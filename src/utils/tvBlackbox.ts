@@ -9,6 +9,7 @@ import {
 import {
     formatTurkeyDateDots,
     formatTurkeyTimeHMS,
+    getLastServerSyncEpochMs,
     getServerClockOffsetMs,
     getSyncedNowMs,
 } from './turkeyClock';
@@ -157,7 +158,7 @@ export function recordBlackboxEvent(type: string, reason: unknown): void {
     const nowMs = Date.now();
     const sig = `${safeType}|${safeReason}`;
 
-    if (sig === lastDedupSig && nowMs - lastDedupAtMs < DEDUP_COOLDOWN_MS) {
+    if (sig === lastDedupSig && nowMs >= lastDedupAtMs && nowMs - lastDedupAtMs < DEDUP_COOLDOWN_MS) {
         return;
     }
     lastDedupSig = sig;
@@ -327,8 +328,10 @@ export interface NativeShieldBottomQuote {
 
 function formatStaticUsdEurForShield(rawValue: string): string {
     const { buy, sell } = splitTickerBuySellValue(rawValue);
-    if (buy && sell) return `${buy} - ${sell}`;
-    if (buy) return buy;
+    const hasBuy = !isEmptySellValue(buy);
+    const hasSell = !isEmptySellValue(sell);
+    if (hasBuy && hasSell) return `${buy} - ${sell}`;
+    if (hasBuy) return buy;
     return '—';
 }
 
@@ -344,8 +347,8 @@ function resolveStaticBottomQuotesForShield(
         const label = item.name.trim();
         if (isApiMode && item.liveSymbol) {
             const matched = displayRates.find((r) => r.liveSymbol === item.liveSymbol);
-            if (matched) {
-                const val = matched.sell?.trim()
+            if (matched && !isEmptySellValue(matched.buy)) {
+                const val = !isEmptySellValue(matched.sell)
                     ? `${matched.buy} - ${matched.sell}`
                     : matched.buy;
                 return { label, value: val };
@@ -431,6 +434,7 @@ export function syncShowcaseSnapshotToNativeShield(
     }
 
     const clockOffsetMs = resolveSyncedClockOffsetMs();
+    const clockSyncRefMs = getLastServerSyncEpochMs();
     const bottomQuotes = Array.isArray(tickerItems)
         ? resolveStaticBottomQuotesForShield(tickerItems, displayRates, Boolean(displaySettings.isApiMode))
         : undefined;
@@ -442,6 +446,7 @@ export function syncShowcaseSnapshotToNativeShield(
         ons: liveRates.ons || '—',
         ...(bottomQuotes !== undefined ? { bottomQuotes } : {}),
         clockOffsetMs,
+        ...(clockSyncRefMs > 0 ? { clockSyncRefMs } : {}),
         rates: visibleRows,
     };
 

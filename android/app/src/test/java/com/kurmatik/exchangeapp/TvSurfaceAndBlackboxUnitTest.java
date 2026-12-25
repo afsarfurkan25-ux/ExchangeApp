@@ -363,4 +363,102 @@ public class TvSurfaceAndBlackboxUnitTest {
                 "", "", Collections.emptyList(), false
         ).isEmpty());
     }
+
+    @Test
+    public void nativeShieldPreventsPostNtpYear2083DoubleOffsetAndPreservesDeadRtc1970Boot() {
+        final long realServer2026Ms = 1_798_187_445_000L; // 25.12.2026 11:30:45 TRT
+        final long boot1970Ms = 30_000L; // 1970-01-01 00:00:30 UTC
+        final long offsetFrom1970 = realServer2026Ms - boot1970Ms;
+
+        // 1. Canlı oturum sırasında (elapsedRealtime 10.000 -> 20.000ms ilerlerken) Android NTP servisi
+        // sistem saatini 1970'ten 2026'ya sıçratsa bile monotonik çapa 2083 yılına FIRLAMAZ!
+        long midSessionNtpFixedWallMs = realServer2026Ms + 10_000L;
+        long liveResolved = NativeShowcaseShieldView.resolveLiveAnchoredEpochMs(
+                midSessionNtpFixedWallMs,
+                20_000L,
+                true,
+                realServer2026Ms,
+                10_000L,
+                offsetFrom1970,
+                realServer2026Ms
+        );
+        NativeShowcaseShieldView.FormattedTurkeyClock liveParts =
+                NativeShowcaseShieldView.formatTurkeyClockAtEpoch(liveResolved);
+        assertEquals("25.12.2026", liveParts.headerDateDots);
+        assertEquals("11:30:55", liveParts.timeHms);
+
+        // 2. NTP saati düzelttikten sonra uygulama soğuk yeniden başlatıldığında SharedPreferences'ta
+        // eski +56.9 yıllık (veya 2020 derleme tarihinden +6.9 yıllık) ofset kalmış olsa bile çift eklenmez!
+        long offsetFrom2020BuildDate = realServer2026Ms - 1_577_836_800_000L; // ~+6.98 yıl
+        long nextBootWall2026Ms = realServer2026Ms + 120_000L;
+        assertEquals(
+                nextBootWall2026Ms,
+                NativeShowcaseShieldView.computeSyncedEpochMs(nextBootWall2026Ms, offsetFrom1970, realServer2026Ms)
+        );
+        assertEquals(
+                nextBootWall2026Ms,
+                NativeShowcaseShieldView.computeSyncedEpochMs(nextBootWall2026Ms, offsetFrom2020BuildDate, realServer2026Ms)
+        );
+        // Eski v1.3.39 kaydı (refEpoch=0L) ile yükseltmede dahi 2026 saatinin üstüne +56 yıl eklenmez
+        assertEquals(
+                nextBootWall2026Ms,
+                NativeShowcaseShieldView.computeSyncedEpochMs(nextBootWall2026Ms, offsetFrom1970, 0L)
+        );
+
+        // 3. Ancak RTC pili hala bitikse ve TV tekrar 1970 tarihinde çevrimdışı açıldıysa ofset korunur!
+        long coldOffline1970Ms = 45_000L;
+        NativeShowcaseShieldView.FormattedTurkeyClock offline1970Parts =
+                NativeShowcaseShieldView.formatTurkeyClockParts(coldOffline1970Ms, offsetFrom1970, realServer2026Ms);
+        assertEquals("25.12.2026", offline1970Parts.headerDateDots);
+
+        // 4. 64-bit işaretli toplama taşması (overflow wrap) koruması
+        long nearMax = Long.MAX_VALUE - 500L;
+        assertTrue(NativeShowcaseShieldView.computeSyncedEpochMs(nearMax, 5_000L, 0L) > 0L);
+    }
+
+    @Test
+    public void nativeShieldPreservesLastValidHasOnsAcrossOfflineBootAndScales720pLayoutWithoutClipping() {
+        // 1. Çevrimdışı açılışta veya /api/live-quotes yanıtından önce gelen "—" yer tutucusu
+        // önbellekteki son geçerli HAS/ONS değerlerini ezmez
+        assertEquals("6010.00", NativeShowcaseShieldView.resolveEffectiveLiveQuote("—", "6010.00"));
+        assertEquals("3640.00", NativeShowcaseShieldView.resolveEffectiveLiveQuote("", "3640.00"));
+        assertEquals("6025.50", NativeShowcaseShieldView.resolveEffectiveLiveQuote("6025.50", "6010.00"));
+        assertEquals("—", NativeShowcaseShieldView.resolveEffectiveLiveQuote("—", ""));
+
+        // 2. 32" HD-Ready Android TV (1280x720 @240dpi -> 853x480dp) 4'lü alt bantta (HAS|ONS|USD|EUR)
+        // daraltılmış DIP ölçeği ve kısa alt bilgi ("kurmatik.net") kullanarak taşmayı sıfırlar
+        NativeShowcaseShieldView.AdaptiveShieldLayout hd720 =
+                NativeShowcaseShieldView.computeAdaptiveShieldLayout(1280, 720, 1.5f, 4);
+        assertTrue(hd720.uiScale < 0.92f && hd720.uiScale >= 0.76f);
+        assertTrue(hd720.useCompactFooter);
+        assertTrue(hd720.rowPriceDip <= 14.5f);
+
+        // 3. Standart Full HD Android TV (1920x1080 @320dpi -> 960x540dp) tam alt bilgiyi korur
+        NativeShowcaseShieldView.AdaptiveShieldLayout fhd1080 =
+                NativeShowcaseShieldView.computeAdaptiveShieldLayout(1920, 1080, 2.0f, 4);
+        assertEquals(1.0f, fhd1080.uiScale, 0.01f);
+        assertFalse(fhd1080.useCompactFooter);
+    }
+
+    @Test
+    public void pixelCopyFallbackReconciles4kHardwareOoprUnpaintedCanvasWithoutMaskingSoftwareLocks() {
+        int[] flatNavy = new int[96 * 54];
+        Arrays.fill(flatNavy, 0xFF0A0E1A);
+        VisualSurfaceHealthDetector.AnalysisResult rawFlat =
+                VisualSurfaceHealthDetector.analyzePixelBuffer(flatNavy, 96, 54);
+        assertEquals(VisualSurfaceHealthDetector.Verdict.LOCKED_FLAT_UNPAINTED, rawFlat.verdict);
+
+        // 4K HARDWARE_GL (OOP-R, softwareLayer=false) + bozuk ROM PixelCopy geri dönüşünde
+        // yazılım Canvas'ına GPU karoları çizilemediği için CAPTURE_ERROR dönmeli (sonsuz yıkım döngüsü engeli!)
+        VisualSurfaceHealthDetector.AnalysisResult ooprFallback =
+                VisualSurfaceHealthDetector.reconcileFallbackInternalDrawResult(rawFlat, false);
+        assertEquals(VisualSurfaceHealthDetector.Verdict.CAPTURE_ERROR, ooprFallback.verdict);
+        assertFalse(ooprFallback.isSurfaceAnomaly());
+
+        // <=1080p SAFE_SOFTWARE_1080P (softwareLayer=true) modunda ise yazılım tuvali %100 yetkilidir
+        VisualSurfaceHealthDetector.AnalysisResult swFallback =
+                VisualSurfaceHealthDetector.reconcileFallbackInternalDrawResult(rawFlat, true);
+        assertEquals(VisualSurfaceHealthDetector.Verdict.LOCKED_FLAT_UNPAINTED, swFallback.verdict);
+        assertTrue(swFallback.isSurfaceAnomaly());
+    }
 }

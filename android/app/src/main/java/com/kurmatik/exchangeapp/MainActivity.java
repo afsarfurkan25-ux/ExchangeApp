@@ -325,6 +325,11 @@ public class MainActivity extends BridgeActivity {
                 resumeWebViewSafely(getActiveWebView());
                 watchdogHandler.removeCallbacks(postHandoffWindowSurfaceCheckRunnable);
                 watchdogHandler.postDelayed(postHandoffWindowSurfaceCheckRunnable, 1_500L);
+            } else if (Intent.ACTION_TIME_CHANGED.equals(action)
+                    || Intent.ACTION_TIMEZONE_CHANGED.equals(action)) {
+                if (nativeShieldView != null) {
+                    nativeShieldView.onSystemTimeChanged();
+                }
             }
         }
     };
@@ -615,6 +620,8 @@ public class MainActivity extends BridgeActivity {
             IntentFilter filter = new IntentFilter();
             filter.addAction(Intent.ACTION_DREAMING_STARTED);
             filter.addAction(Intent.ACTION_SCREEN_ON);
+            filter.addAction(Intent.ACTION_TIME_CHANGED);
+            filter.addAction(Intent.ACTION_TIMEZONE_CHANGED);
             ContextCompat.registerReceiver(
                     this,
                     tvPowerAndDreamReceiver,
@@ -808,7 +815,8 @@ public class MainActivity extends BridgeActivity {
         ensureBlackbox().incrementSurfaceLockCount();
         ensureBlackbox().persistForceSafeSoftwareRaster(true);
 
-        if (consecutiveSurfaceRecoveries > 3 && activeSoftwareLayer) {
+        boolean safeLayerAlreadyMaxed = activeSoftwareLayer || !ensureBlackbox().shouldUseSafeSoftwareLayer();
+        if (consecutiveSurfaceRecoveries > 3 && safeLayerAlreadyMaxed) {
             surfaceRebuildCooldownUntilMs = nowElapsed + SURFACE_REBUILD_COOLDOWN_MS;
             ensureBlackbox().recordEvent(
                     "SURFACE_REBUILD_COOLDOWN",

@@ -25,7 +25,7 @@ import {
     type MemberShopPreferences,
 } from '../utils/priceGuard';
 import { offlineCache } from '../utils/offlineCache';
-import { recordServerEpochSample, subscribeClockSync } from '../utils/turkeyClock';
+import { getSyncedNowMs, recordServerEpochSample, subscribeClockSync } from '../utils/turkeyClock';
 import { initAudioUnlockListeners, playPriceUpdateChime, claimNewBatchNotification, markBatchChimeSeenSilently } from '../utils/soundChime';
 import {
     forceEvictTopicChannels,
@@ -443,7 +443,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
     const [sessions, setSessions] = useState<UserSession[]>([]);
     const [activities, setActivities] = useState<Activity[]>([]);
     const [currentUser, setCurrentUser] = useState<Member | null>(null);
-    const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
+    const [lastUpdated, setLastUpdated] = useState<Date>(() => new Date(getSyncedNowMs()));
     const [isOffline, setIsOffline] = useState(!navigator.onLine);
     const [fetchFailed, setFetchFailed] = useState(false);
     const [isAuthChecking, setIsAuthChecking] = useState(true);
@@ -924,7 +924,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 }));
 
             if (mapped.length > 0) {
-                const nowIso = new Date().toISOString();
+                const nowIso = new Date(getSyncedNowMs()).toISOString();
                 // Canlı API otomasyonu (isApiMode) kurları güncellediğinde Geçmiş Listeleme ekranına anlık canlı akış yansıt
                 const prevList = ratesRef.current;
                 if (initialRatesSeededRef.current && prevList.length > 0 && !detectedManualBatchId) {
@@ -1047,14 +1047,34 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     ...(controller ? { signal: controller.signal } : {}),
                 });
                 const reqEndMs = Date.now();
+                const reqMidpointMs = (reqStartMs + reqEndMs) / 2;
+                let syncedClockFromPayload = false;
                 if (res.ok) {
                     const payload = (await res.json()) as {
                         ok?: boolean;
                         serverEpochMs?: number;
+                        updatedAt?: string;
                         quotes?: Record<string, unknown>[];
                     };
                     if (typeof payload?.serverEpochMs === 'number' && Number.isFinite(payload.serverEpochMs)) {
-                        recordServerEpochSample(payload.serverEpochMs, (reqStartMs + reqEndMs) / 2);
+                        recordServerEpochSample(payload.serverEpochMs, reqMidpointMs);
+                        syncedClockFromPayload = true;
+                    } else if (typeof payload?.updatedAt === 'string') {
+                        const parsedUpdated = Date.parse(payload.updatedAt);
+                        if (Number.isFinite(parsedUpdated)) {
+                            recordServerEpochSample(parsedUpdated, reqMidpointMs);
+                            syncedClockFromPayload = true;
+                        }
+                    }
+                    if (!syncedClockFromPayload) {
+                        const hdrDate = res.headers?.get?.('Date') || res.headers?.get?.('date');
+                        if (hdrDate) {
+                            const parsedHdr = Date.parse(hdrDate);
+                            if (Number.isFinite(parsedHdr)) {
+                                recordServerEpochSample(parsedHdr, reqMidpointMs);
+                                syncedClockFromPayload = true;
+                            }
+                        }
                     }
                     if (payload?.ok && Array.isArray(payload.quotes)) {
                         fastQuotes = payload.quotes
@@ -1070,6 +1090,14 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                                 await offlineCache.saveCore('liveMarketRates', fastQuotes);
                             }
                             return;
+                        }
+                    }
+                } else {
+                    const hdrDate = res.headers?.get?.('Date') || res.headers?.get?.('date');
+                    if (hdrDate) {
+                        const parsedHdr = Date.parse(hdrDate);
+                        if (Number.isFinite(parsedHdr)) {
+                            recordServerEpochSample(parsedHdr, reqMidpointMs);
                         }
                     }
                 }
@@ -1807,7 +1835,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 }
             }
 
-            const nowIso = new Date().toISOString();
+            const nowIso = new Date(getSyncedNowMs()).toISOString();
             ratesRef.current = safeRates;
             setRates(safeRates);
             setHasHydratedRealRates(true);

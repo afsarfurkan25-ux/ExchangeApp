@@ -10,6 +10,7 @@ import android.os.HandlerThread;
 import android.os.Looper;
 import android.util.Log;
 import android.view.PixelCopy;
+import android.view.View;
 import android.view.Window;
 import android.webkit.WebView;
 import java.util.Locale;
@@ -128,6 +129,7 @@ public class VisualSurfaceHealthDetector {
     private final AtomicBoolean shuttingDown = new AtomicBoolean(false);
     private Bitmap windowSampleBitmap;
     private Bitmap webViewSampleBitmap;
+    private Canvas webViewSampleCanvas;
     private final int[] windowPixelBuffer = new int[SAMPLE_WIDTH * SAMPLE_HEIGHT];
     private final int[] webViewPixelBuffer = new int[SAMPLE_WIDTH * SAMPLE_HEIGHT];
 
@@ -147,6 +149,9 @@ public class VisualSurfaceHealthDetector {
     private synchronized Bitmap ensureWebViewBitmap() {
         if (webViewSampleBitmap == null || webViewSampleBitmap.isRecycled()) {
             webViewSampleBitmap = Bitmap.createBitmap(SAMPLE_WIDTH, SAMPLE_HEIGHT, Bitmap.Config.ARGB_8888);
+            webViewSampleCanvas = new Canvas(webViewSampleBitmap);
+        } else if (webViewSampleCanvas == null) {
+            webViewSampleCanvas = new Canvas(webViewSampleBitmap);
         }
         return webViewSampleBitmap;
     }
@@ -183,7 +188,7 @@ public class VisualSurfaceHealthDetector {
                     if (shuttingDown.get()) return;
                     final Bitmap bmp = ensureWebViewBitmap();
                     bmp.eraseColor(0x00000000);
-                    final Canvas canvas = new Canvas(bmp);
+                    final Canvas canvas = webViewSampleCanvas;
                     final int saveCount = canvas.save();
                     applyViewportSamplingTransform(
                             new ViewportCanvasTransform() {
@@ -278,7 +283,16 @@ public class VisualSurfaceHealthDetector {
                             // yazmaz (dokunulmamış sentinel) veya alfa=0 sıfırlar; sahte LOCKED_BLACK döngüsünü
                             // önleyip doğrudan WebView iç çizim denetimine düş!
                             if (fallbackWebView != null) {
-                                mainHandler.post(() -> inspectWebViewInternalDraw(fallbackWebView, callback));
+                                mainHandler.post(() -> {
+                                    final boolean usesSoftwareLayer =
+                                            fallbackWebView.getLayerType() == View.LAYER_TYPE_SOFTWARE;
+                                    inspectWebViewInternalDraw(
+                                            fallbackWebView,
+                                            internalRes -> callback.onResult(
+                                                    reconcileFallbackInternalDrawResult(internalRes, usesSoftwareLayer)
+                                            )
+                                    );
+                                });
                             } else {
                                 mainHandler.post(() -> callback.onResult(new AnalysisResult(
                                         Verdict.CAPTURE_ERROR, 0, 0, 0, 0, 0f, 0f, "PIXELCOPY_ROM_UNREADABLE"
@@ -309,6 +323,35 @@ public class VisualSurfaceHealthDetector {
                     Verdict.CAPTURE_ERROR, 0, 0, 0, 0, 0f, 0f, "REQUEST_EXCEPTION"
             ));
         }
+    }
+
+    /**
+     * OEM ROM'da PixelCopy okunamadığı (dokunulmamış sentinel veya alfa=0) için yazılım tuvaline
+     * (WebView.draw) düşüldüğünde:
+     * - LAYER_TYPE_SOFTWARE etkinken yazılım tuvali %100 yetkilidir; her sonuç doğrudan iletilir.
+     * - 4K HARDWARE_GL (OOP-R) WebView'larda GPU karoları yazılım tuvaline çizilmeyip yalnızca
+     *   arka plan (#0A0E1A -> LOCKED_FLAT_UNPAINTED) görünebileceğinden sahte yıkım döngüsünü önler.
+     */
+    public static AnalysisResult reconcileFallbackInternalDrawResult(
+            AnalysisResult internalResult,
+            boolean webViewUsesSoftwareLayer
+    ) {
+        if (internalResult == null) {
+            return new AnalysisResult(Verdict.CAPTURE_ERROR, 0, 0, 0, 0, 0f, 0f, "NULL_INTERNAL_RESULT");
+        }
+        if (!webViewUsesSoftwareLayer && internalResult.verdict == Verdict.LOCKED_FLAT_UNPAINTED) {
+            return new AnalysisResult(
+                    Verdict.CAPTURE_ERROR,
+                    internalResult.minLuma,
+                    internalResult.maxLuma,
+                    internalResult.foregroundPixels,
+                    internalResult.distinctBuckets,
+                    internalResult.nearWhiteRatio,
+                    internalResult.nearBlackRatio,
+                    "PIXELCOPY_FALLBACK_OOPR_UNREADABLE:" + internalResult.summary
+            );
+        }
+        return internalResult;
     }
 
     /**
@@ -456,6 +499,7 @@ public class VisualSurfaceHealthDetector {
                     webViewSampleBitmap.recycle();
                 }
                 webViewSampleBitmap = null;
+                webViewSampleCanvas = null;
             }
         });
         try {

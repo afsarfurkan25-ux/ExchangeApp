@@ -117,7 +117,7 @@
     try {
       var now = Date.now();
       var last = Number(window.sessionStorage.getItem(GUARD_KEY) || '0');
-      if (now - last < COOLDOWN_MS) return;
+      if (now >= last && now - last < COOLDOWN_MS) return;
       window.sessionStorage.setItem(GUARD_KEY, String(now));
     } catch (_e) {
       return;

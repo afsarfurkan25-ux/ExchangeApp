@@ -10,6 +10,7 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.os.Build;
+import android.os.SystemClock;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.webkit.WebView;
@@ -73,7 +74,7 @@ public class TvBlackbox {
     private String lastPixelHealth = "WAITING_FIRST_SAMPLE";
     private long lastPixelCheckEpochMs = 0L;
     private String lastDedupSignature = "";
-    private long lastDedupAtMs = 0L;
+    private long lastDedupElapsedMs = 0L;
 
     public TvBlackbox(Context context) {
         this.appContext = context.getApplicationContext();
@@ -337,12 +338,16 @@ public class TvBlackbox {
         String safeReason = sanitizeDiagnosticText(reason);
 
         long nowMs = System.currentTimeMillis();
+        long nowElapsedMs = SystemClock.elapsedRealtime();
         String sig = safeType + "|" + safeReason;
-        if (sig.equals(lastDedupSignature) && (nowMs - lastDedupAtMs) < DUPLICATE_COOLDOWN_MS) {
+        if (sig.equals(lastDedupSignature)
+                && lastDedupElapsedMs > 0L
+                && nowElapsedMs >= lastDedupElapsedMs
+                && (nowElapsedMs - lastDedupElapsedMs) < DUPLICATE_COOLDOWN_MS) {
             return;
         }
         lastDedupSignature = sig;
-        lastDedupAtMs = nowMs;
+        lastDedupElapsedMs = nowElapsedMs;
 
         MemorySnapshot mem = getMemorySnapshot(appContext);
         String wvVer = getWebViewVersion(appContext);
@@ -392,7 +397,7 @@ public class TvBlackbox {
 
     public synchronized void clearEvents() {
         lastDedupSignature = "";
-        lastDedupAtMs = 0L;
+        lastDedupElapsedMs = 0L;
         try {
             prefs.edit().putString(KEY_EVENTS_JSON, "[]").apply();
         } catch (Throwable ignored) {

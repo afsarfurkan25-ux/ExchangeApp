@@ -10,10 +10,11 @@ installGlobalBlackboxListeners();
 // STRESS-05: Canlı güncelleme sonrası eski sekmede silinmiş JS chunk (404) istenirse döngüye girmeden sayfayı bir kez yenile
 window.addEventListener('vite:preloadError', (event) => {
   try {
+    const now = Date.now();
     const lastReload = Number(sessionStorage.getItem('kurmatik_chunk_reload_ts') || '0');
-    if (Date.now() - lastReload > 30_000) {
+    if (now < lastReload || now - lastReload > 30_000) {
       event.preventDefault();
-      sessionStorage.setItem('kurmatik_chunk_reload_ts', String(Date.now()));
+      sessionStorage.setItem('kurmatik_chunk_reload_ts', String(now));
       recordBlackboxEvent('CHUNK_PRELOAD_RELOAD', 'Yeni dagitim sonrasi eksik JS paketi algilandi; sayfa yenileniyor');
       window.location.reload();
     }
