@@ -276,6 +276,7 @@ Copy-AtomicFile $slotManifestPath $stagedManifestPath
 $stagedMeta = [System.IO.File]::ReadAllText($stagedManifestPath) | ConvertFrom-Json
 Write-Host ""
 Write-Host "=== SUPABASE STAGED ADAY KAYDI (Admin Onay Panelinde Gormek Icin) ===" -ForegroundColor Yellow
+Write-Host "UPDATE public.app_releases SET channel = 'archived' WHERE channel = 'staged' AND slot = '$($stagedMeta.slot)';" -ForegroundColor Cyan
 Write-Host "INSERT INTO public.app_releases (version_name, version_code, min_native_version_code, bundle_url, sha256, size_bytes, file_count, slot, channel, release_notes) VALUES ('$($stagedMeta.versionName)', $($stagedMeta.versionCode), $($stagedMeta.minNativeVersionCode), '$($stagedMeta.bundleUrl)', '$($stagedMeta.sha256)', $($stagedMeta.size), $($stagedMeta.fileCount), '$($stagedMeta.slot)', 'staged', 'v$($stagedMeta.versionName) yayin adayi') ON CONFLICT (version_name, slot) DO NOTHING;" -ForegroundColor Cyan
 Write-Host ""
 

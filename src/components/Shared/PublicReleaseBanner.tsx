@@ -11,6 +11,8 @@ const PublicReleaseBanner: React.FC = () => {
     const [isApplying, setIsApplying] = useState(false);
     const [hintMsg, setHintMsg] = useState<string | null>(null);
 
+    const isAndroid = typeof window !== 'undefined' && Boolean(window.KurmatikAndroidUpdater);
+    const hasAndroidWebOta = isAndroid && typeof window.KurmatikAndroidUpdater?.checkAndApplyWebBundleNow === 'function';
     const isElectron = typeof window !== 'undefined' && Boolean(window.electronAPI);
     const hasElectronWebOta = isElectron && typeof window.electronAPI?.applyPendingWebUpdate === 'function';
 
@@ -57,20 +59,31 @@ const PublicReleaseBanner: React.FC = () => {
     }
 
     const handleRefreshClick = async () => {
+        if (hasAndroidWebOta && window.KurmatikAndroidUpdater?.checkAndApplyWebBundleNow) {
+            setIsApplying(true);
+            setHintMsg('Yeni sürüm indiriliyor ve doğrulanıyor…');
+            window.KurmatikAndroidUpdater.checkAndApplyWebBundleNow();
+            setTimeout(() => {
+                setIsApplying(false);
+            }, 8000);
+            return;
+        }
         if (hasElectronWebOta && window.electronAPI?.checkWebBundleNow && window.electronAPI?.applyPendingWebUpdate) {
             setIsApplying(true);
-            setHintMsg(null);
+            setHintMsg('Yeni sürüm indiriliyor ve uygulanıyor…');
             try {
                 const status = await window.electronAPI.checkWebBundleNow();
                 if (status?.hasPendingUpdate) {
                     const applied = await window.electronAPI.applyPendingWebUpdate();
                     if (!applied?.applied) {
                         setHintMsg('Paket uygulanamadı; lütfen daha sonra tekrar deneyin.');
-                        setIsApplying(false);
                     }
                     return;
                 }
-                setHintMsg('Bu PC sürümü için yeni web paketi hazır değil.');
+                if (status?.activeVersion === publicVersion) {
+                    return;
+                }
+                setHintMsg('Güncelleme arka planda hazırlanıyor; birkaç saniye içinde otomatik yenilenir.');
             } catch {
                 setHintMsg('Güncelleme indirilemedi; internet bağlantısını kontrol edin.');
             } finally {

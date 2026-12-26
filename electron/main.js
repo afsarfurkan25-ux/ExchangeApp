@@ -51,6 +51,20 @@ const webBundleUpdater = app.isPackaged
         appVersion: app.getVersion(),
         nativeVersionCode,
         log,
+        onUpdateReady: () => {
+            if (app.isQuitting || !mainWindow || mainWindow.isDestroyed() || !webBundleUpdater) return;
+            const res = webBundleUpdater.applyPendingNow();
+            if (res.applied && res.startUrl) {
+                currentStartUrl = res.startUrl;
+                armWebOtaConfirmWatchdog();
+                log.info('[PC-WebOTA] Option A auto-applying verified bundle:', res.status.activeVersion);
+                setImmediate(() => {
+                    if (!app.isQuitting && mainWindow && !mainWindow.isDestroyed()) {
+                        mainWindow.loadURL(currentStartUrl);
+                    }
+                });
+            }
+        },
     })
     : null;
 

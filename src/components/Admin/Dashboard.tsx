@@ -13,7 +13,7 @@ import AppUpdateModal from '../Shared/AppUpdateModal';
 import DeviceInstallModal from '../Shared/DeviceInstallModal';
 import TvDiagnosticsPanel from '../Shared/TvDiagnosticsPanel';
 import PublicReleaseBanner from '../Shared/PublicReleaseBanner';
-import WebOtaReleaseCard from './WebOtaReleaseCard';
+import WebOtaReleaseCard, { StagedReleaseBadge } from './WebOtaReleaseCard';
 import { useAppUpdater } from '../../hooks/useAppUpdater';
 
 import { Zap } from 'lucide-react';
@@ -1428,6 +1428,9 @@ const Dashboard: React.FC = () => {
 
                 <div className="adm-content" style={{ padding: '0 10px' }}>
                     <PublicReleaseBanner />
+                    {activeTab !== 'home' && (
+                        <StagedReleaseBadge onOpen={() => handleSelectTab('home')} />
+                    )}
                     {activeTab === 'home' && (
                         <>
                             <WebOtaReleaseCard />

@@ -226,12 +226,20 @@ describe('PC Electron 2-Slot Blue-Green Web Bundle OTA', () => {
             false
         )).toBe('SKIP_REJECTED');
 
-        // Yeni sağlam sürüm -> confirm -> yeni EXE kurulduğunda bundled'a sıfırlanır
+        // Yeni sağlam sürüm -> confirm -> Admin "Eskiye Dön" (daha düşük sürüm, farklı SHA-256) indirmeye izin verilmeli!
         state.pendingSlot = updater.SLOT_GREEN;
         state.pendingVersion = '1.3.55';
         state.pendingSha256 = sha2;
         expect(updater.resolveOnBoot(state, () => true)).toBe('PROMOTED_PENDING:green:1.3.55');
         expect(updater.markConfirmed(state)).toBe(true);
+        const rollbackSha = '9'.repeat(64);
+        expect(updater.resolveRemoteAction(
+            state,
+            { versionName: '1.3.54', versionCode: 58, minNativeVersionCode: 51, sha256: rollbackSha },
+            57,
+            '1.3.53',
+            false
+        )).toBe('DOWNLOAD_TO_INACTIVE');
         expect(updater.applyNewBinaryReset(state, '1.3.53', 57)).toBe(true);
         expect(updater.applyNewBinaryReset(state, '1.3.56', 60)).toBe(true);
         expect(state.activeSlot).toBe(updater.SLOT_BUNDLED);

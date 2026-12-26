@@ -26,7 +26,7 @@ const MAX_ZIP_ENTRIES = 500;
 const MAX_UNCONFIRMED_BOOTS = 2;
 const MAX_REDIRECTS = 3;
 const INITIAL_CHECK_DELAY_MS = 20_000;
-const PERIODIC_CHECK_INTERVAL_MS = 6 * 3600 * 1000;
+const PERIODIC_CHECK_INTERVAL_MS = 15 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 20_000;
 
 const SHA256_RE = /^[a-f0-9]{64}$/;
@@ -260,18 +260,17 @@ function resolveRemoteAction(state, remote, nativeVersionCode, bundledVersion, h
     if (state.rejectedSha256 && state.rejectedSha256 === remote.sha256) {
         return 'SKIP_REJECTED';
     }
-    const effectiveVersion = isUsingOtaSlot(state) && state.activeVersion
-        ? state.activeVersion
-        : bundledVersion;
     if (isUsingOtaSlot(state) && state.activeSha256 === remote.sha256) {
         return 'NONE';
     }
     if (state.pendingSha256 === remote.sha256 && state.pendingSlot) {
         return 'NONE';
     }
-    if (compareSemver(remote.versionName, effectiveVersion) <= 0) {
+    // Yeni EXE kuruluysa ve uzak sürüm zaten gömülü EXE sürümüyle aynıysa gereksiz indirme yapma
+    if (!isUsingOtaSlot(state) && remote.versionName === bundledVersion) {
         return 'NONE';
     }
+    // İleri güncelleme VEYA Admin "Eskiye Dön" (rollback) — aktif SHA-256 farklıysa güvenle indir
     if (hasInactiveCachedDir && state.pendingSha256 === remote.sha256) {
         return 'ACTIVATE_CACHED_INACTIVE';
     }

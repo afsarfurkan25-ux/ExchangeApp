@@ -1257,6 +1257,22 @@ public class MainActivity extends BridgeActivity {
      * yerel Android canlı kur tablosu kalkanı (NativeShowcaseShieldView) altında taze bir
      * CapacitorWebView + tüm eklentileri yüklenmiş taze Bridge ile yerinde yeniden inşa eder.
      */
+    void triggerImmediateWebBundleUpdate() {
+        if (tvWebBundleUpdater == null) {
+            tvWebBundleUpdater = new TvWebBundleUpdater(this);
+        }
+        tvWebBundleUpdater.checkRemoteManifestAsync();
+    }
+
+    void applyPendingWebBundleInPlace() {
+        if (isFinishing() || isDestroyed() || tvWebBundleUpdater == null) return;
+        String action = tvWebBundleUpdater.applyBootSlotBeforeBridgeLoad();
+        if (action != null && action.startsWith("PROMOTED_PENDING:")) {
+            ensureBlackbox().recordEvent("WEB_OTA_APPLY", action, activeSoftwareLayer);
+            recoverWebViewInPlace("WEB_OTA_APPLY");
+        }
+    }
+
     private void recoverWebViewInPlace(String triggerReason) {
         if (isFinishing() || isDestroyed()) return;
 

@@ -71,6 +71,14 @@ vi.mock('../../supabaseClient', () => ({
             return chain;
         }),
         rpc: (...args: unknown[]) => mockRpc(...args),
+        channel: vi.fn(() => {
+            const ch = {
+                on: () => ch,
+                subscribe: () => ch,
+            };
+            return ch;
+        }),
+        removeChannel: vi.fn().mockResolvedValue('ok'),
     },
 }));
 

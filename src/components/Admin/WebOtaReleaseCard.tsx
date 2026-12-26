@@ -99,6 +99,22 @@ const WebOtaReleaseCard: React.FC = () => {
     useEffect(() => {
         if (!isStrictAdmin) return;
         void fetchReleases();
+
+        // SQL çalıştırıldığı anda "Kullanıcılara Gönder" butonunun F5 gerektirmeden anında belirmesi için Realtime aboneliği
+        const channel = supabase
+            .channel('admin-app-releases-watch')
+            .on(
+                'postgres_changes',
+                { event: '*', schema: 'public', table: 'app_releases' },
+                () => {
+                    void fetchReleases();
+                }
+            )
+            .subscribe();
+
+        return () => {
+            void supabase.removeChannel(channel);
+        };
     }, [isStrictAdmin, fetchReleases]);
 
     if (!isStrictAdmin) return null;
@@ -333,6 +349,90 @@ const WebOtaReleaseCard: React.FC = () => {
                 </div>
             )}
         </section>
+    );
+};
+
+export const StagedReleaseBadge: React.FC<{ onOpen: () => void }> = ({ onOpen }) => {
+    const { currentUser } = useExchange();
+    const isStrictAdmin = currentUser?.role === 'Admin';
+    const [stagedVersion, setStagedVersion] = useState<string | null>(null);
+
+    useEffect(() => {
+        if (!isStrictAdmin) return;
+        let active = true;
+        const checkStaged = async () => {
+            try {
+                const { data, error } = await supabase
+                    .from('app_releases')
+                    .select('version_name')
+                    .eq('channel', 'staged')
+                    .order('created_at', { ascending: false })
+                    .limit(1)
+                    .maybeSingle();
+                if (!active || error) return;
+                setStagedVersion(data?.version_name ? String(data.version_name).trim() : null);
+            } catch {
+                // geçici ağ hatasında sessizce bekle
+            }
+        };
+        void checkStaged();
+
+        const channel = supabase
+            .channel('admin-staged-badge-watch')
+            .on(
+                'postgres_changes',
+                { event: '*', schema: 'public', table: 'app_releases' },
+                () => {
+                    void checkStaged();
+                }
+            )
+            .subscribe();
+
+        return () => {
+            active = false;
+            void supabase.removeChannel(channel);
+        };
+    }, [isStrictAdmin]);
+
+    if (!isStrictAdmin || !stagedVersion) return null;
+
+    return (
+        <div
+            role="status"
+            style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '12px',
+                flexWrap: 'wrap',
+                padding: '10px 16px',
+                marginBottom: '16px',
+                borderRadius: '12px',
+                background: 'rgba(212, 167, 49, 0.14)',
+                border: '1px solid rgba(212, 167, 49, 0.45)',
+                color: '#F5D56E',
+                fontSize: '13px',
+                fontWeight: 700,
+            }}
+        >
+            <span>🚀 Onay bekleyen sürüm hazır: <strong>v{stagedVersion}</strong></span>
+            <button
+                type="button"
+                onClick={onOpen}
+                style={{
+                    background: 'linear-gradient(135deg, #D4A731, #B8860B)',
+                    border: 'none',
+                    color: '#0A0E1A',
+                    borderRadius: '8px',
+                    padding: '6px 13px',
+                    fontSize: '12px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                }}
+            >
+                Onay Ekranını Aç →
+            </button>
+        </div>
     );
 };
 

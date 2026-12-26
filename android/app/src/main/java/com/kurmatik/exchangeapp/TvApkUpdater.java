@@ -153,6 +153,17 @@ public class TvApkUpdater {
         return true;
     }
 
+    @JavascriptInterface
+    public boolean checkAndApplyWebBundleNow() {
+        if (!isTrustedLocalWebViewOrigin()) return false;
+        mainHandler.post(() -> {
+            if (!activity.isFinishing() && !activity.isDestroyed()) {
+                activity.triggerImmediateWebBundleUpdate();
+            }
+        });
+        return true;
+    }
+
     public void scheduleSilentStartupPrefetch() {
         // TV açılışından 15 sn sonra yeni APK varsa arka planda sessizce önbelleğe indir (ekranı bölmez)
         mainHandler.postDelayed(() -> {

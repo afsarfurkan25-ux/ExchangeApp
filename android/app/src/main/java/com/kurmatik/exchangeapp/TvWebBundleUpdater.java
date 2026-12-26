@@ -76,7 +76,7 @@ public class TvWebBundleUpdater {
     static final int MAX_UNCONFIRMED_BOOTS = 2;
     private static final int MAX_REDIRECTS = 3;
     private static final long INITIAL_CHECK_DELAY_MS = 20_000L;
-    private static final long PERIODIC_CHECK_INTERVAL_MS = 6L * 3600L * 1000L;
+    private static final long PERIODIC_CHECK_INTERVAL_MS = 15L * 60L * 1000L;
 
     enum RemoteAction {
         NONE,
@@ -530,7 +530,12 @@ public class TvWebBundleUpdater {
                 s.pendingVersion = remoteVersion;
                 s.pendingSha256 = remoteSha;
                 saveStateLocked(s);
-                Log.i(TAG, "Yedek oda (" + targetSlot + ") zaten güncel v" + remoteVersion + " içeriyor; sonraki açılışa hazır.");
+                Log.i(TAG, "Yedek oda (" + targetSlot + ") zaten güncel v" + remoteVersion + " içeriyor; hemen devreye alınıyor.");
+                notifyApplyPendingInPlace();
+                return;
+            }
+            if (SLOT_BUNDLED.equals(s.activeSlot) && remoteVersion.equals(getLocalApkVersionName())) {
+                Log.i(TAG, "Yerleşik APK sürümü zaten v" + remoteVersion + "; gereksiz Web OTA indirimi atlandı.");
                 return;
             }
         }
@@ -586,14 +591,33 @@ public class TvWebBundleUpdater {
                     s.pendingVersion = remoteVersion;
                     s.pendingSha256 = remoteSha;
                     saveStateLocked(s);
-                    Log.i(TAG, "Web OTA v" + remoteVersion + " pasif '" + targetSlot + "' odasına indirildi ve doğrulandı; bir sonraki açılışta devreye girecek.");
+                    Log.i(TAG, "Web OTA v" + remoteVersion + " pasif '" + targetSlot + "' odasına indirildi ve doğrulandı; kalkan altında devreye alınıyor.");
                 }
             }
+            notifyApplyPendingInPlace();
         } finally {
             //noinspection ResultOfMethodCallIgnored
             partZip.delete();
             deleteRecursive(stageDir);
         }
+    }
+
+    private String getLocalApkVersionName() {
+        try {
+            PackageManager pm = activity.getPackageManager();
+            PackageInfo info = pm.getPackageInfo(activity.getPackageName(), 0);
+            return info.versionName != null ? info.versionName.trim() : "";
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private void notifyApplyPendingInPlace() {
+        mainHandler.post(() -> {
+            if (!activity.isFinishing() && !activity.isDestroyed()) {
+                activity.applyPendingWebBundleInPlace();
+            }
+        });
     }
 
     public void shutdown() {

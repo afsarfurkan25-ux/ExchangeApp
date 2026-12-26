@@ -46,6 +46,7 @@ declare global {
             recordJsDiagnostic?: (type: string, reason: string) => void;
             clearDiagnostics?: () => void;
             setForceSafeRasterMode?: (forceSoftware: boolean) => boolean;
+            checkAndApplyWebBundleNow?: () => boolean;
         };
         __kurmatikHandleBack?: () => 'handled' | 'at_root';
     }

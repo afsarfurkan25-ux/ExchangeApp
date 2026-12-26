@@ -24,6 +24,7 @@ import Register from './components/Admin/Register';
 import UserPanel from './components/User/UserPanel';
 import AccessDenied from './components/Shared/AccessDenied';
 import { WidgetErrorBoundary } from './components/Shared/ErrorBoundary';
+import ShowcaseAutoUpdateWatcher from './components/Shared/ShowcaseAutoUpdateWatcher';
 import './index.css';
 
 /**
@@ -773,6 +774,7 @@ function App() {
     <ExchangeProvider>
       <NotificationProvider>
         <Router>
+          <ShowcaseAutoUpdateWatcher />
           <NotificationOverlay />
           <Routes>
             <Route path="/" element={<DisplayScreen />} />
