@@ -8,6 +8,11 @@ import { supabase } from '../../supabaseClient';
 const PublicReleaseBanner: React.FC = () => {
     const [publicVersion, setPublicVersion] = useState<string | null>(null);
     const [dismissedVersion, setDismissedVersion] = useState<string | null>(null);
+    const [isApplying, setIsApplying] = useState(false);
+    const [hintMsg, setHintMsg] = useState<string | null>(null);
+
+    const isElectron = typeof window !== 'undefined' && Boolean(window.electronAPI);
+    const hasElectronWebOta = isElectron && typeof window.electronAPI?.applyPendingWebUpdate === 'function';
 
     useEffect(() => {
         let active = true;
@@ -51,6 +56,35 @@ const PublicReleaseBanner: React.FC = () => {
         return null;
     }
 
+    const handleRefreshClick = async () => {
+        if (hasElectronWebOta && window.electronAPI?.checkWebBundleNow && window.electronAPI?.applyPendingWebUpdate) {
+            setIsApplying(true);
+            setHintMsg(null);
+            try {
+                const status = await window.electronAPI.checkWebBundleNow();
+                if (status?.hasPendingUpdate) {
+                    const applied = await window.electronAPI.applyPendingWebUpdate();
+                    if (!applied?.applied) {
+                        setHintMsg('Paket uygulanamadı; lütfen daha sonra tekrar deneyin.');
+                        setIsApplying(false);
+                    }
+                    return;
+                }
+                setHintMsg('Bu PC sürümü için yeni web paketi hazır değil.');
+            } catch {
+                setHintMsg('Güncelleme indirilemedi; internet bağlantısını kontrol edin.');
+            } finally {
+                setIsApplying(false);
+            }
+            return;
+        }
+        if (isElectron && !hasElectronWebOta) {
+            setHintMsg('Bu eski PC kurulumu web paketini otomatik almıyor; bir kez güncel .EXE kurun.');
+            return;
+        }
+        window.location.reload();
+    };
+
     return (
         <div
             role="status"
@@ -72,11 +106,17 @@ const PublicReleaseBanner: React.FC = () => {
         >
             <span>
                 ✨ Yeni sürüm yayında: <strong>v{publicVersion}</strong> (mevcut: v{__APP_VERSION__})
+                {hintMsg && (
+                    <span style={{ display: 'block', fontSize: '11.5px', color: '#FDE68A', marginTop: '2px' }}>
+                        {hintMsg}
+                    </span>
+                )}
             </span>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <button
                     type="button"
-                    onClick={() => window.location.reload()}
+                    disabled={isApplying}
+                    onClick={() => void handleRefreshClick()}
                     style={{
                         background: 'linear-gradient(135deg, #D4A731, #B8860B)',
                         border: 'none',
@@ -85,10 +125,11 @@ const PublicReleaseBanner: React.FC = () => {
                         padding: '5px 12px',
                         fontSize: '12px',
                         fontWeight: 800,
-                        cursor: 'pointer',
+                        cursor: isApplying ? 'wait' : 'pointer',
+                        opacity: isApplying ? 0.7 : 1,
                     }}
                 >
-                    Şimdi Yenile
+                    {isApplying ? 'Güncelleniyor…' : 'Şimdi Yenile'}
                 </button>
                 <button
                     type="button"

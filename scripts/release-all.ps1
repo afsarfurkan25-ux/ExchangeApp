@@ -88,6 +88,13 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     Write-Host "[1/6] Surum guncelleniyor: v$currentVersion (code=$currentCode) -> v$targetVersion (code=$targetCode)" -ForegroundColor Green
 
     $pkgUpdated = ([regex]'"version"\s*:\s*"[^"]+"').Replace($pkgText, "`"version`": `"$targetVersion`"", 1)
+    if (-not $WebOnly) {
+        if ($pkgUpdated -match '"kurmatikNativeVersionCode"\s*:\s*\d+') {
+            $pkgUpdated = [regex]::Replace($pkgUpdated, '"kurmatikNativeVersionCode"\s*:\s*\d+', "`"kurmatikNativeVersionCode`": $targetCode")
+        } else {
+            $pkgUpdated = ([regex]'"version"\s*:\s*"[^"]+"').Replace($pkgUpdated, "`"version`": `"$targetVersion`",`n  `"kurmatikNativeVersionCode`": $targetCode", 1)
+        }
+    }
     [System.IO.File]::WriteAllText($pkgPath, $pkgUpdated, $utf8NoBom)
 
     $gradleUpdated = [regex]::Replace($gradleText, 'versionCode\s+\d+', "versionCode $targetCode")

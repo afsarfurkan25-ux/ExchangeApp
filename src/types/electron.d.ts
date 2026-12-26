@@ -6,6 +6,17 @@ export interface NativeUpdaterStatus {
     message?: string;
 }
 
+export interface WebOtaStatus {
+    activeSlot: 'blue' | 'green' | 'bundled';
+    activeVersion: string;
+    bundledVersion: string;
+    nativeVersionCode: number;
+    pendingSlot: string;
+    pendingVersion: string;
+    hasPendingUpdate: boolean;
+    activeConfirmed: boolean;
+}
+
 declare global {
     interface Window {
         electronAPI?: {
@@ -15,6 +26,10 @@ declare global {
             getUpdaterStatus?: () => Promise<NativeUpdaterStatus | null>;
             checkForUpdates?: () => Promise<NativeUpdaterStatus | null>;
             installUpdate?: () => Promise<boolean>;
+            getWebOtaStatus?: () => Promise<WebOtaStatus | null>;
+            checkWebBundleNow?: () => Promise<WebOtaStatus | null>;
+            applyPendingWebUpdate?: () => Promise<{ applied: boolean; status: WebOtaStatus } | null>;
+            confirmWebBundle?: () => Promise<boolean>;
             onUpdaterStatus?: (callback: (status: NativeUpdaterStatus) => void) => () => void;
         };
         KurmatikAndroidUpdater?: {

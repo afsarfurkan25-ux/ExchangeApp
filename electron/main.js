@@ -32,6 +32,7 @@ process.on('unhandledRejection', (reason) => {
 });
 
 const isDev = !app.isPackaged && !process.argv.includes('--preview');
+const pkgJson = require('../package.json');
 const {
     setupAutoUpdater,
     stopAutoUpdater,
@@ -39,12 +40,27 @@ const {
     installUpdateNow,
     getUpdaterStatus,
 } = require('./updater');
+const { createPcWebBundleUpdater } = require('./webBundleUpdater');
+
+const bundledIndexPath = path.join(__dirname, '../dist/index.html');
+const nativeVersionCode = Number(pkgJson.kurmatikNativeVersionCode || 0) || 0;
+const webBundleUpdater = app.isPackaged
+    ? createPcWebBundleUpdater({
+        userDataPath: app.getPath('userData'),
+        bundledIndexPath,
+        appVersion: app.getVersion(),
+        nativeVersionCode,
+        log,
+    })
+    : null;
 
 let Store = null;
 let storeInitPromise = null;
 let mainWindow = null;
 let tray = null;
 let currentStartUrl = '';
+let webOtaConfirmTimer = null;
+let webOtaDomCheckTimer = null;
 let blockerId;
 let powerWatchdogTimer = null;
 let unresponsiveTimer = null;
@@ -177,6 +193,43 @@ function openSafeExternal(targetUrl) {
     }
 }
 
+function clearWebOtaTimers() {
+    if (webOtaConfirmTimer) {
+        clearTimeout(webOtaConfirmTimer);
+        webOtaConfirmTimer = null;
+    }
+    if (webOtaDomCheckTimer) {
+        clearTimeout(webOtaDomCheckTimer);
+        webOtaDomCheckTimer = null;
+    }
+}
+
+function rollbackWebOtaAndReload(reason) {
+    if (!webBundleUpdater) return false;
+    const res = webBundleUpdater.rollbackActiveSlot(reason);
+    if (!res.rolledBack) return false;
+    clearWebOtaTimers();
+    currentStartUrl = res.startUrl;
+    if (!app.isQuitting && mainWindow && !mainWindow.isDestroyed()) {
+        log.warn(`Reloading window onto safe fallback URL after Web OTA rollback (${res.action})`);
+        mainWindow.loadURL(currentStartUrl);
+    }
+    return true;
+}
+
+function armWebOtaConfirmWatchdog() {
+    if (!webBundleUpdater) return;
+    clearWebOtaTimers();
+    const status = webBundleUpdater.getStatus();
+    if (status.activeSlot === 'bundled' || status.activeConfirmed) return;
+
+    // 22 sn içinde doğrulanmayan yeni OTA odasını otomatik geri al (yangın kalkanı)
+    webOtaConfirmTimer = setTimeout(() => {
+        webOtaConfirmTimer = null;
+        rollbackWebOtaAndReload('LOAD_CONFIRM_TIMEOUT_22S');
+    }, 22_000);
+}
+
 function createWindow() {
     const iconFile = process.platform === 'win32' ? '../public/Kurmatiklogo.ico' : '../public/Kurmatiklogo_256.png';
     mainWindow = new BrowserWindow({
@@ -220,9 +273,10 @@ function createWindow() {
     // Boşluk, Türkçe karakter ve '#' içeren Windows kurulum yolları için RFC uyumlu file:// URL
     const startUrl = isDev
         ? 'http://localhost:5173'
-        : pathToFileURL(path.join(__dirname, '../dist/index.html')).href;
+        : (webBundleUpdater ? webBundleUpdater.resolveStartUrl() : pathToFileURL(bundledIndexPath).href);
     currentStartUrl = startUrl;
 
+    armWebOtaConfirmWatchdog();
     mainWindow.loadURL(startUrl);
 
     if (isDev) {
@@ -231,12 +285,32 @@ function createWindow() {
 
     mainWindow.webContents.on('did-finish-load', () => {
         clearUnresponsiveTimers();
-        log.info('Main window loaded successfully');
+        log.info('Main window loaded successfully:', currentStartUrl);
+        if (webBundleUpdater && !webBundleUpdater.getStatus().activeConfirmed) {
+            if (webOtaDomCheckTimer) clearTimeout(webOtaDomCheckTimer);
+            // Eski bir web-bundle confirmWebBundle() çağırmıyorsa bile #root doluysa 1.5 sn sonra güvenle onayla
+            webOtaDomCheckTimer = setTimeout(async () => {
+                webOtaDomCheckTimer = null;
+                if (!mainWindow || mainWindow.isDestroyed()) return;
+                try {
+                    const count = await mainWindow.webContents.executeJavaScript(
+                        'document.getElementById("root")?.childElementCount || 0',
+                        true
+                    );
+                    if (Number(count) > 0) {
+                        clearWebOtaTimers();
+                        webBundleUpdater.confirmActiveSlot();
+                    }
+                } catch {
+                    // 22 sn watchdog devrede kalır
+                }
+            }, 1500);
+        }
     });
 
     // Kiosk penceresinin dış sitelere yönlendirilip preload electronAPI'nin ele geçirilmesini kesin engelle
     mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-        if (isAllowedAppNavigation(url, startUrl)) {
+        if (isAllowedAppNavigation(url, currentStartUrl)) {
             mainWindow.loadURL(url);
             return { action: 'deny' };
         }
@@ -245,7 +319,7 @@ function createWindow() {
     });
 
     mainWindow.webContents.on('will-navigate', (event, url) => {
-        if (!isAllowedAppNavigation(url, startUrl)) {
+        if (!isAllowedAppNavigation(url, currentStartUrl)) {
             event.preventDefault();
             openSafeExternal(url);
         }
@@ -255,10 +329,11 @@ function createWindow() {
         // ERR_ABORTED (-3) veya alt çerçeve hatalarında ana vitrini sıfırlama
         if (!isMainFrame || errorCode === -3) return;
         log.error(`Main window failed to load: ${errorCode} - ${errorDescription} at ${validatedURL}`);
+        if (rollbackWebOtaAndReload(`DID_FAIL_LOAD_${errorCode}`)) return;
         if (!isDev && mainWindow && !mainWindow.isDestroyed()) {
             setTimeout(() => {
                 if (mainWindow && !mainWindow.isDestroyed() && !app.isQuitting) {
-                    mainWindow.loadURL(startUrl);
+                    mainWindow.loadURL(currentStartUrl);
                 }
             }, 3000);
         }
@@ -269,6 +344,7 @@ function createWindow() {
         clearUnresponsiveTimers();
         if (app.isQuitting || details.reason === 'clean-exit') return;
         log.error('Renderer process gone:', details.reason, details.exitCode);
+        if (rollbackWebOtaAndReload(`RENDER_PROCESS_GONE_${details.reason}`)) return;
 
         const now = Date.now();
         if (now - lastRendererCrashMs > 60_000) {
@@ -546,6 +622,9 @@ app.whenReady().then(async () => {
             onStatus: sendUpdaterStatusToRenderer,
             onPrepareInstall: prepareWindowForUpdateInstall,
         });
+        if (webBundleUpdater) {
+            webBundleUpdater.startBackgroundPolling();
+        }
     }
 
     app.on('activate', () => {
@@ -576,8 +655,12 @@ app.on('window-all-closed', () => {
 
 app.on('will-quit', () => {
     app.isQuitting = true;
+    clearWebOtaTimers();
     flushPendingStoreWrites();
     stopAutoUpdater();
+    if (webBundleUpdater) {
+        webBundleUpdater.stop();
+    }
     if (powerWatchdogTimer) {
         clearInterval(powerWatchdogTimer);
         powerWatchdogTimer = null;
@@ -610,6 +693,37 @@ ipcMain.handle('updater-check', async (event) => {
 ipcMain.handle('updater-install', (event) => {
     if (!isTrustedIpcSender(event)) return false;
     return installUpdateNow();
+});
+
+ipcMain.handle('web-ota-get-status', (event) => {
+    if (!isTrustedIpcSender(event) || !webBundleUpdater) return null;
+    return webBundleUpdater.getStatus();
+});
+
+ipcMain.handle('web-ota-check-now', async (event) => {
+    if (!isTrustedIpcSender(event) || !webBundleUpdater) return null;
+    return await webBundleUpdater.checkNow();
+});
+
+ipcMain.handle('web-ota-apply-pending', (event) => {
+    if (!isTrustedIpcSender(event) || !webBundleUpdater) return null;
+    const res = webBundleUpdater.applyPendingNow();
+    if (res.applied && res.startUrl && mainWindow && !mainWindow.isDestroyed()) {
+        currentStartUrl = res.startUrl;
+        armWebOtaConfirmWatchdog();
+        setImmediate(() => {
+            if (!app.isQuitting && mainWindow && !mainWindow.isDestroyed()) {
+                mainWindow.loadURL(currentStartUrl);
+            }
+        });
+    }
+    return { applied: res.applied, status: res.status };
+});
+
+ipcMain.handle('web-ota-confirm', (event) => {
+    if (!isTrustedIpcSender(event) || !webBundleUpdater) return false;
+    clearWebOtaTimers();
+    return webBundleUpdater.confirmActiveSlot();
 });
 
 ipcMain.handle('store-get', async (event, key) => {

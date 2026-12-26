@@ -45,6 +45,11 @@ if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'fu
           } catch {
             // ignore bridge race
           }
+          try {
+            void window.electronAPI?.confirmWebBundle?.()?.catch?.(() => {});
+          } catch {
+            // ignore IPC race
+          }
         });
       } else if (attempt < 25) {
         setTimeout(() => signalNativeTvShowcaseReady(attempt + 1), 80);

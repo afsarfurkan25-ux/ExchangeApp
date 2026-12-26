@@ -7,6 +7,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getUpdaterStatus: () => ipcRenderer.invoke('updater-get-status'),
     checkForUpdates: () => ipcRenderer.invoke('updater-check'),
     installUpdate: () => ipcRenderer.invoke('updater-install'),
+    getWebOtaStatus: () => ipcRenderer.invoke('web-ota-get-status'),
+    checkWebBundleNow: () => ipcRenderer.invoke('web-ota-check-now'),
+    applyPendingWebUpdate: () => ipcRenderer.invoke('web-ota-apply-pending'),
+    confirmWebBundle: () => ipcRenderer.invoke('web-ota-confirm'),
     onUpdaterStatus: (callback) => {
         if (typeof callback !== 'function') return () => {};
         const listener = (_event, status) => callback(status);
