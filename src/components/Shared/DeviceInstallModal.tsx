@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 
 interface DeviceInstallModalProps {
@@ -6,7 +6,42 @@ interface DeviceInstallModalProps {
     onClose: () => void;
 }
 
+interface BinaryMeta {
+    version: string;
+    sizeMb: string;
+}
+
+function formatMb(bytes: number): string {
+    if (!Number.isFinite(bytes) || bytes <= 0) return '';
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function resolveDownloadBase(): string {
+    if (typeof window === 'undefined') return 'https://kurmatik.net';
+    const host = window.location.hostname.toLowerCase();
+    if (host === 'kurmatik.net' || host === 'www.kurmatik.net') {
+        return '';
+    }
+    return 'https://kurmatik.net';
+}
+
 const DeviceInstallModal: React.FC<DeviceInstallModalProps> = ({ isOpen, onClose }) => {
+    const [tvMeta, setTvMeta] = useState<BinaryMeta | null>(null);
+    const [pcMeta, setPcMeta] = useState<BinaryMeta | null>(null);
+    const [copiedKey, setCopiedKey] = useState<'tv' | 'pc' | null>(null);
+    const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    const downloadBase = resolveDownloadBase();
+    const tvHref = `${downloadBase}/indir/Kurmatik-Exchange-TV.apk`;
+    const pcHref = `${downloadBase}/indir/Kurmatik-Exchange-PC-Setup.exe`;
+    const kurHref = `${downloadBase}/kur`;
+
+    useEffect(() => {
+        return () => {
+            if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+        };
+    }, []);
+
     useEffect(() => {
         if (!isOpen) return;
         const handleKeyDown = (e: KeyboardEvent) => {
@@ -18,6 +53,83 @@ const DeviceInstallModal: React.FC<DeviceInstallModalProps> = ({ isOpen, onClose
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
     }, [isOpen, onClose]);
+
+    // Yalnızca modal açıldığında tek seferlik gerçek sürüm / boyut bilgisi okunur (arka plan polling yok)
+    useEffect(() => {
+        if (!isOpen || typeof fetch === 'undefined') return;
+        const isTest = typeof import.meta !== 'undefined' && import.meta.env?.MODE === 'test';
+        if (isTest) return;
+
+        const controller = new AbortController();
+        const ts = Date.now();
+        const metaBase = resolveDownloadBase();
+
+        void (async () => {
+            try {
+                const res = await fetch(`${metaBase}/indir/android-latest.json?t=${ts}`, {
+                    signal: controller.signal,
+                    cache: 'no-store',
+                });
+                if (res.ok) {
+                    const data = (await res.json()) as { versionName?: string; size?: number };
+                    if (data?.versionName) {
+                        setTvMeta({
+                            version: String(data.versionName).trim(),
+                            sizeMb: formatMb(Number(data.size ?? 0)),
+                        });
+                    }
+                }
+            } catch {
+                // Ağ geçici kesilirse indirme linkleri yine çalışır
+            }
+        })();
+
+        void (async () => {
+            try {
+                const res = await fetch(`${metaBase}/indir/latest.yml?t=${ts}`, {
+                    signal: controller.signal,
+                    cache: 'no-store',
+                });
+                if (res.ok) {
+                    const text = await res.text();
+                    const vMatch = text.match(/version:\s*([^\s'"]+)/);
+                    const sMatch = text.match(/size:\s*(\d+)/);
+                    if (vMatch?.[1]) {
+                        setPcMeta({
+                            version: vMatch[1].trim(),
+                            sizeMb: formatMb(Number(sMatch?.[1] ?? 0)),
+                        });
+                    }
+                }
+            } catch {
+                // Ağ geçici kesilirse indirme linkleri yine çalışır
+            }
+        })();
+
+        return () => controller.abort();
+    }, [isOpen]);
+
+    const handleCopyShortUrl = async (key: 'tv' | 'pc', url: string) => {
+        try {
+            if (navigator.clipboard?.writeText) {
+                await navigator.clipboard.writeText(url);
+            } else {
+                const ta = document.createElement('textarea');
+                ta.value = url;
+                ta.style.position = 'fixed';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.select();
+                document.execCommand('copy');
+                document.body.removeChild(ta);
+            }
+            setCopiedKey(key);
+            if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+            copyTimerRef.current = setTimeout(() => setCopiedKey(null), 2000);
+        } catch {
+            // Clipboard engellenirse kullanıcı metni elle kopyalayabilir
+        }
+    };
 
     if (!isOpen) return null;
 
@@ -49,6 +161,7 @@ const DeviceInstallModal: React.FC<DeviceInstallModalProps> = ({ isOpen, onClose
                     width: '100%',
                     maxHeight: '92vh',
                     overflowY: 'auto',
+                    boxSizing: 'border-box',
                     boxShadow: '0 24px 64px rgba(0, 0, 0, 0.8)',
                     color: '#E2E8F0',
                     fontFamily: "'DM Sans', sans-serif",
@@ -99,7 +212,7 @@ const DeviceInstallModal: React.FC<DeviceInstallModalProps> = ({ isOpen, onClose
                 <div
                     style={{
                         display: 'grid',
-                        gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))',
+                        gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
                         gap: '16px',
                         marginBottom: '18px',
                     }}
@@ -111,6 +224,7 @@ const DeviceInstallModal: React.FC<DeviceInstallModalProps> = ({ isOpen, onClose
                             border: '1px solid rgba(212, 167, 49, 0.35)',
                             borderRadius: '16px',
                             padding: '18px 16px',
+                            boxSizing: 'border-box',
                             display: 'flex',
                             flexDirection: 'column',
                             alignItems: 'center',
@@ -121,6 +235,11 @@ const DeviceInstallModal: React.FC<DeviceInstallModalProps> = ({ isOpen, onClose
                         <div style={{ fontSize: '15px', fontWeight: 800, color: '#F5D56E' }}>
                             📺 Android TV &amp; TV Box (.APK)
                         </div>
+                        {tvMeta && (
+                            <div style={{ fontSize: '11.5px', color: '#CBD5E1', fontWeight: 600 }}>
+                                Sürüm v{tvMeta.version}{tvMeta.sizeMb ? ` · ${tvMeta.sizeMb}` : ''}
+                            </div>
+                        )}
                         <div
                             style={{
                                 background: '#ffffff',
@@ -138,25 +257,45 @@ const DeviceInstallModal: React.FC<DeviceInstallModalProps> = ({ isOpen, onClose
                                 level="M"
                             />
                         </div>
-                        <div
-                            style={{
-                                fontSize: '12px',
-                                fontFamily: 'Consolas, monospace',
-                                background: 'rgba(10, 14, 26, 0.65)',
-                                border: '1px solid rgba(212, 167, 49, 0.3)',
-                                color: '#F5D56E',
-                                padding: '4px 10px',
-                                borderRadius: '999px',
-                                fontWeight: 700,
-                            }}
-                        >
-                            kurmatik.net/tv
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', justifyContent: 'center' }}>
+                            <span
+                                style={{
+                                    fontSize: '12px',
+                                    fontFamily: 'Consolas, monospace',
+                                    background: 'rgba(10, 14, 26, 0.65)',
+                                    border: '1px solid rgba(212, 167, 49, 0.3)',
+                                    color: '#F5D56E',
+                                    padding: '4px 10px',
+                                    borderRadius: '999px',
+                                    fontWeight: 700,
+                                }}
+                            >
+                                kurmatik.net/tv
+                            </span>
+                            <button
+                                type="button"
+                                onClick={() => void handleCopyShortUrl('tv', 'https://kurmatik.net/tv')}
+                                style={{
+                                    background: 'rgba(212, 167, 49, 0.14)',
+                                    border: '1px solid rgba(212, 167, 49, 0.35)',
+                                    color: '#F5D56E',
+                                    borderRadius: '999px',
+                                    padding: '4px 9px',
+                                    fontSize: '11px',
+                                    fontWeight: 700,
+                                    cursor: 'pointer',
+                                }}
+                            >
+                                {copiedKey === 'tv' ? '✓ Kopyalandı' : 'Kopyala'}
+                            </button>
                         </div>
                         <a
-                            href="https://kurmatik.net/tv"
-                            download
+                            href={tvHref}
+                            download="Kurmatik-Exchange-TV.apk"
+                            rel="noopener noreferrer"
                             style={{
                                 width: '100%',
+                                boxSizing: 'border-box',
                                 marginTop: 'auto',
                                 padding: '11px 14px',
                                 borderRadius: '11px',
@@ -180,6 +319,7 @@ const DeviceInstallModal: React.FC<DeviceInstallModalProps> = ({ isOpen, onClose
                             border: '1px solid rgba(255, 255, 255, 0.12)',
                             borderRadius: '16px',
                             padding: '18px 16px',
+                            boxSizing: 'border-box',
                             display: 'flex',
                             flexDirection: 'column',
                             alignItems: 'center',
@@ -190,6 +330,11 @@ const DeviceInstallModal: React.FC<DeviceInstallModalProps> = ({ isOpen, onClose
                         <div style={{ fontSize: '15px', fontWeight: 800, color: '#E2E8F0' }}>
                             💻 Windows Bilgisayar (.EXE)
                         </div>
+                        {pcMeta && (
+                            <div style={{ fontSize: '11.5px', color: '#CBD5E1', fontWeight: 600 }}>
+                                Sürüm v{pcMeta.version}{pcMeta.sizeMb ? ` · ${pcMeta.sizeMb}` : ''}
+                            </div>
+                        )}
                         <div
                             style={{
                                 width: '144px',
@@ -209,25 +354,45 @@ const DeviceInstallModal: React.FC<DeviceInstallModalProps> = ({ isOpen, onClose
                                 Windows 10 / 11 Kiosk
                             </span>
                         </div>
-                        <div
-                            style={{
-                                fontSize: '12px',
-                                fontFamily: 'Consolas, monospace',
-                                background: 'rgba(10, 14, 26, 0.65)',
-                                border: '1px solid rgba(255, 255, 255, 0.15)',
-                                color: '#CBD5E1',
-                                padding: '4px 10px',
-                                borderRadius: '999px',
-                                fontWeight: 700,
-                            }}
-                        >
-                            kurmatik.net/pc
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', justifyContent: 'center' }}>
+                            <span
+                                style={{
+                                    fontSize: '12px',
+                                    fontFamily: 'Consolas, monospace',
+                                    background: 'rgba(10, 14, 26, 0.65)',
+                                    border: '1px solid rgba(255, 255, 255, 0.15)',
+                                    color: '#CBD5E1',
+                                    padding: '4px 10px',
+                                    borderRadius: '999px',
+                                    fontWeight: 700,
+                                }}
+                            >
+                                kurmatik.net/pc
+                            </span>
+                            <button
+                                type="button"
+                                onClick={() => void handleCopyShortUrl('pc', 'https://kurmatik.net/pc')}
+                                style={{
+                                    background: 'rgba(255, 255, 255, 0.08)',
+                                    border: '1px solid rgba(255, 255, 255, 0.18)',
+                                    color: '#E2E8F0',
+                                    borderRadius: '999px',
+                                    padding: '4px 9px',
+                                    fontSize: '11px',
+                                    fontWeight: 700,
+                                    cursor: 'pointer',
+                                }}
+                            >
+                                {copiedKey === 'pc' ? '✓ Kopyalandı' : 'Kopyala'}
+                            </button>
                         </div>
                         <a
-                            href="https://kurmatik.net/pc"
-                            download
+                            href={pcHref}
+                            download="Kurmatik-Exchange-PC-Setup.exe"
+                            rel="noopener noreferrer"
                             style={{
                                 width: '100%',
+                                boxSizing: 'border-box',
                                 marginTop: 'auto',
                                 padding: '11px 14px',
                                 borderRadius: '11px',
@@ -259,7 +424,15 @@ const DeviceInstallModal: React.FC<DeviceInstallModalProps> = ({ isOpen, onClose
                     <strong style={{ color: '#F5D56E' }}>TV Hızlı Kurulum:</strong> TV&apos;nizdeki{' '}
                     <strong>Downloader</strong> uygulamasına veya tarayıcıya{' '}
                     <strong style={{ color: '#F5D56E' }}>kurmatik.net/tv</strong> yazıp kumandadan{' '}
-                    <strong>OK</strong> tuşuna basın. Kurulumdan sonra sol üstteki logoya tıklayarak dükkan hesabınıza giriş yapabilirsiniz.
+                    <strong>OK</strong> tuşuna basın. Kurulumdan sonra sol üstteki logoya tıklayarak dükkan hesabınıza giriş yapabilirsiniz.{' '}
+                    <a
+                        href={kurHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={{ color: '#F5D56E', fontWeight: 700, textDecoration: 'underline' }}
+                    >
+                        Kurulum sayfasını aç →
+                    </a>
                 </div>
             </div>
         </div>

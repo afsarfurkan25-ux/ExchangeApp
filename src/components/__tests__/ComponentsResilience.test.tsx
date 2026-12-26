@@ -1211,6 +1211,26 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
         }
     });
 
+    it('Kayıt Ol (Register) ekranında web tarayıcısında Android TV & PC Vitrin Uygulamasını İndir butonu görünür, formu göndermeden modalı açar ve doğrudan indirme linklerini verir', () => {
+        const ctx = createMockContext({ currentUser: null });
+        const view = renderWithProviders(<Register />, ctx);
+
+        const dlBtn = screen.getByRole('button', { name: /Android TV & .*PC Vitrin Uygulamasını İndir/i });
+        fireEvent.click(dlBtn);
+
+        expect(screen.getByText(/Android TV & Bilgisayar Kurulumu/i)).toBeInTheDocument();
+        expect(screen.queryByText(/gereklidir/i)).toBeNull();
+
+        const tvLink = screen.getByRole('link', { name: /Android TV APK İndir/i });
+        const pcLink = screen.getByRole('link', { name: /Windows PC Kurulum İndir/i });
+        expect(tvLink.getAttribute('href')).toContain('/indir/Kurmatik-Exchange-TV.apk');
+        expect(tvLink.getAttribute('download')).toBe('Kurmatik-Exchange-TV.apk');
+        expect(pcLink.getAttribute('href')).toContain('/indir/Kurmatik-Exchange-PC-Setup.exe');
+        expect(pcLink.getAttribute('download')).toBe('Kurmatik-Exchange-PC-Setup.exe');
+        expect(screen.getAllByRole('button', { name: /Kopyala/i }).length).toBe(2);
+        view.unmount();
+    });
+
     it('Self-servis TV / PC Kur butonu yalnızca Web tarayıcısında görünür, QR kodlu kurulum modalını açar ve Android/Electron içinde gizlenir', async () => {
         const ctx = createMockContext({
             currentUser: {

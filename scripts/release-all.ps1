@@ -95,7 +95,7 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     [System.IO.File]::WriteAllText($gradlePath, $gradleUpdated, $utf8NoBom)
 
     $kurHtmlPath = Join-Path $RootDir "public\kur.html"
-    if (Test-Path $kurHtmlPath) {
+    if (-not $WebOnly -and (Test-Path $kurHtmlPath)) {
         $kurText = [System.IO.File]::ReadAllText($kurHtmlPath)
         $kurText = [regex]::Replace($kurText, 'Kurmatik-Exchange-TV\.apk(\?v=[^"]+)?', "Kurmatik-Exchange-TV.apk?v=$targetVersion")
         $kurText = [regex]::Replace($kurText, 'Kurmatik-Exchange-PC-Setup\.exe(\?v=[^"]+)?', "Kurmatik-Exchange-PC-Setup.exe?v=$targetVersion")

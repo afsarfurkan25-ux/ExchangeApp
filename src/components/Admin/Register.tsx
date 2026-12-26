@@ -3,6 +3,7 @@ import { useNavigate, Link, Navigate } from 'react-router-dom';
 import { supabase } from '../../supabaseClient';
 import { useExchange } from '../../hooks/useExchange';
 import { validateEmail, validatePasswordStrength, hashPasswordBcrypt } from '../../utils/validation';
+import DeviceInstallModal from '../Shared/DeviceInstallModal';
 
 const Register: React.FC = () => {
     const navigate = useNavigate();
@@ -29,6 +30,8 @@ const Register: React.FC = () => {
     const [error, setError] = useState('');
     const [successMsg, setSuccessMsg] = useState('');
     const [isLoading, setIsLoading] = useState(false);
+    const [showDeviceInstallModal, setShowDeviceInstallModal] = useState(false);
+    const isWebBrowser = typeof window !== 'undefined' && !window.KurmatikAndroidUpdater && !window.electronAPI;
 
     const inputFocusStyle = (e: React.FocusEvent<HTMLInputElement>) => {
         e.target.style.borderColor = '#D4A731';
@@ -554,8 +557,35 @@ const Register: React.FC = () => {
                             Giriş Yap
                         </Link>
                     </div>
+
+                    {isWebBrowser && (
+                        <div style={{ marginTop: '10px', paddingTop: '14px', borderTop: '1px solid rgba(255, 255, 255, 0.06)' }}>
+                            <button
+                                type="button"
+                                onClick={() => setShowDeviceInstallModal(true)}
+                                style={{
+                                    background: 'rgba(212, 167, 49, 0.08)',
+                                    border: '1px solid rgba(212, 167, 49, 0.28)',
+                                    borderRadius: '10px',
+                                    color: '#F5D56E',
+                                    padding: '9px 14px',
+                                    fontSize: '12.5px',
+                                    fontWeight: 700,
+                                    cursor: 'pointer',
+                                    width: '100%',
+                                    boxSizing: 'border-box',
+                                }}
+                            >
+                                📺 Android TV &amp; 💻 PC Vitrin Uygulamasını İndir
+                            </button>
+                        </div>
+                    )}
                 </form>
             </div>
+            <DeviceInstallModal
+                isOpen={showDeviceInstallModal}
+                onClose={() => setShowDeviceInstallModal(false)}
+            />
         </div>
     );
 };
