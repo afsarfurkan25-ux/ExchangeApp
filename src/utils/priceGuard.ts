@@ -43,9 +43,17 @@ export function clampProductColWidth(val: unknown): number {
     return Math.min(55, Math.max(26, Math.round(n * 2) / 2));
 }
 
+export const DEFAULT_PRICE_FONT_SIZE = 125;
+
 export function clampDisplayFontSize(val: unknown): number {
     const n = Number(val);
     if (!Number.isFinite(n)) return 100;
+    return Math.min(160, Math.max(70, Math.round(n)));
+}
+
+export function clampPriceFontSize(val: unknown): number {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return DEFAULT_PRICE_FONT_SIZE;
     return Math.min(160, Math.max(70, Math.round(n)));
 }
 
@@ -60,6 +68,7 @@ export interface MemberShopPreferences {
     scrollingText: string;
     qrUrl: string;
     displayFontSize: number;
+    priceFontSize?: number;
     marginType: 'percent' | 'amount';
     marginBuy: number;
     marginSell: number;

@@ -208,9 +208,9 @@ body,
   /* Chromium 60-78 (Android 7-9 TV) saf vh yedeği */
   font-size: 4.5vh;
   /* Chromium 79-104 (clamp destekli, cqw öncesi) yedeği */
-  font-size: clamp(19px, calc(4.8vh * var(--rt-row-scale, 1) * var(--rt-font-scale, 1)), 60px);
+  font-size: clamp(18px, calc(5.0vh * var(--rt-row-scale, 1) * var(--rt-font-scale, 1)), 76px);
   /* Modern tarayıcılar ve Android TV: bulunduğu hücre genişliğine (cqw) ve satır yüksekliğine göre dinamik büyür, taşmaz */
-  font-size: clamp(19px, min(18.5cqw, calc(5.0vh * var(--rt-row-scale, 1) * var(--rt-font-scale, 1))), 62px);
+  font-size: clamp(18px, min(21.5cqw, calc(5.0vh * var(--rt-row-scale, 1) * var(--rt-font-scale, 1))), 76px);
 }
 
 .bottom-bar-label {

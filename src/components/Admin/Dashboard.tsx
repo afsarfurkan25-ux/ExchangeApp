@@ -33,9 +33,11 @@ import {
     formatRatesForEditor,
     DEFAULT_RIGHT_PANEL_WIDTH,
     DEFAULT_PRODUCT_COL_WIDTH,
+    DEFAULT_PRICE_FONT_SIZE,
     clampRightPanelWidth,
     clampProductColWidth,
     clampDisplayFontSize,
+    clampPriceFontSize,
 } from '../../utils/priceGuard';
 
 const Dashboard: React.FC = () => {
@@ -43,6 +45,7 @@ const Dashboard: React.FC = () => {
     const context = useExchange();
     const { settings, updateSettings, memberPreferences, updateMemberPreferences, rates, updateRates, tickerItems, updateTickerItems, members, updateMembers, deleteMembers, updateMemberPassword, historyLogs, clearHistory, logoutUser, currentUser, refreshTables, liveMarketRates, refreshAllData } = context;
     const ownShopName = (memberPreferences?.shopName || currentUser?.shopName || settings.shopName).trim() || settings.shopName;
+    const ownPriceFontSize = clampPriceFontSize(memberPreferences?.priceFontSize ?? settings.priceFontSize ?? DEFAULT_PRICE_FONT_SIZE);
     const {
         platform: updaterPlatform,
         isBusy: isUpdaterBusy,
@@ -149,6 +152,7 @@ const Dashboard: React.FC = () => {
 
 
     const [localFontSize, setLocalFontSize] = useState(settings.displayFontSize || 100);
+    const [localPriceFontSize, setLocalPriceFontSize] = useState<number>(ownPriceFontSize);
     const [localRightPanelWidth, setLocalRightPanelWidth] = useState<number>(
         clampRightPanelWidth(settings.rightPanelWidth ?? DEFAULT_RIGHT_PANEL_WIDTH)
     );
@@ -237,6 +241,14 @@ const Dashboard: React.FC = () => {
         setPrevOwnShopName(ownShopName);
         if (!settingsDirty) {
             setLocalShopName(ownShopName);
+        }
+    }
+
+    const [prevOwnPriceFontSize, setPrevOwnPriceFontSize] = useState(ownPriceFontSize);
+    if (prevOwnPriceFontSize !== ownPriceFontSize) {
+        setPrevOwnPriceFontSize(ownPriceFontSize);
+        if (!settingsDirty) {
+            setLocalPriceFontSize(ownPriceFontSize);
         }
     }
 
@@ -505,19 +517,25 @@ const Dashboard: React.FC = () => {
             return;
         }
 
-        // 2b. Kullanıcının (Admin / Yönetici) kendi mağaza adını izole olarak kaydet
-        if (currentUser && (
+        // 2b. Kullanıcının (Admin / Yönetici) kendi mağaza adını ve alış/satış fiyat puntosunu izole olarak kaydet
+        const cleanPriceFontSize = clampPriceFontSize(localPriceFontSize);
+        const shopNameChanged =
             cleanShopName !== ownShopName ||
             cleanShopName !== (memberPreferences?.shopName || '').trim() ||
-            cleanShopName !== (currentUser.shopName || '').trim()
-        )) {
-            const prefRes = await updateMemberPreferences({ shopName: cleanShopName });
+            cleanShopName !== (currentUser?.shopName || '').trim();
+        const priceFontChanged = cleanPriceFontSize !== clampPriceFontSize(memberPreferences?.priceFontSize ?? DEFAULT_PRICE_FONT_SIZE);
+        if (currentUser && (shopNameChanged || priceFontChanged)) {
+            const prefRes = await updateMemberPreferences({
+                shopName: cleanShopName,
+                priceFontSize: cleanPriceFontSize,
+            });
             if (!prefRes.ok) {
-                alert('Mağaza adı kaydedilemedi: ' + (prefRes.error || 'Yetki hatası'));
+                alert('Kullanıcı ayarları kaydedilemedi: ' + (prefRes.error || 'Yetki hatası'));
                 return;
             }
         }
         setLocalShopName(cleanShopName);
+        setLocalPriceFontSize(cleanPriceFontSize);
         setSettingsDirty(false);
 
         if (currentUser?.id) {
@@ -608,6 +626,7 @@ const Dashboard: React.FC = () => {
             localTicker !== settings.scrollingText ||
             (localQrUrl || '') !== (settings.qrUrl || '') ||
             localFontSize !== (settings.displayFontSize || 100) ||
+            localPriceFontSize !== ownPriceFontSize ||
             localIsApiMode !== Boolean(settings.isApiMode) ||
             String(localMargin) !== String(settings.margin ?? 0);
         if (!hasOtherUnsavedSettings) {
@@ -906,6 +925,8 @@ const Dashboard: React.FC = () => {
             handleSaveSettings={handleSaveSettings}
             localFontSize={localFontSize}
             setLocalFontSize={setLocalFontSize}
+            localPriceFontSize={localPriceFontSize}
+            setLocalPriceFontSize={setLocalPriceFontSize}
             localRates={localRates}
             setLocalRates={setLocalRates}
             handleRateChange={handleRateChange}

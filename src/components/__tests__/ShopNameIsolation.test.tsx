@@ -181,7 +181,7 @@ describe('Admin / Yönetici / Üye mağaza adı izolasyonu', () => {
 
         await waitFor(() => {
             expect(mockUpdateSettings).toHaveBeenCalledTimes(1);
-            expect(mockUpdateMemberPreferences).toHaveBeenCalledWith({ shopName: 'KUYUMCU 2 SARRAFİYE' });
+            expect(mockUpdateMemberPreferences).toHaveBeenCalledWith({ shopName: 'KUYUMCU 2 SARRAFİYE', priceFontSize: 125 });
         });
         expect(mockUpdateSettings.mock.calls[0][0].shopName).toBe('MERKEZ VİTRİN');
         expect(JSON.parse(localStorage.getItem('userPanelSettings_u-y2') || '{}').shopName).toBe('KUYUMCU 2 SARRAFİYE');
@@ -213,7 +213,7 @@ describe('Admin / Yönetici / Üye mağaza adı izolasyonu', () => {
 
         await waitFor(() => {
             expect(mockUpdateSettings).toHaveBeenCalledTimes(1);
-            expect(mockUpdateMemberPreferences).toHaveBeenCalledWith({ shopName: 'ADMIN YENİ İSİM' });
+            expect(mockUpdateMemberPreferences).toHaveBeenCalledWith({ shopName: 'ADMIN YENİ İSİM', priceFontSize: 125 });
         });
         expect(mockUpdateSettings.mock.calls[0][0].shopName).toBe('MERKEZ VİTRİN');
     });
@@ -243,13 +243,14 @@ describe('Admin / Yönetici / Üye mağaza adı izolasyonu', () => {
 
         const shopInput = await screen.findByDisplayValue('KUYUMCU 2');
         fireEvent.change(shopInput, { target: { value: 'KUYUMCU 2 PANEL' } });
+        fireEvent.click(screen.getByRole('button', { name: /Fiyat boyutunu büyüt/i }));
 
         const saveBtn = screen.getByRole('button', { name: /AYARLARI KAYDET/i });
         fireEvent.click(saveBtn);
 
         await waitFor(() => {
             expect(mockUpdateSettings).toHaveBeenCalledTimes(1);
-            expect(mockUpdateMemberPreferences).toHaveBeenCalledWith({ shopName: 'KUYUMCU 2 PANEL' });
+            expect(mockUpdateMemberPreferences).toHaveBeenCalledWith({ shopName: 'KUYUMCU 2 PANEL', priceFontSize: 130 });
         });
         expect(mockUpdateSettings.mock.calls[0][0].shopName).toBe('MERKEZ VİTRİN');
     });

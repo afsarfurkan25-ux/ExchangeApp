@@ -7,7 +7,9 @@ import {
     isEmptySellValue,
     formatDisplayPrice,
     DEFAULT_PRODUCT_COL_WIDTH,
+    DEFAULT_PRICE_FONT_SIZE,
     clampProductColWidth,
+    clampPriceFontSize,
 } from '../../utils/priceGuard';
 
 interface RateTableProps {
@@ -59,6 +61,7 @@ const iconClassStyles: { [key: string]: React.CSSProperties } = {
 
 interface RateTableViewProps extends RateTableProps {
     displayFontSize: number;
+    priceFontSize: number;
     defaultProductColWidth: number;
     isOffline: boolean;
 }
@@ -69,6 +72,7 @@ const RateTableLegacyBridge: React.FC<RateTableProps> = (props) => {
         <RateTableView
             {...props}
             displayFontSize={displaySettings.displayFontSize || 100}
+            priceFontSize={displaySettings.priceFontSize ?? DEFAULT_PRICE_FONT_SIZE}
             defaultProductColWidth={displaySettings.productColWidth ?? DEFAULT_PRODUCT_COL_WIDTH}
             isOffline={isOffline}
         />
@@ -82,6 +86,7 @@ const RateTable: React.FC<RateTableProps> = (props) => {
             <RateTableView
                 {...props}
                 displayFontSize={core.displaySettings.displayFontSize || 100}
+                priceFontSize={core.displaySettings.priceFontSize ?? DEFAULT_PRICE_FONT_SIZE}
                 defaultProductColWidth={core.displaySettings.productColWidth ?? DEFAULT_PRODUCT_COL_WIDTH}
                 isOffline={core.isOffline}
             />
@@ -95,6 +100,7 @@ const RateTableView: React.FC<RateTableViewProps> = React.memo(({
     productColWidth,
     onProductColResize,
     displayFontSize,
+    priceFontSize,
     defaultProductColWidth,
     isOffline,
 }) => {
@@ -228,7 +234,7 @@ const RateTableView: React.FC<RateTableViewProps> = React.memo(({
         };
     }, [rates]);
     const needsTableScroll = goldRates.length + currencyRates.length > 14;
-    const priceFontScale = Number(Math.min(1.25, Math.max(0.7, fontScale)).toFixed(3));
+    const priceFontScale = Number((clampPriceFontSize(priceFontSize) / 100).toFixed(3));
 
     return (
         <div ref={tableWrapperRef} className="rate-table-wrapper" style={{

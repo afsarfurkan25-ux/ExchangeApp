@@ -14,6 +14,8 @@ import {
     isDefaultQrUrl,
     roundHalfUp,
     clampDisplayFontSize,
+    clampPriceFontSize,
+    DEFAULT_PRICE_FONT_SIZE,
     type MemberShopPreferences,
 } from './priceGuard';
 import type { Rate } from '../context/ExchangeContext';
@@ -235,5 +237,9 @@ describe('Price Guard — Sıfır Hata Matematiksel Fiyat Koruması', () => {
         expect(clampDisplayFontSize(50)).toBe(70);
         expect(clampDisplayFontSize(200)).toBe(160);
         expect(clampDisplayFontSize(105)).toBe(105);
+        expect(clampPriceFontSize(undefined)).toBe(DEFAULT_PRICE_FONT_SIZE);
+        expect(clampPriceFontSize(40)).toBe(70);
+        expect(clampPriceFontSize(220)).toBe(160);
+        expect(clampPriceFontSize(145)).toBe(145);
     });
 });

@@ -7,8 +7,10 @@ import {
     joinTickerBuySellValue,
     DEFAULT_RIGHT_PANEL_WIDTH,
     DEFAULT_PRODUCT_COL_WIDTH,
+    DEFAULT_PRICE_FONT_SIZE,
     DEFAULT_QR_URL,
     clampDisplayFontSize,
+    clampPriceFontSize,
 } from '../../utils/priceGuard';
 import { playPriceUpdateChime } from '../../utils/soundChime';
 
@@ -117,6 +119,8 @@ interface RateManagementProps {
     // Font size
     localFontSize: number;
     setLocalFontSize: (v: number) => void;
+    localPriceFontSize?: number;
+    setLocalPriceFontSize?: (v: number) => void;
 
     // Rates
     localRates: Rate[];
@@ -200,6 +204,8 @@ const RateManagement: React.FC<RateManagementProps> = ({
     setLocalRightPanelWidth,
     localProductColWidth = DEFAULT_PRODUCT_COL_WIDTH,
     setLocalProductColWidth,
+    localPriceFontSize = DEFAULT_PRICE_FONT_SIZE,
+    setLocalPriceFontSize,
 }) => {
     const tableContainerRef = useRef<HTMLDivElement>(null);
     const [tableWidth, setTableWidth] = React.useState<number | null>(null);
@@ -326,9 +332,9 @@ const RateManagement: React.FC<RateManagementProps> = ({
 
             {/* Fiyat Yönetimi */}
             <section className="rm-section" style={sectionStyle}>
-                <div className="rm-section-header" style={sectionHeaderStyle}>
+                <div className="rm-section-header" style={{ ...sectionHeaderStyle, flexWrap: 'wrap', gap: '12px' }}>
                     <h2 style={{ ...sectionTitleStyle, marginBottom: 0 }}>Fiyat Yönetimi</h2>
-                    <div className="rm-toolbar-actions" style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
+                    <div className="rm-toolbar-actions" style={{ display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap' }}>
                         {/* Font Size Control */}
                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', background: 'rgba(0,0,0,0.2)', padding: '6px 12px', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.05)' }}>
                             <span style={{ color: '#5A6480', fontSize: '13px', fontWeight: 600 }}>Yazı Boyutu:</span>
@@ -338,6 +344,7 @@ const RateManagement: React.FC<RateManagementProps> = ({
                             <div style={{ display: 'flex', gap: '4px' }}>
                                 <button
                                     type="button"
+                                    aria-label="Yazı boyutunu küçült"
                                     onClick={() => {
                                         const newVal = clampDisplayFontSize(localFontSize - 5);
                                         setLocalFontSize(newVal);
@@ -347,6 +354,7 @@ const RateManagement: React.FC<RateManagementProps> = ({
                                 >-</button>
                                 <button
                                     type="button"
+                                    aria-label="Yazı boyutunu büyüt"
                                     onClick={() => {
                                         const newVal = clampDisplayFontSize(localFontSize + 5);
                                         setLocalFontSize(newVal);
@@ -356,6 +364,38 @@ const RateManagement: React.FC<RateManagementProps> = ({
                                 >+</button>
                             </div>
                         </div>
+                        {/* Alış / Satış Fiyat Boyutu Control (Kullanıcıya Özel) */}
+                        {setLocalPriceFontSize && (
+                            <div
+                                title="Yalnızca Alış ve Satış fiyat rakamlarının büyüklüğünü kullanıcıya özel ayarlar (hücre dışına taşmaz)"
+                                style={{ display: 'flex', alignItems: 'center', gap: '8px', background: 'rgba(212,167,49,0.08)', padding: '6px 12px', borderRadius: '8px', border: '1px solid rgba(212,167,49,0.28)' }}
+                            >
+                                <span style={{ color: '#F5D56E', fontSize: '13px', fontWeight: 700, whiteSpace: 'nowrap' }}>Fiyat Boyutu:</span>
+                                <div style={{ color: '#4ADE80', fontWeight: 800, fontSize: '13px', minWidth: '40px', textAlign: 'center' }}>
+                                    %{localPriceFontSize}
+                                </div>
+                                <div style={{ display: 'flex', gap: '4px' }}>
+                                    <button
+                                        type="button"
+                                        aria-label="Fiyat boyutunu küçült"
+                                        onClick={() => {
+                                            setLocalPriceFontSize(clampPriceFontSize(localPriceFontSize - 5));
+                                            markSettingsDirty();
+                                        }}
+                                        style={{ background: 'rgba(255,255,255,0.06)', color: '#F5D56E', border: '1px solid rgba(212,167,49,0.35)', borderRadius: '4px', width: '28px', height: '28px', cursor: 'pointer', fontSize: '16px', fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                                    >-</button>
+                                    <button
+                                        type="button"
+                                        aria-label="Fiyat boyutunu büyüt"
+                                        onClick={() => {
+                                            setLocalPriceFontSize(clampPriceFontSize(localPriceFontSize + 5));
+                                            markSettingsDirty();
+                                        }}
+                                        style={{ background: 'rgba(255,255,255,0.06)', color: '#4ADE80', border: '1px solid rgba(74,222,128,0.35)', borderRadius: '4px', width: '28px', height: '28px', cursor: 'pointer', fontSize: '16px', fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                                    >+</button>
+                                </div>
+                            </div>
+                        )}
                         <button
                             type="button"
                             onClick={() => playPriceUpdateChime({ force: true })}

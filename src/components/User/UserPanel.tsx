@@ -9,7 +9,9 @@ import {
     joinTickerBuySellValue,
     formatRatesForEditor,
     DEFAULT_QR_URL,
+    DEFAULT_PRICE_FONT_SIZE,
     clampDisplayFontSize,
+    clampPriceFontSize,
     validateTickerItemValue,
     isEmptySellValue,
 } from '../../utils/priceGuard';
@@ -73,6 +75,7 @@ const UserPanel: React.FC = () => {
             setLocalScrollingText(displaySettings.scrollingText);
             setLocalQrUrl(displaySettings.qrUrl || '');
             setLocalFontSize(displaySettings.displayFontSize || 100);
+            setLocalPriceFontSize(clampPriceFontSize(displaySettings.priceFontSize ?? DEFAULT_PRICE_FONT_SIZE));
         });
     };
 
@@ -88,6 +91,9 @@ const UserPanel: React.FC = () => {
     const [localScrollingText, setLocalScrollingText] = useState(displaySettings.scrollingText);
     const [localQrUrl, setLocalQrUrl] = useState(displaySettings.qrUrl || '');
     const [localFontSize, setLocalFontSize] = useState<number>(displaySettings.displayFontSize || 100);
+    const [localPriceFontSize, setLocalPriceFontSize] = useState<number>(
+        clampPriceFontSize(displaySettings.priceFontSize ?? DEFAULT_PRICE_FONT_SIZE)
+    );
     const [localMarginType, setLocalMarginType] = useState<'percent' | 'amount'>(memberPreferences?.marginType || 'percent');
     const [localMarginBuy, setLocalMarginBuy] = useState<string>(String(memberPreferences?.marginBuy ?? 0));
     const [localMarginSell, setLocalMarginSell] = useState<string>(String(memberPreferences?.marginSell ?? 0));
@@ -149,6 +155,7 @@ const UserPanel: React.FC = () => {
             setLocalScrollingText(displaySettings.scrollingText);
             setLocalQrUrl(displaySettings.qrUrl || '');
             setLocalFontSize(displaySettings.displayFontSize || 100);
+            setLocalPriceFontSize(clampPriceFontSize(displaySettings.priceFontSize ?? DEFAULT_PRICE_FONT_SIZE));
         }
     }
 
@@ -408,8 +415,9 @@ const UserPanel: React.FC = () => {
         if (!currentUser?.name) return;
 
         const clampedFont = clampDisplayFontSize(localFontSize);
+        const clampedPriceFont = clampPriceFontSize(localPriceFontSize);
 
-        // Admin veya Yönetici /panel üzerinden kaydettiğinde ortak ayarları günceller; mağaza adı kullanıcıya özel izole kaydedilir
+        // Admin veya Yönetici /panel üzerinden kaydettiğinde ortak ayarları günceller; mağaza adı ve fiyat puntosu kullanıcıya özel izole kaydedilir
         if (canEdit) {
             const cleanShopName = localShopName.trim() || displaySettings.shopName;
             const ok = await updateSettings({
@@ -423,16 +431,18 @@ const UserPanel: React.FC = () => {
                 alert('Merkez genel ayarlar kaydedilemedi.');
                 return;
             }
-            if (cleanShopName !== (memberPreferences?.shopName || '').trim() || cleanShopName !== (currentUser?.shopName || '').trim()) {
-                const prefRes = await updateMemberPreferences({ shopName: cleanShopName });
-                if (!prefRes.ok) {
-                    alert('Mağaza adınız kaydedilemedi: ' + (prefRes.error || 'Yetki hatası'));
-                    return;
-                }
+            const prefRes = await updateMemberPreferences({
+                shopName: cleanShopName,
+                priceFontSize: clampedPriceFont,
+            });
+            if (!prefRes.ok) {
+                alert('Kullanıcı ayarlarınız kaydedilemedi: ' + (prefRes.error || 'Yetki hatası'));
+                return;
             }
             setLocalShopName(cleanShopName);
+            setLocalPriceFontSize(clampedPriceFont);
             setSettingsDirty(false);
-            alert('Ayarlarınız başarıyla güncellendi! (Mağaza adınız diğer hesaplardan bağımsız kaydedildi)');
+            alert('Ayarlarınız başarıyla güncellendi! (Mağaza adınız ve fiyat boyutunuz diğer hesaplardan bağımsız kaydedildi)');
             return;
         }
 
@@ -450,6 +460,7 @@ const UserPanel: React.FC = () => {
             scrollingText: localScrollingText,
             qrUrl: localQrUrl.trim(),
             displayFontSize: clampedFont,
+            priceFontSize: clampedPriceFont,
             marginType: localMarginType,
             marginBuy: mBuy,
             marginSell: mSell,
@@ -1652,25 +1663,88 @@ const UserPanel: React.FC = () => {
                             </div>
 
                             {/* TV Ekranı Yazı Boyutu Ölçeği */}
-                            <div style={{ marginBottom: '24px' }}>
-                                <label style={{
-                                    display: 'block', color: '#8B97B8', fontSize: '13px',
-                                    marginBottom: '8px', fontWeight: 600, textTransform: 'uppercase',
-                                    letterSpacing: '1px',
-                                }}>TV VİTRİN YAZI BOYUTU ÖLÇEĞİ (%{localFontSize})</label>
+                            <div style={{ marginBottom: '20px' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '8px', flexWrap: 'wrap' }}>
+                                    <label style={{
+                                        display: 'block', color: '#8B97B8', fontSize: '13px',
+                                        margin: 0, fontWeight: 600, textTransform: 'uppercase',
+                                        letterSpacing: '1px',
+                                    }}>TV VİTRİN YAZI BOYUTU ÖLÇEĞİ (%{localFontSize})</label>
+                                    <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                                        <button
+                                            type="button"
+                                            aria-label="Yazı boyutunu küçült"
+                                            onClick={() => { setLocalFontSize(clampDisplayFontSize(localFontSize - 5)); setSettingsDirty(true); }}
+                                            style={{ background: 'rgba(255,255,255,0.06)', color: '#E2E8F0', border: '1px solid rgba(255,255,255,0.16)', borderRadius: '6px', width: '32px', height: '30px', cursor: 'pointer', fontSize: '17px', fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                                        >-</button>
+                                        <span style={{ color: '#F5D56E', fontWeight: 800, fontSize: '13px', minWidth: '42px', textAlign: 'center' }}>%{localFontSize}</span>
+                                        <button
+                                            type="button"
+                                            aria-label="Yazı boyutunu büyüt"
+                                            onClick={() => { setLocalFontSize(clampDisplayFontSize(localFontSize + 5)); setSettingsDirty(true); }}
+                                            style={{ background: 'rgba(255,255,255,0.06)', color: '#E2E8F0', border: '1px solid rgba(255,255,255,0.16)', borderRadius: '6px', width: '32px', height: '30px', cursor: 'pointer', fontSize: '17px', fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                                        >+</button>
+                                    </div>
+                                </div>
                                 <input
                                     type="range"
-                                    min={80}
-                                    max={140}
+                                    min={70}
+                                    max={160}
                                     step={5}
                                     value={localFontSize}
                                     onChange={(e) => { setLocalFontSize(Number(e.target.value)); setSettingsDirty(true); }}
                                     style={{ width: '100%', accentColor: '#D4A731', cursor: 'pointer' }}
                                 />
                                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: '#5A6480', marginTop: '4px' }}>
-                                    <span>%80 (Kompakt)</span>
+                                    <span>%70 (Kompakt)</span>
                                     <span>%100 (Standart)</span>
-                                    <span>%140 (Büyük TV)</span>
+                                    <span>%160 (Büyük TV)</span>
+                                </div>
+                            </div>
+
+                            {/* Alış / Satış Fiyat Rakam Boyutu (Kullanıcıya Özel — Tablo Yapısını Bozmaz) */}
+                            <div style={{
+                                marginBottom: '24px',
+                                padding: '14px 16px',
+                                borderRadius: '10px',
+                                background: 'rgba(212, 167, 49, 0.06)',
+                                border: '1px solid rgba(212, 167, 49, 0.24)',
+                            }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '8px', flexWrap: 'wrap' }}>
+                                    <label style={{
+                                        display: 'block', color: '#F5D56E', fontSize: '13px',
+                                        margin: 0, fontWeight: 700, textTransform: 'uppercase',
+                                        letterSpacing: '0.8px',
+                                    }}>ALIŞ / SATIŞ FİYAT BOYUTU (%{localPriceFontSize})</label>
+                                    <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                                        <button
+                                            type="button"
+                                            aria-label="Fiyat boyutunu küçült"
+                                            onClick={() => { setLocalPriceFontSize(clampPriceFontSize(localPriceFontSize - 5)); setSettingsDirty(true); }}
+                                            style={{ background: 'rgba(255,255,255,0.06)', color: '#F5D56E', border: '1px solid rgba(212,167,49,0.4)', borderRadius: '6px', width: '32px', height: '30px', cursor: 'pointer', fontSize: '17px', fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                                        >-</button>
+                                        <span style={{ color: '#4ADE80', fontWeight: 800, fontSize: '13px', minWidth: '42px', textAlign: 'center' }}>%{localPriceFontSize}</span>
+                                        <button
+                                            type="button"
+                                            aria-label="Fiyat boyutunu büyüt"
+                                            onClick={() => { setLocalPriceFontSize(clampPriceFontSize(localPriceFontSize + 5)); setSettingsDirty(true); }}
+                                            style={{ background: 'rgba(255,255,255,0.06)', color: '#4ADE80', border: '1px solid rgba(74,222,128,0.4)', borderRadius: '6px', width: '32px', height: '30px', cursor: 'pointer', fontSize: '17px', fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                                        >+</button>
+                                    </div>
+                                </div>
+                                <input
+                                    type="range"
+                                    min={70}
+                                    max={160}
+                                    step={5}
+                                    value={localPriceFontSize}
+                                    onChange={(e) => { setLocalPriceFontSize(Number(e.target.value)); setSettingsDirty(true); }}
+                                    style={{ width: '100%', accentColor: '#4ADE80', cursor: 'pointer' }}
+                                />
+                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: '#8B97B8', marginTop: '4px' }}>
+                                    <span>%70 (Küçük)</span>
+                                    <span>%125 (Varsayılan)</span>
+                                    <span>%160 (En Büyük — Taşmaz)</span>
                                 </div>
                             </div>
 

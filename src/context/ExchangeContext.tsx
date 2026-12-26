@@ -16,12 +16,14 @@ import {
     isEmptySellValue,
     DEFAULT_RIGHT_PANEL_WIDTH,
     DEFAULT_PRODUCT_COL_WIDTH,
+    DEFAULT_PRICE_FONT_SIZE,
     DEFAULT_QR_URL,
     normalizeQrUrl,
     isDefaultQrUrl,
     clampRightPanelWidth,
     clampProductColWidth,
     clampDisplayFontSize,
+    clampPriceFontSize,
     type MemberShopPreferences,
 } from '../utils/priceGuard';
 import { offlineCache } from '../utils/offlineCache';
@@ -67,6 +69,7 @@ export interface Settings {
     isApiMode: boolean;
     margin: number;
     displayFontSize: number;
+    priceFontSize?: number;
     qrUrl?: string;
 }
 
@@ -82,6 +85,7 @@ interface ParsedInfoPanelMetadata {
     rightPanelWidth: number;
     productColWidth: number;
     qrCustomized: boolean;
+    priceFontSize: number;
 }
 
 function parseInfoPanelMetadata(raw: unknown): ParsedInfoPanelMetadata {
@@ -90,6 +94,7 @@ function parseInfoPanelMetadata(raw: unknown): ParsedInfoPanelMetadata {
         rightPanelWidth: DEFAULT_RIGHT_PANEL_WIDTH,
         productColWidth: DEFAULT_PRODUCT_COL_WIDTH,
         qrCustomized: false,
+        priceFontSize: DEFAULT_PRICE_FONT_SIZE,
     };
     if (typeof raw !== 'string' || !raw.startsWith(CHART_ITEMS_PREFIX)) return fallback;
     try {
@@ -114,6 +119,9 @@ function parseInfoPanelMetadata(raw: unknown): ParsedInfoPanelMetadata {
                     ? clampProductColWidth(obj.productColWidth)
                     : DEFAULT_PRODUCT_COL_WIDTH,
                 qrCustomized: obj.qrCustomized === true,
+                priceFontSize: obj.priceFontSize !== undefined
+                    ? clampPriceFontSize(obj.priceFontSize)
+                    : DEFAULT_PRICE_FONT_SIZE,
             };
         }
     } catch {
@@ -127,7 +135,8 @@ function serializeInfoPanelMetadata(
     rightPanelWidth: number | undefined,
     productColWidth: number | undefined,
     qrCustomized: boolean | undefined,
-    fallbackText = ''
+    fallbackText = '',
+    priceFontSize?: number | undefined
 ): string {
     const existing = parseInfoPanelMetadata(fallbackText);
     const resolvedItems = Array.isArray(items)
@@ -136,8 +145,13 @@ function serializeInfoPanelMetadata(
     const rWidth = rightPanelWidth !== undefined ? clampRightPanelWidth(rightPanelWidth) : existing.rightPanelWidth;
     const pWidth = productColWidth !== undefined ? clampProductColWidth(productColWidth) : existing.productColWidth;
     const isQrCustom = qrCustomized !== undefined ? qrCustomized : existing.qrCustomized;
+    const pFontSize = priceFontSize !== undefined ? clampPriceFontSize(priceFontSize) : existing.priceFontSize;
 
-    const hasCustomLayout = rWidth !== DEFAULT_RIGHT_PANEL_WIDTH || pWidth !== DEFAULT_PRODUCT_COL_WIDTH || isQrCustom;
+    const hasCustomLayout =
+        rWidth !== DEFAULT_RIGHT_PANEL_WIDTH ||
+        pWidth !== DEFAULT_PRODUCT_COL_WIDTH ||
+        isQrCustom ||
+        pFontSize !== DEFAULT_PRICE_FONT_SIZE;
     if (!Array.isArray(resolvedItems) && !hasCustomLayout) {
         return fallbackText;
     }
@@ -146,6 +160,7 @@ function serializeInfoPanelMetadata(
         rightPanelWidth: rWidth,
         productColWidth: pWidth,
         qrCustomized: isQrCustom,
+        priceFontSize: pFontSize,
     })}`;
 }
 
@@ -284,6 +299,7 @@ const defaultSettings: Settings = {
     isApiMode: false,
     margin: 0,
     displayFontSize: 100,
+    priceFontSize: DEFAULT_PRICE_FONT_SIZE,
     qrUrl: DEFAULT_QR_URL,
 };
 
@@ -326,6 +342,7 @@ function areSettingsEqual(a: Settings, b: Settings): boolean {
         a.isApiMode === b.isApiMode &&
         a.margin === b.margin &&
         a.displayFontSize === b.displayFontSize &&
+        (a.priceFontSize ?? DEFAULT_PRICE_FONT_SIZE) === (b.priceFontSize ?? DEFAULT_PRICE_FONT_SIZE) &&
         (a.rightPanelWidth ?? DEFAULT_RIGHT_PANEL_WIDTH) === (b.rightPanelWidth ?? DEFAULT_RIGHT_PANEL_WIDTH) &&
         (a.productColWidth ?? DEFAULT_PRODUCT_COL_WIDTH) === (b.productColWidth ?? DEFAULT_PRODUCT_COL_WIDTH) &&
         (a.qrUrl || '') === (b.qrUrl || '') &&
@@ -419,6 +436,7 @@ function buildDefaultMemberPrefs(member: Member, baseSettings: Settings): Member
         scrollingText: legacyScrolling,
         qrUrl: defaultQr,
         displayFontSize: clampDisplayFontSize(baseSettings.displayFontSize || 100),
+        priceFontSize: clampPriceFontSize(baseSettings.priceFontSize ?? DEFAULT_PRICE_FONT_SIZE),
         marginType: 'percent',
         marginBuy: 0,
         marginSell: 0,
@@ -568,11 +586,12 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 qrUrl: normalizeQrUrl(settings.qrUrl, true),
             };
         } else if (currentUser.role === 'Admin' || currentUser.role === 'Yönetici') {
-            // Admin, Yönetici ve Üye birbirinden bağımsızdır: merkez ekran ayarları korunur, mağaza adı kullanıcıya özel ayrılır
+            // Admin, Yönetici ve Üye birbirinden bağımsızdır: merkez ekran ayarları korunur, mağaza adı ve fiyat puntosu kullanıcıya özel ayrılır
             const ownShopName = (memberPreferences?.shopName || currentUser.shopName || settings.shopName).trim() || settings.shopName;
             next = {
                 ...settings,
                 shopName: ownShopName,
+                priceFontSize: clampPriceFontSize(memberPreferences?.priceFontSize ?? settings.priceFontSize ?? DEFAULT_PRICE_FONT_SIZE),
                 qrUrl: normalizeQrUrl(settings.qrUrl, true),
             };
         } else {
@@ -583,6 +602,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 scrollingText: prefs.scrollingText ?? settings.scrollingText,
                 qrUrl: normalizeQrUrl(prefs.qrUrl, true),
                 displayFontSize: prefs.displayFontSize || settings.displayFontSize,
+                priceFontSize: clampPriceFontSize(prefs.priceFontSize ?? settings.priceFontSize ?? DEFAULT_PRICE_FONT_SIZE),
             };
         }
         if (areSettingsEqual(prevDisplaySettingsRef.current, next)) {
@@ -657,6 +677,11 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             ? {
                 ...cached,
                 displayFontSize: clampDisplayFontSize(cached.displayFontSize || 100),
+                priceFontSize: clampPriceFontSize(
+                    cached.priceFontSize
+                    ?? cached.rateOverrides?.__meta_price_font_v1__?.customBuy
+                    ?? DEFAULT_PRICE_FONT_SIZE
+                ),
                 qrUrl: cached.rateOverrides?.__meta_qr_v1__?.isVisible === true
                     ? normalizeQrUrl(cached.qrUrl, true)
                     : DEFAULT_QR_URL,
@@ -679,11 +704,15 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                         ? (data.rate_overrides as MemberShopPreferences['rateOverrides'])
                         : {};
                     const hasMemberCustomQr = rawOverrides.__meta_qr_v1__?.isVisible === true;
+                    const rawMemberPriceFont = rawOverrides.__meta_price_font_v1__?.customBuy;
                     const remotePrefs: MemberShopPreferences = {
                         shopName: data.shop_name || member.shopName || fallback.shopName,
                         scrollingText: data.scrolling_text ?? fallback.scrollingText,
                         qrUrl: hasMemberCustomQr ? normalizeQrUrl(data.qr_url, true) : DEFAULT_QR_URL,
                         displayFontSize: clampDisplayFontSize(data.display_font_size || fallback.displayFontSize || 100),
+                        priceFontSize: rawMemberPriceFont !== undefined
+                            ? clampPriceFontSize(rawMemberPriceFont)
+                            : clampPriceFontSize(fallback.priceFontSize ?? DEFAULT_PRICE_FONT_SIZE),
                         marginType: data.margin_type === 'amount' ? 'amount' : 'percent',
                         marginBuy: Number(data.margin_buy) || 0,
                         marginSell: Number(data.margin_sell) || 0,
@@ -894,6 +923,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 isApiMode: Boolean(data.is_api_mode),
                 margin: Number(data.margin) || 0,
                 displayFontSize: clampDisplayFontSize(data.display_font_size || 100),
+                priceFontSize: meta.priceFontSize,
                 qrUrl: meta.qrCustomized ? normalizeQrUrl(data.qr_url, true) : DEFAULT_QR_URL,
             };
             const didSettingsChange = !areSettingsEqual(settingsRef.current, loaded);
@@ -1718,12 +1748,14 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             newSettings.rightPanelWidth,
             newSettings.productColWidth,
             nextQrCustomized,
-            newSettings.infoPanelText
+            newSettings.infoPanelText,
+            newSettings.priceFontSize
         );
         const parsedMeta = parseInfoPanelMetadata(encodedInfoPanelText);
         const normalizedSettings: Settings = {
             ...newSettings,
             displayFontSize: clampDisplayFontSize(newSettings.displayFontSize || 100),
+            priceFontSize: clampPriceFontSize(newSettings.priceFontSize ?? parsedMeta.priceFontSize),
             qrUrl: normalizedQr,
             infoPanelText: encodedInfoPanelText,
             chartItems: Array.isArray(newSettings.chartItems)
@@ -2107,14 +2139,23 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             : normalizeQrUrl(base.qrUrl, true);
         const isMemberQrCustom = !isDefaultQrUrl(normalizedMemberQr);
         const baseOverrides = updates.rateOverrides !== undefined ? updates.rateOverrides : base.rateOverrides;
+        const nextPriceFontSize = clampPriceFontSize(
+            updates.priceFontSize
+            ?? base.priceFontSize
+            ?? baseOverrides.__meta_price_font_v1__?.customBuy
+            ?? settingsRef.current.priceFontSize
+            ?? DEFAULT_PRICE_FONT_SIZE
+        );
         const nextOverrides: MemberShopPreferences['rateOverrides'] = {
             ...baseOverrides,
             __meta_qr_v1__: { isVisible: isMemberQrCustom },
+            __meta_price_font_v1__: { customBuy: String(nextPriceFontSize) },
         };
         const next: MemberShopPreferences = {
             ...base,
             ...updates,
             displayFontSize: clampDisplayFontSize(updates.displayFontSize ?? base.displayFontSize ?? 100),
+            priceFontSize: nextPriceFontSize,
             qrUrl: normalizedMemberQr,
             rateOverrides: nextOverrides,
         };
@@ -2152,7 +2193,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
 
         // 2. Özel satır fiyatları varsa doğrula (satış boş olan ürünlerde "" korunur, meta anahtarı atlanır)
         for (const [productKey, ov] of Object.entries(next.rateOverrides || {})) {
-            if (productKey === '__meta_qr_v1__' || !ov) continue;
+            if (productKey === '__meta_qr_v1__' || productKey === '__meta_price_font_v1__' || !ov) continue;
             if (ov.customBuy !== undefined || ov.customSell !== undefined) {
                 const baseRate = rates.find(r => (r.id !== undefined && String(r.id) === productKey) || r.name === productKey);
                 const buyStr = ov.customBuy ?? (baseRate ? baseRate.buy : '0');
