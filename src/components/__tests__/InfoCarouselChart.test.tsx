@@ -127,4 +127,59 @@ describe('InfoCarousel grafik sadeleştirme (2 referans çizgisi, düz çizgi ve
         expect(tickTexts).toEqual(['6.300', '6.300']);
         expect(container.querySelector('.carousel-chart-box svg path[fill="none"]')?.getAttribute('stroke')).toBe('#F5D56E');
     });
+
+    it('history_logs içinde 20 kayıt olsa bile grafiği son 10 geçerli satış verisiyle sınırlar (boş satış satırını atlar)', () => {
+        const logs: HistoryLog[] = [
+            { id: 'blank', item_name: '24 Ayar (Has) Gram', item_type: 'gold', new_buy: '5999.00', new_sell: '', created_at: '2026-12-26T02:00:00Z' },
+            ...Array.from({ length: 20 }, (_, i) => {
+                const idx = 20 - i; // en yeniden en eskiye (desc)
+                const price = 6100 + idx * 10; // son (en yeni) 10 kayıt: 6210..6300
+                return {
+                    id: `log-${idx}`,
+                    item_name: '24 Ayar (Has) Gram',
+                    item_type: 'gold' as const,
+                    new_buy: '5900.00',
+                    new_sell: `${price}.00`,
+                    created_at: new Date(Date.UTC(2026, 11, 26, 1, idx, 0)).toISOString(),
+                };
+            }),
+        ];
+
+        const { container } = render(
+            <ShowcaseCoreContext.Provider value={makeCore()}>
+                <ShowcaseHistoryContext.Provider value={logs}>
+                    <InfoCarousel />
+                </ShowcaseHistoryContext.Provider>
+            </ShowcaseCoreContext.Provider>
+        );
+
+        expect(screen.getByText('Son 10 Fiyat Hareketi')).toBeInTheDocument();
+        const tickTexts = Array.from(container.querySelectorAll('.carousel-chart-box svg g text')).map((t) => t.textContent?.trim());
+        expect(tickTexts).toEqual(['6.210', '6.300']);
+        const d = container.querySelector('.carousel-chart-box svg path[fill="none"]')?.getAttribute('d') || '';
+        const curveSegments = d.match(/C\s/g) ?? [];
+        expect(curveSegments.length).toBe(9); // 10 nokta = 9 eğri segmenti
+    });
+
+    it('eski 24 noktalı kurmatik_tv_chart_ring_v3 önbelleğini son 10 noktaya kırpar', () => {
+        const ring24 = Array.from({ length: 24 }, (_, i) => ({
+            price: 6000 + (i + 1) * 10, // son 10 kayıt: 6150..6240
+            label: `0${i % 10}:00`,
+        }));
+        localStorage.setItem('kurmatik_tv_chart_ring_v3', JSON.stringify({ '24 Ayar (Has) Gram': ring24 }));
+
+        const { container } = render(
+            <ShowcaseCoreContext.Provider value={makeCore([{ id: 1, name: '24 Ayar (Has) Gram', buy: '5950.00', sell: '6240.00', type: 'gold', isVisible: true }])}>
+                <ShowcaseHistoryContext.Provider value={[]}>
+                    <InfoCarousel />
+                </ShowcaseHistoryContext.Provider>
+            </ShowcaseCoreContext.Provider>
+        );
+
+        const tickTexts = Array.from(container.querySelectorAll('.carousel-chart-box svg g text')).map((t) => t.textContent?.trim());
+        expect(tickTexts).toEqual(['6.150', '6.240']);
+        const d = container.querySelector('.carousel-chart-box svg path[fill="none"]')?.getAttribute('d') || '';
+        const curveSegments = d.match(/C\s/g) ?? [];
+        expect(curveSegments.length).toBe(9);
+    });
 });

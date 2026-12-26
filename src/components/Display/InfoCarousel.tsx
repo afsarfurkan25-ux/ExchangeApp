@@ -24,6 +24,7 @@ interface ChartSlide {
 
 const LEGACY_RING_STORAGE_KEYS = ['kurmatik_tv_chart_ring_v1', 'kurmatik_tv_chart_ring_v2'];
 const RING_STORAGE_KEY = 'kurmatik_tv_chart_ring_v3';
+const MAX_CHART_POINTS = 10;
 
 function loadPersistedRing(): Record<string, HistoryPoint[]> {
     if (typeof window === 'undefined') return {};
@@ -34,7 +35,14 @@ function loadPersistedRing(): Record<string, HistoryPoint[]> {
         const raw = localStorage.getItem(RING_STORAGE_KEY);
         if (!raw) return {};
         const parsed = JSON.parse(raw) as Record<string, HistoryPoint[]>;
-        return parsed && typeof parsed === 'object' ? parsed : {};
+        if (!parsed || typeof parsed !== 'object') return {};
+        const trimmed: Record<string, HistoryPoint[]> = {};
+        for (const [key, pts] of Object.entries(parsed)) {
+            if (Array.isArray(pts)) {
+                trimmed[key] = pts.slice(-MAX_CHART_POINTS);
+            }
+        }
+        return trimmed;
     } catch {
         return {};
     }
@@ -287,7 +295,7 @@ const InfoCarouselView: React.FC<{
         };
     }, [chartEl]);
 
-    // Oturumsuz TV vitrinlerinde dahi gelen gerçek kur değişimlerini render dışındaki güvenli efektte 24 noktalık halkada biriktir.
+    // Oturumsuz TV vitrinlerinde dahi gelen gerçek kur değişimlerini render dışındaki güvenli efektte 10 noktalık halkada biriktir.
     // ÖNEMLİ: Gerçek kurlar yüklenmeden önce (defaultRates = 3082 TL, isStale=true) yer tutucu değerleri ASLA grafiğe kaydetme!
     useEffect(() => {
         if (hasHydratedRealRates === false) return;
@@ -321,7 +329,7 @@ const InfoCarouselView: React.FC<{
                     if (sellVal <= 0) continue;
                     const existing = nextRing[r.name] ?? [];
                     if (existing.length === 0 || existing[existing.length - 1].price !== sellVal) {
-                        nextRing[r.name] = [...existing, { price: sellVal, label: nowLabel }].slice(-24);
+                        nextRing[r.name] = [...existing, { price: sellVal, label: nowLabel }].slice(-MAX_CHART_POINTS);
                         changed = true;
                     }
                 }
@@ -374,23 +382,25 @@ const InfoCarouselView: React.FC<{
                 const isUp = safeChange >= 0;
                 const spreadPct = (((sellNum - buyNum) / buyNum) * 100).toFixed(2);
 
-                // 1. Öncelik: Veritabanı history_logs gerçek fiyat geçmişi
-                const dbPoints: HistoryPoint[] = historyLogs
+                // 1. Öncelik: Veritabanı history_logs gerçek fiyat geçmişi (son 10 geçerli satış verisi)
+                let dbPoints: HistoryPoint[] = historyLogs
                     .filter((log) => log.item_name === rate.name)
-                    .slice(0, 24)
-                    .reverse()
                     .map((log) => ({
                         price: parseTurkishPrice(log.new_sell || '') ?? 0,
                         label: formatTrShortTime(log.created_at),
                     }))
-                    .filter((pt) => pt.price > 0);
+                    .filter((pt) => pt.price > 0)
+                    .slice(0, MAX_CHART_POINTS)
+                    .reverse();
 
                 if (dbPoints.length >= 1 && dbPoints[dbPoints.length - 1].price !== sellNum) {
-                    dbPoints.push({ price: sellNum, label: 'Güncel' });
+                    dbPoints = [...dbPoints, { price: sellNum, label: 'Güncel' }].slice(-MAX_CHART_POINTS);
                 }
 
-                // 2. Öncelik: Cihazda biriken gerçek canlı kur halkası
-                const ringPoints = (liveRingBuffer[rate.name] ?? []).filter((pt) => pt.price > 0);
+                // 2. Öncelik: Cihazda biriken gerçek canlı kur halkası (son 10 nokta)
+                const ringPoints = (liveRingBuffer[rate.name] ?? [])
+                    .filter((pt) => pt.price > 0)
+                    .slice(-MAX_CHART_POINTS);
 
                 let points: HistoryPoint[] = [];
                 let subtitle = 'Canlı Fiyat Grafiği';
@@ -401,7 +411,7 @@ const InfoCarouselView: React.FC<{
                 } else if (ringPoints.length >= 2) {
                     points = ringPoints[ringPoints.length - 1].price === sellNum
                         ? ringPoints
-                        : [...ringPoints, { price: sellNum, label: 'Güncel' }];
+                        : [...ringPoints, { price: sellNum, label: 'Güncel' }].slice(-MAX_CHART_POINTS);
                     subtitle = 'Gün İçi Canlı Trend';
                 } else {
                     const flatLabel = formatTrShortTime(lastUpdated instanceof Date ? lastUpdated.getTime() : 0);
