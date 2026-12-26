@@ -4,6 +4,7 @@ param(
     [switch]$Rollback,
     [switch]$Status,
     [switch]$VerifyOnly,
+    [switch]$PromoteNative,
     [string]$WebRoot = "C:\KurmatikWeb",
     [string]$Caddyfile = "C:\Caddy\Caddyfile",
     [string]$PublicBaseUrl = "https://kurmatik.net"
@@ -143,6 +144,42 @@ try {
         $mObj = [System.IO.File]::ReadAllText($slotManifest) | ConvertFrom-Json
         $mObj | Add-Member -NotePropertyName "channel" -NotePropertyValue "public" -Force
         Write-AtomicText $publicManifest (($mObj | ConvertTo-Json -Depth 5) + "`n")
+    }
+
+    # Admin onayindan sonra bekletilen APK/EXE paketlerini de canli /indir rafina atomik tasi
+    if ($PromoteNative) {
+        $indirDir = Join-Path $WebRoot "indir"
+        $stagedNativeDir = Join-Path $WebRoot "staged-native\v$($live.version)"
+        if (-not (Test-Path $stagedNativeDir)) {
+            throw "Staged native klasoru bulunamadi: $stagedNativeDir"
+        }
+        $copyAtomic = {
+            param([string]$Src, [string]$Dst)
+            $tmp = "$Dst.tmp"
+            Copy-Item -Force $Src $tmp
+            Move-Item -Force $tmp $Dst
+        }
+        $stApk = Join-Path $stagedNativeDir "Kurmatik-Exchange-TV.apk"
+        $stAndJson = Join-Path $stagedNativeDir "android-latest.json"
+        if ((Test-Path $stApk) -and (Test-Path $stAndJson)) {
+            $meta = [System.IO.File]::ReadAllText($stAndJson) | ConvertFrom-Json
+            $actualHash = (Get-FileHash $stApk -Algorithm SHA256).Hash.ToLower()
+            if ($meta.sha256 -and $actualHash -ne ([string]$meta.sha256).ToLower()) {
+                throw "Staged APK SHA-256 uyusmadi! Beklenen=$($meta.sha256), Bulunan=$actualHash"
+            }
+            & $copyAtomic $stApk (Join-Path $indirDir "Kurmatik-Exchange-TV.apk")
+            & $copyAtomic $stAndJson (Join-Path $indirDir "android-latest.json")
+            Write-Host "[PROMOTE-NATIVE] TV APK ve android-latest.json -> v$($meta.versionName)" -ForegroundColor Green
+        }
+        $stExe = Join-Path $stagedNativeDir "Kurmatik-Exchange-PC-Setup.exe"
+        $stBlk = Join-Path $stagedNativeDir "Kurmatik-Exchange-PC-Setup.exe.blockmap"
+        $stYml = Join-Path $stagedNativeDir "latest.yml"
+        if ((Test-Path $stExe) -and (Test-Path $stBlk) -and (Test-Path $stYml)) {
+            & $copyAtomic $stExe (Join-Path $indirDir "Kurmatik-Exchange-PC-Setup.exe")
+            & $copyAtomic $stBlk (Join-Path $indirDir "Kurmatik-Exchange-PC-Setup.exe.blockmap")
+            & $copyAtomic $stYml (Join-Path $indirDir "latest.yml")
+            Write-Host "[PROMOTE-NATIVE] PC EXE ve latest.yml -> v$($live.version)" -ForegroundColor Green
+        }
     }
 
     $nextState = [ordered]@{
