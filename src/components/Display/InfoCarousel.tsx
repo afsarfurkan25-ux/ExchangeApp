@@ -22,11 +22,13 @@ interface ChartSlide {
     subtitle: string;
 }
 
-const RING_STORAGE_KEY = 'kurmatik_tv_chart_ring_v1';
+const LEGACY_RING_STORAGE_KEY = 'kurmatik_tv_chart_ring_v1';
+const RING_STORAGE_KEY = 'kurmatik_tv_chart_ring_v2';
 
 function loadPersistedRing(): Record<string, HistoryPoint[]> {
     if (typeof window === 'undefined') return {};
     try {
+        localStorage.removeItem(LEGACY_RING_STORAGE_KEY);
         const raw = localStorage.getItem(RING_STORAGE_KEY);
         if (!raw) return {};
         const parsed = JSON.parse(raw) as Record<string, HistoryPoint[]>;
@@ -110,51 +112,61 @@ const TrendChartSvg = React.memo<{
     changeVal: number;
     width: number;
     height: number;
-}>(({ pts, changeVal, width, height }) => {
+}>(({ pts, width, height }) => {
     const values = pts.map((p) => p.price);
     const rawMin = Math.min(...values);
     const rawMax = Math.max(...values);
-    const padRange = rawMax === rawMin ? Math.max(rawMax * 0.005, 1) : (rawMax - rawMin) * 0.12;
-    const minVal = Math.max(0, rawMin - padRange);
-    const maxVal = rawMax + padRange;
-    const range = maxVal - minVal || 1;
+    const isFlat = Math.abs(rawMax - rawMin) < 1e-6;
+    const minVal = rawMin;
+    const maxVal = rawMax;
+    const range = maxVal - minVal;
 
-    const yTickStrings = [0, 0.5, 1].map((t) => {
-        const val = minVal + range * t;
-        return val >= 100 ? Math.round(val).toLocaleString('tr-TR') : val.toFixed(2);
-    });
-    const maxLabelLen = Math.max(...yTickStrings.map((s) => s.length));
+    const fmtTick = (val: number) =>
+        val >= 100 ? Math.round(val).toLocaleString('tr-TR') : val.toFixed(2);
+    const bottomLabelText = fmtTick(minVal);
+    const topLabelText = fmtTick(maxVal);
+    const maxLabelLen = Math.max(bottomLabelText.length, topLabelText.length);
     const dynamicLeftPad = Math.max(46, Math.ceil(maxLabelLen * 6.8 + 10));
 
-    const pad = { top: 14, right: 12, bottom: 22, left: dynamicLeftPad };
+    const pad = { top: 18, right: 12, bottom: 26, left: dynamicLeftPad };
     const chartW = Math.max(60, width - pad.left - pad.right);
     const chartH = Math.max(50, height - pad.top - pad.bottom);
 
+    // Fiyat değişmediyse düz yatay çizgi (2 referans çizgisinin tam ortasında).
+    // Fiyat değiştiyse alt çizgi = eski/en düşük fiyat, üst çizgi = yeni/en yüksek fiyat.
     const coords = pts.map((pt, i) => ({
         x: pad.left + (i / Math.max(1, pts.length - 1)) * chartW,
-        y: pad.top + chartH - ((pt.price - minVal) / range) * chartH,
+        y: isFlat
+            ? pad.top + chartH / 2
+            : pad.top + chartH - ((pt.price - minVal) / range) * chartH,
     }));
-
-    const pathD = coords.map((p, i) => {
-        if (i === 0) return `M ${p.x.toFixed(1)} ${p.y.toFixed(1)}`;
-        const prev = coords[i - 1];
-        const cpx1 = (prev.x + (p.x - prev.x) * 0.4).toFixed(1);
-        const cpx2 = (prev.x + (p.x - prev.x) * 0.6).toFixed(1);
-        return `C ${cpx1} ${prev.y.toFixed(1)} ${cpx2} ${p.y.toFixed(1)} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`;
-    }).join(' ');
 
     const firstPt = coords[0];
     const lastPt = coords[coords.length - 1];
+    const pathD = isFlat
+        ? `M ${firstPt.x.toFixed(1)} ${firstPt.y.toFixed(1)} L ${lastPt.x.toFixed(1)} ${lastPt.y.toFixed(1)}`
+        : coords.map((p, i) => {
+            if (i === 0) return `M ${p.x.toFixed(1)} ${p.y.toFixed(1)}`;
+            const prev = coords[i - 1];
+            const cpx1 = (prev.x + (p.x - prev.x) * 0.4).toFixed(1);
+            const cpx2 = (prev.x + (p.x - prev.x) * 0.6).toFixed(1);
+            return `C ${cpx1} ${prev.y.toFixed(1)} ${cpx2} ${p.y.toFixed(1)} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`;
+        }).join(' ');
+
     const fillD = `${pathD} L ${lastPt.x.toFixed(1)} ${(pad.top + chartH).toFixed(1)} L ${firstPt.x.toFixed(1)} ${(pad.top + chartH).toFixed(1)} Z`;
 
-    const lineColor = changeVal > 0 ? '#22C55E' : changeVal < 0 ? '#F87171' : '#F5D56E';
+    const firstPrice = pts[0]?.price ?? 0;
+    const lastPrice = pts[pts.length - 1]?.price ?? firstPrice;
+    const curveDelta = isFlat ? 0 : lastPrice - firstPrice;
+    const lineColor = curveDelta > 0 ? '#22C55E' : curveDelta < 0 ? '#F87171' : '#F5D56E';
     // 3 sabit SVG gradyan kimliği: slayt değişiminde gradyan ID yeniden yaratılmadığı için 1 karelik siyah dolgu flaşı sıfırlanır!
-    const gradId = changeVal > 0 ? 'tvChartGradUp' : changeVal < 0 ? 'tvChartGradDown' : 'tvChartGradFlat';
+    const gradId = curveDelta > 0 ? 'tvChartGradUp' : curveDelta < 0 ? 'tvChartGradDown' : 'tvChartGradFlat';
 
-    const yTicks = [0, 0.5, 1].map((t, idx) => ({
-        label: yTickStrings[idx],
-        y: pad.top + chartH - t * chartH,
-    }));
+    // Yalnızca 2 referans çizgisi: alt = eski/en düşük fiyat, üst = yeni/en yüksek fiyat
+    const yTicks = [
+        { label: bottomLabelText, y: pad.top + chartH },
+        { label: topLabelText, y: pad.top },
+    ];
 
     const firstLabel = pts[0]?.label || '';
     const lastLabel = pts[pts.length - 1]?.label || 'Güncel';
@@ -174,8 +186,7 @@ const TrendChartSvg = React.memo<{
                         y1={tick.y}
                         x2={pad.left + chartW}
                         y2={tick.y}
-                        stroke="rgba(255,255,255,0.08)"
-                        strokeDasharray={i === 1 ? '3 3' : undefined}
+                        stroke="rgba(255,255,255,0.12)"
                         strokeWidth="1"
                     />
                     <text
@@ -384,27 +395,19 @@ const InfoCarouselView: React.FC<{
                         ? ringPoints
                         : [...ringPoints, { price: sellNum, label: 'Güncel' }];
                     subtitle = 'Gün İçi Canlı Trend';
-                } else if (Math.abs(safeChange) >= 0.01) {
-                    // 3. Öncelik: Ürünün gerçek değişim yüzdesinden önceki kapanış -> güncel satış trendi
-                    const prevRef = Number((sellNum / (1 + safeChange / 100)).toFixed(2));
-                    if (Number.isFinite(prevRef) && prevRef > 0) {
-                        const midPrice = Number(((prevRef + sellNum) / 2).toFixed(2));
-                        points = [
-                            { price: prevRef, label: 'Önceki' },
-                            { price: midPrice, label: '' },
-                            { price: sellNum, label: 'Güncel' },
-                        ];
-                        subtitle = 'Önceki Kapanış → Güncel';
-                    }
+                } else {
+                    const flatLabel = formatTrShortTime(lastUpdated instanceof Date ? lastUpdated.getTime() : 0);
+                    points = [
+                        { price: sellNum, label: flatLabel },
+                        { price: sellNum, label: 'Güncel' },
+                    ];
+                    subtitle = 'Sabit Fiyat (Değişim Yok)';
                 }
 
-                if (points.length < 2) {
-                    points = [
-                        { price: buyNum, label: 'Alış' },
-                        { price: Number(((buyNum + sellNum) / 2).toFixed(2)), label: '' },
-                        { price: sellNum, label: 'Satış' },
-                    ];
-                    subtitle = 'Alış → Satış Makas Grafiği';
+                const minP = Math.min(...points.map((p) => p.price));
+                const maxP = Math.max(...points.map((p) => p.price));
+                if (Math.abs(maxP - minP) < 1e-6) {
+                    subtitle = 'Sabit Fiyat (Değişim Yok)';
                 }
 
                 return {
@@ -421,7 +424,7 @@ const InfoCarouselView: React.FC<{
                 };
             })
             .filter((s): s is ChartSlide => s !== null);
-    }, [displayRates, chartItemsConfig, historyLogs, liveRingBuffer]);
+    }, [displayRates, chartItemsConfig, historyLogs, liveRingBuffer, lastUpdated]);
 
     // 7/24 Sabit Vitrin Modu: Android TV'de otomatik slayt döndürme KAPALIDIR (günde 12.342 gereksiz SVG çizimini sıfırlar!).
     // Web/PC tarayıcısında birden fazla ürün seçiliyse 30 sn sakin geçiş yapılır; noktalardan manuel geçiş her cihazda açıktır.

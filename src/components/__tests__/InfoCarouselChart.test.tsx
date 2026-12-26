@@ -1,0 +1,100 @@
+import { describe, it, expect, beforeEach } from 'vitest';
+import { render, screen } from '@testing-library/react';
+import InfoCarousel from '../Display/InfoCarousel';
+import {
+    ShowcaseCoreContext,
+    ShowcaseHistoryContext,
+    type ShowcaseCoreValue,
+} from '../../context/ShowcaseContexts';
+import type { HistoryLog, Rate, Settings } from '../../context/ExchangeContext';
+
+const baseSettings: Settings = {
+    shopName: 'KURMATİK',
+    scrollingText: 'Test',
+    infoPanelText: '',
+    isApiMode: false,
+    margin: 0,
+    displayFontSize: 160,
+};
+
+const singleRate: Rate[] = [
+    { id: 1, name: '24 Ayar (Has) Gram', buy: '5950.00', sell: '6300.00', type: 'gold', isVisible: true },
+];
+
+function makeCore(rates: Rate[] = singleRate): ShowcaseCoreValue {
+    return {
+        displayRates: rates,
+        displaySettings: baseSettings,
+        tickerItems: [],
+        currentUser: null,
+        isOffline: false,
+        isStaleOrOffline: false,
+        lastUpdated: new Date('2026-12-26T01:30:00Z'),
+        settings: baseSettings,
+        updateSettings: async () => true,
+        refreshTables: async () => {},
+    };
+}
+
+describe('InfoCarousel grafik sadeleştirme (2 referans çizgisi, düz çizgi ve v1 temizliği)', () => {
+    beforeEach(() => {
+        localStorage.clear();
+    });
+
+    it('eski kurmatik_tv_chart_ring_v1 verisini siler, 2 referans çizgisi ve düz yatay eğri çizer', () => {
+        localStorage.setItem(
+            'kurmatik_tv_chart_ring_v1',
+            JSON.stringify({ '24 Ayar (Has) Gram': [{ price: 5000, label: '01:00' }, { price: 7000, label: '02:00' }] })
+        );
+
+        const { container } = render(
+            <ShowcaseCoreContext.Provider value={makeCore()}>
+                <ShowcaseHistoryContext.Provider value={[]}>
+                    <InfoCarousel />
+                </ShowcaseHistoryContext.Provider>
+            </ShowcaseCoreContext.Provider>
+        );
+
+        expect(localStorage.getItem('kurmatik_tv_chart_ring_v1')).toBeNull();
+        expect(screen.getByText('Sabit Fiyat (Değişim Yok)')).toBeInTheDocument();
+
+        const svgLines = container.querySelectorAll('.carousel-chart-box svg line');
+        expect(svgLines.length).toBe(2);
+
+        const strokePath = container.querySelector('.carousel-chart-box svg path[fill="none"]');
+        expect(strokePath).not.toBeNull();
+        const d = strokePath!.getAttribute('d') || '';
+        const match = d.match(/^M\s+([\d.]+)\s+([\d.]+)\s+L\s+([\d.]+)\s+([\d.]+)$/);
+        expect(match).not.toBeNull();
+        expect(match![2]).toBe(match![4]); // Düz yatay çizgi (y1 === y2)
+        expect(strokePath!.getAttribute('stroke')).toBe('#F5D56E');
+    });
+
+    it('fiyat değiştiğinde (6200 -> 6300) altta eski fiyat (6.200), üstte yeni fiyat (6.300) ile 2 referans çizgisi çizer', () => {
+        const logs: HistoryLog[] = [
+            { id: '2', item_name: '24 Ayar (Has) Gram', item_type: 'gold', new_buy: '5950.00', new_sell: '6300.00', created_at: '2026-12-26T01:20:00Z' },
+            { id: '1', item_name: '24 Ayar (Has) Gram', item_type: 'gold', new_buy: '5900.00', new_sell: '6200.00', created_at: '2026-12-26T01:00:00Z' },
+        ];
+
+        const { container } = render(
+            <ShowcaseCoreContext.Provider value={makeCore()}>
+                <ShowcaseHistoryContext.Provider value={logs}>
+                    <InfoCarousel />
+                </ShowcaseHistoryContext.Provider>
+            </ShowcaseCoreContext.Provider>
+        );
+
+        const svgLines = container.querySelectorAll('.carousel-chart-box svg line');
+        expect(svgLines.length).toBe(2);
+
+        const y1Bottom = Number(svgLines[0].getAttribute('y1'));
+        const y1Top = Number(svgLines[1].getAttribute('y1'));
+        expect(y1Bottom).toBeGreaterThan(y1Top);
+
+        const tickTexts = Array.from(container.querySelectorAll('.carousel-chart-box svg g text')).map((t) => t.textContent?.trim());
+        expect(tickTexts).toEqual(['6.200', '6.300']);
+
+        const strokePath = container.querySelector('.carousel-chart-box svg path[fill="none"]');
+        expect(strokePath!.getAttribute('stroke')).toBe('#22C55E');
+    });
+});

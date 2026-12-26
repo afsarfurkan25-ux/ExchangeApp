@@ -2532,6 +2532,10 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             const { error } = await supabase.from('history_logs').delete().neq('id', '00000000-0000-0000-0000-000000000000');
             if (error) throw error;
             setHistoryLogs([]);
+            try {
+                localStorage.removeItem('kurmatik_tv_chart_ring_v1');
+                localStorage.removeItem('kurmatik_tv_chart_ring_v2');
+            } catch { /* ignore */ }
         } catch (error) {
             console.error('Error clearing history:', error);
             alert('Geçmiş temizlenirken hata oluştu.');

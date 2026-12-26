@@ -565,7 +565,7 @@ describe('7/24 (168 Saat = 7 Gün) TV Vitrin Sıfır-Yenileme ve Dayanıklılık
             act(() => {
                 vi.advanceTimersByTime(30_500);
             });
-            const ringRaw = localStorage.getItem('kurmatik_tv_chart_ring_v1');
+            const ringRaw = localStorage.getItem('kurmatik_tv_chart_ring_v2');
             expect(ringRaw).not.toBeNull();
             const ringObj = JSON.parse(ringRaw!) as Record<string, unknown>;
             expect(Object.keys(ringObj)).toEqual(['24 Ayar (Has) Gram']);
