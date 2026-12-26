@@ -82,7 +82,30 @@ const PublicReleaseBanner: React.FC = () => {
             setHintMsg('Bu eski PC kurulumu web paketini otomatik almıyor; bir kez güncel .EXE kurun.');
             return;
         }
-        window.location.reload();
+        // Web tarayıcısında Caddy slotu 1-5 sn içinde çevrilirken erken refresh atıp eski sürümde kalmayı önle
+        setIsApplying(true);
+        setHintMsg(null);
+        try {
+            for (let attempt = 0; attempt < 4; attempt++) {
+                const res = await fetch(`/bg-slot.json?t=${Date.now()}`, { cache: 'no-store' });
+                if (res.ok) {
+                    const info = (await res.json()) as { version?: string };
+                    if (info?.version === publicVersion) {
+                        window.location.reload();
+                        return;
+                    }
+                }
+                if (attempt < 3) {
+                    setHintMsg('Yeni sürüm sunucuda devreye alınıyor, birkaç saniye içinde yenilenecek…');
+                    await new Promise((r) => setTimeout(r, 2000));
+                }
+            }
+            window.location.reload();
+        } catch {
+            window.location.reload();
+        } finally {
+            setIsApplying(false);
+        }
     };
 
     return (
