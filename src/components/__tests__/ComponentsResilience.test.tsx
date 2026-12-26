@@ -557,8 +557,8 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
     it('Android TV 08:00 - 20:00 (12 saat kesintisiz vardiya = 43.200 sn) simülasyonunda çökmez, donmaz ve ağ kopmalarından sağ çıkar', () => {
         vi.useFakeTimers();
         try {
-            // Sabah 08:00:00 dükkan açılışı
-            vi.setSystemTime(new Date(2026, 11, 11, 8, 0, 0));
+            // Sabah 08:00:00 TRT (UTC+3 = 05:00:00 UTC) dükkan açılışı — CI (UTC) ve yerel (TRT) bağımsız
+            vi.setSystemTime(new Date(Date.UTC(2026, 11, 11, 5, 0, 0)));
 
             let ctx = createMockContext();
             const view = render(
