@@ -22,13 +22,15 @@ interface ChartSlide {
     subtitle: string;
 }
 
-const LEGACY_RING_STORAGE_KEY = 'kurmatik_tv_chart_ring_v1';
-const RING_STORAGE_KEY = 'kurmatik_tv_chart_ring_v2';
+const LEGACY_RING_STORAGE_KEYS = ['kurmatik_tv_chart_ring_v1', 'kurmatik_tv_chart_ring_v2'];
+const RING_STORAGE_KEY = 'kurmatik_tv_chart_ring_v3';
 
 function loadPersistedRing(): Record<string, HistoryPoint[]> {
     if (typeof window === 'undefined') return {};
     try {
-        localStorage.removeItem(LEGACY_RING_STORAGE_KEY);
+        for (const k of LEGACY_RING_STORAGE_KEYS) {
+            localStorage.removeItem(k);
+        }
         const raw = localStorage.getItem(RING_STORAGE_KEY);
         if (!raw) return {};
         const parsed = JSON.parse(raw) as Record<string, HistoryPoint[]>;
@@ -84,6 +86,7 @@ const InfoCarousel: React.FC = () => {
                 displaySettings={core.displaySettings}
                 historyLogs={history ?? []}
                 lastUpdated={core.lastUpdated}
+                hasHydratedRealRates={core.hasHydratedRealRates}
             />
         );
     }
@@ -249,7 +252,8 @@ const InfoCarouselView: React.FC<{
     displaySettings: Settings;
     historyLogs: HistoryLog[];
     lastUpdated: Date;
-}> = React.memo(({ displayRates, displaySettings, historyLogs, lastUpdated }) => {
+    hasHydratedRealRates?: boolean;
+}> = React.memo(({ displayRates, displaySettings, historyLogs, lastUpdated, hasHydratedRealRates }) => {
     const isNativeTv = typeof window !== 'undefined' && Boolean(window.KurmatikAndroidUpdater);
     const chartItemsConfig = displaySettings?.chartItems;
     const [currentSlide, setCurrentSlide] = useState(0);
@@ -283,11 +287,16 @@ const InfoCarouselView: React.FC<{
         };
     }, [chartEl]);
 
-    // Oturumsuz TV vitrinlerinde dahi gelen gerçek kur değişimlerini render dışındaki güvenli efektte 24 noktalık halkada biriktir
-    // (Fiyat imzası değişmediyse setTimeout veya state kontrolü dahi çalıştırmaz -> 0 gereksiz render!)
+    // Oturumsuz TV vitrinlerinde dahi gelen gerçek kur değişimlerini render dışındaki güvenli efektte 24 noktalık halkada biriktir.
+    // ÖNEMLİ: Gerçek kurlar yüklenmeden önce (defaultRates = 3082 TL, isStale=true) yer tutucu değerleri ASLA grafiğe kaydetme!
     useEffect(() => {
-        const ringSig = displayRates
-            .filter((r) => Boolean(r.name) && r.isVisible !== false && !isEmptySellValue(r.sell))
+        if (hasHydratedRealRates === false) return;
+        const freshRates = displayRates.filter(
+            (r) => Boolean(r.name) && r.isVisible !== false && !r.isStale && !isEmptySellValue(r.sell)
+        );
+        if (freshRates.length === 0) return;
+
+        const ringSig = freshRates
             .map((r) => `${r.name}=${r.sell}`)
             .join('|');
         if (ringSig === lastRingSigRef.current) return;
@@ -307,8 +316,7 @@ const InfoCarouselView: React.FC<{
                         changed = true;
                     }
                 }
-                for (const r of displayRates) {
-                    if (!r.name || r.isVisible === false || isEmptySellValue(r.sell)) continue;
+                for (const r of freshRates) {
                     const sellVal = parseTurkishPrice(r.sell) ?? 0;
                     if (sellVal <= 0) continue;
                     const existing = nextRing[r.name] ?? [];
@@ -321,7 +329,7 @@ const InfoCarouselView: React.FC<{
             });
         }, 0);
         return () => clearTimeout(timer);
-    }, [displayRates, lastUpdated]);
+    }, [displayRates, lastUpdated, hasHydratedRealRates]);
 
     // 7/24 Stabilizasyon (Madde 5): TV flash hafızasını yormamak ve ana iş parçacığını tutmamak için 30 sn gecikmeli (debounced) yazım
     useEffect(() => {

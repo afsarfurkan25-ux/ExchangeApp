@@ -2535,6 +2535,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             try {
                 localStorage.removeItem('kurmatik_tv_chart_ring_v1');
                 localStorage.removeItem('kurmatik_tv_chart_ring_v2');
+                localStorage.removeItem('kurmatik_tv_chart_ring_v3');
             } catch { /* ignore */ }
         } catch (error) {
             console.error('Error clearing history:', error);
@@ -2979,13 +2980,14 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         currentUser,
         isOffline,
         isStaleOrOffline,
+        hasHydratedRealRates,
         lastUpdated,
         settings,
         updateSettings,
         refreshTables,
     }), [
         displayRates, displaySettings, tickerItems, currentUser,
-        isOffline, isStaleOrOffline, lastUpdated, settings, updateSettings, refreshTables,
+        isOffline, isStaleOrOffline, hasHydratedRealRates, lastUpdated, settings, updateSettings, refreshTables,
     ]);
 
     const liveQuotesValue = useMemo<LiveQuotesValue>(() => ({

@@ -97,4 +97,34 @@ describe('InfoCarousel grafik sadeleştirme (2 referans çizgisi, düz çizgi ve
         const strokePath = container.querySelector('.carousel-chart-box svg path[fill="none"]');
         expect(strokePath!.getAttribute('stroke')).toBe('#22C55E');
     });
+
+    it('soğuk açılışta defaultRates (3082 TL, isStale=true / hasHydratedRealRates=false) grafiğe asla zikzak olarak girmez', async () => {
+        localStorage.setItem('kurmatik_tv_chart_ring_v2', JSON.stringify({ '24 Ayar (Has) Gram': [{ price: 3082, label: '04:00' }] }));
+        const placeholderRates: Rate[] = [
+            { id: 1, name: '24 Ayar (Has) Gram', buy: '3076.00', sell: '3082.00', type: 'gold', isVisible: true, isStale: true },
+        ];
+        const { rerender, container } = render(
+            <ShowcaseCoreContext.Provider value={{ ...makeCore(placeholderRates), hasHydratedRealRates: false }}>
+                <ShowcaseHistoryContext.Provider value={[]}>
+                    <InfoCarousel />
+                </ShowcaseHistoryContext.Provider>
+            </ShowcaseCoreContext.Provider>
+        );
+        expect(localStorage.getItem('kurmatik_tv_chart_ring_v2')).toBeNull();
+        await new Promise((r) => setTimeout(r, 20));
+
+        rerender(
+            <ShowcaseCoreContext.Provider value={{ ...makeCore(singleRate), hasHydratedRealRates: true }}>
+                <ShowcaseHistoryContext.Provider value={[]}>
+                    <InfoCarousel />
+                </ShowcaseHistoryContext.Provider>
+            </ShowcaseCoreContext.Provider>
+        );
+        await new Promise((r) => setTimeout(r, 20));
+
+        expect(screen.getByText('Sabit Fiyat (Değişim Yok)')).toBeInTheDocument();
+        const tickTexts = Array.from(container.querySelectorAll('.carousel-chart-box svg g text')).map((t) => t.textContent?.trim());
+        expect(tickTexts).toEqual(['6.300', '6.300']);
+        expect(container.querySelector('.carousel-chart-box svg path[fill="none"]')?.getAttribute('stroke')).toBe('#F5D56E');
+    });
 });

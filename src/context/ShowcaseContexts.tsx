@@ -16,6 +16,7 @@ export interface ShowcaseCoreValue {
     currentUser: Member | null;
     isOffline: boolean;
     isStaleOrOffline: boolean;
+    hasHydratedRealRates?: boolean;
     lastUpdated: Date;
     settings: Settings;
     updateSettings: (newSettings: Settings) => Promise<boolean>;
