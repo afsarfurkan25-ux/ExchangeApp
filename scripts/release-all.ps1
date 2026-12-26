@@ -2,7 +2,9 @@
     [string]$Version = "",
     [string]$WebRoot = "C:\KurmatikWeb",
     [string]$PublicBaseUrl = "https://kurmatik.net",
-    [switch]$SkipDeploy
+    [switch]$SkipDeploy,
+    [switch]$StageOnly,
+    [int]$MinNativeVersionCode = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -159,40 +161,97 @@ if ($liveVersionCode -gt 0 -and $targetCode -le $liveVersionCode -and -not [stri
     throw "OTA Surum Cakismasi Engellendi! Canli sunucuda versionCode=$liveVersionCode (v$liveVersionName, sha256=$liveApkSha256) zaten yayinda. Farkli bir APK ikilisini ($localApkHash) ayni veya daha dusuk versionCode ($targetCode) ile yayinlamak kurulu TV'lerin guncellemeyi atlamasina yol acar! Yeni semver ile calistirin: -Version 'x.y.z'"
 }
 
-Write-Host "[5/6] Canli sunucu dizinine ($WebRoot) sifir-kesinti asamali dagitim yapiliyor..." -ForegroundColor Cyan
+Write-Host "[5/6] Canli sunucu dizinine ($WebRoot) Blue-Green sifir-kesinti dagitim yapiliyor..." -ForegroundColor Cyan
 function Copy-AtomicFile([string]$SourcePath, [string]$DestPath) {
     $tmpPath = "$DestPath.tmp"
     Copy-Item -Force $SourcePath $tmpPath
     Move-Item -Force $tmpPath $DestPath
 }
 
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $distDir = Join-Path $RootDir "dist"
 $distAssets = Join-Path $distDir "assets"
-$webAssets = Join-Path $WebRoot "assets"
-
-# 1. Once yeni hash'li JS/CSS chunk'larini eski chunk'lari SILMEDEN ekle (/MIR KULLANILMAZ -> anlik tarayici 404/beyaz ekran sifir!)
-if (Test-Path $distAssets) {
-    if (-not (Test-Path $webAssets)) {
-        New-Item -ItemType Directory -Path $webAssets | Out-Null
-    }
-    robocopy $distAssets $webAssets /E | Out-Host
-    if ($LASTEXITCODE -ge 8) { throw "Assets robocopy hatasi: $LASTEXITCODE" }
-
-    # Yalnizca 14 gunden eski artik chunk dosyalarini temizle
-    $cutoff = (Get-Date).AddDays(-14)
-    Get-ChildItem -Path $webAssets -File | Where-Object { $_.LastWriteTime -lt $cutoff } | Remove-Item -Force -ErrorAction SilentlyContinue
-}
-
-# 2. Ardindan kok dosyalari (index.html, boot-guard.js, kur.html, logolar, fonts vb.) indir ve assets klasorlerine dokunmadan kopyala
-robocopy $distDir $WebRoot /E /XD indir assets | Out-Host
-if ($LASTEXITCODE -ge 8) { throw "Kok dizin robocopy hatasi: $LASTEXITCODE" }
-
 $indirDir = Join-Path $WebRoot "indir"
 if (-not (Test-Path $indirDir)) {
     New-Item -ItemType Directory -Path $indirDir | Out-Null
 }
 
-# 3. Atomik Android TV OTA yayini (.tmp -> Move-Item ile yarim indirme kesin olarak imkansiz): once APK, sonra android-latest.json
+# Blue-Green slot belirleme: her yeni dagitim pasif (inactive) slota yazilir, canli trafik bozulmaz!
+$bgStatePath = Join-Path $WebRoot "blue-green-state.json"
+if (Test-Path $bgStatePath) {
+    $bgState = [System.IO.File]::ReadAllText($bgStatePath) | ConvertFrom-Json
+    $activeSlot = [string]$bgState.activeSlot
+    $targetSlot = if ($activeSlot -eq "blue") { "green" } else { "blue" }
+} else {
+    $activeSlot = "blue"
+    $targetSlot = "blue"
+    $bgState = [ordered]@{
+        activeSlot = "blue"
+        previousSlot = "green"
+        switchedAt = (Get-Date).ToUniversalTime().ToString("o")
+        slots = [ordered]@{
+            blue = [ordered]@{ version = $targetVersion; versionCode = $targetCode; updatedAt = "" }
+            green = [ordered]@{ version = $targetVersion; versionCode = $targetCode; updatedAt = "" }
+        }
+    }
+}
+
+$slotDir = Join-Path $WebRoot $targetSlot
+$slotAssets = Join-Path $slotDir "assets"
+if (-not (Test-Path $slotAssets)) {
+    New-Item -ItemType Directory -Path $slotAssets -Force | Out-Null
+}
+
+# 1. Once mevcut aktif slotun hash'li chunk'larini koruyarak yeni chunk'lari pasif slota ekle (404 / beyaz ekran sifir!)
+$activeAssets = Join-Path (Join-Path $WebRoot $activeSlot) "assets"
+if ((Test-Path $activeAssets) -and ($activeSlot -ne $targetSlot)) {
+    robocopy $activeAssets $slotAssets /E | Out-Host
+    if ($LASTEXITCODE -ge 8) { throw "Aktif assets kopyalama hatasi: $LASTEXITCODE" }
+}
+if (Test-Path $distAssets) {
+    robocopy $distAssets $slotAssets /E | Out-Host
+    if ($LASTEXITCODE -ge 8) { throw "Yeni assets robocopy hatasi: $LASTEXITCODE" }
+
+    $cutoff = (Get-Date).AddDays(-14)
+    Get-ChildItem -Path $slotAssets -File | Where-Object { $_.LastWriteTime -lt $cutoff } | Remove-Item -Force -ErrorAction SilentlyContinue
+}
+
+# 2. Kok dosyalari pasif slota kopyala (+ bg-slot.json damgasi)
+robocopy $distDir $slotDir /E /XD indir assets | Out-Host
+if ($LASTEXITCODE -ge 8) { throw "Slot kok dizin robocopy hatasi: $LASTEXITCODE" }
+$deployStamp = (Get-Date).ToUniversalTime().ToString("o")
+$slotInfoJson = ([ordered]@{
+    slot = $targetSlot
+    version = $targetVersion
+    versionCode = $targetCode
+    deployedAt = $deployStamp
+} | ConvertTo-Json) + "`n"
+[System.IO.File]::WriteAllText((Join-Path $slotDir "bg-slot.json"), $slotInfoJson, $utf8NoBom)
+
+# Slot durum bilgisini guncelle
+$bgState.slots.$targetSlot = [ordered]@{
+    version = $targetVersion
+    versionCode = $targetCode
+    updatedAt = $deployStamp
+}
+[System.IO.File]::WriteAllText("$bgStatePath.tmp", (($bgState | ConvertTo-Json -Depth 6) + "`n"), $utf8NoBom)
+Move-Item -Force "$bgStatePath.tmp" $bgStatePath
+
+# 3. Immutable Web OTA ZIP paketi + staged manifest uret
+$webZipPath = Join-Path $indirDir "web-releases\v$targetVersion\web-bundle.zip"
+$slotManifestPath = Join-Path $indirDir "web-manifest-$targetSlot.json"
+$stagedManifestPath = Join-Path $indirDir "web-latest-staged.json"
+$minNativeArg = if ($MinNativeVersionCode -gt 0) { @("--min-native-code", "$MinNativeVersionCode") } else { @() }
+node (Join-Path $RootDir "scripts\generate-web-manifest.mjs") --dist $distDir --zip-out $webZipPath --manifest-out $slotManifestPath --slot $targetSlot --channel staged @minNativeArg
+if ($LASTEXITCODE -ne 0) { throw "web-bundle.zip veya manifest uretilemedi!" }
+Copy-AtomicFile $slotManifestPath $stagedManifestPath
+$stagedMeta = [System.IO.File]::ReadAllText($stagedManifestPath) | ConvertFrom-Json
+Write-Host ""
+Write-Host "=== SUPABASE STAGED ADAY KAYDI (Admin Onay Panelinde Gormek Icin) ===" -ForegroundColor Yellow
+Write-Host "INSERT INTO public.app_releases (version_name, version_code, min_native_version_code, bundle_url, sha256, size_bytes, file_count, slot, channel, release_notes) VALUES ('$($stagedMeta.versionName)', $($stagedMeta.versionCode), $($stagedMeta.minNativeVersionCode), '$($stagedMeta.bundleUrl)', '$($stagedMeta.sha256)', $($stagedMeta.size), $($stagedMeta.fileCount), '$($stagedMeta.slot)', 'staged', 'v$($stagedMeta.versionName) yayin adayi') ON CONFLICT (version_name, slot) DO NOTHING;" -ForegroundColor Cyan
+Write-Host ""
+
+# 4. Atomik Android TV OTA yayini (.tmp -> Move-Item ile yarim indirme kesin olarak imkansiz): once APK, sonra android-latest.json
 $liveApkPath = Join-Path $indirDir "Kurmatik-Exchange-TV.apk"
 $liveManifestTmp = Join-Path $indirDir "android-latest.json.tmp"
 $liveManifestPath = Join-Path $indirDir "android-latest.json"
@@ -201,10 +260,20 @@ node (Join-Path $RootDir "scripts\generate-android-manifest.mjs") $liveApkPath $
 if ($LASTEXITCODE -ne 0) { throw "android-latest.json uretilemedi!" }
 Move-Item -Force $liveManifestTmp $liveManifestPath
 
-# 4. Atomik Windows PC OTA yayini (.tmp -> Move-Item): once EXE + blockmap, EN SON latest.yml
+# 5. Atomik Windows PC OTA yayini (.tmp -> Move-Item): once EXE + blockmap, EN SON latest.yml
 Copy-AtomicFile $builtExe (Join-Path $indirDir "Kurmatik-Exchange-PC-Setup.exe")
 Copy-AtomicFile $builtBlockmap (Join-Path $indirDir "Kurmatik-Exchange-PC-Setup.exe.blockmap")
 Copy-AtomicFile $builtYml (Join-Path $indirDir "latest.yml")
+
+if ($StageOnly) {
+    Write-Host "[STAGED] v$targetVersion '$targetSlot' slotuna yuklendi; canli trafik hala '$activeSlot' slotunda." -ForegroundColor Yellow
+    Write-Host "Canliya gecirmek icin: powershell -ExecutionPolicy Bypass -File scripts\switch-web-slot.ps1 -TargetSlot $targetSlot" -ForegroundColor Yellow
+    exit 0
+}
+
+# 6. Blue -> Green atomik gecis (Caddy validate + reload + otomatik rollback!)
+& powershell -ExecutionPolicy Bypass -File (Join-Path $RootDir "scripts\switch-web-slot.ps1") -TargetSlot $targetSlot -WebRoot $WebRoot -PublicBaseUrl $PublicBaseUrl
+if ($LASTEXITCODE -ne 0) { throw "Blue-Green slot gecisi basarisiz oldu (otomatik rollback devrede)!" }
 
 Write-Host "[6/6] Canli HTTPS OTA uc noktalari dogrulaniyor ($PublicBaseUrl)..." -ForegroundColor Cyan
 $ts = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()

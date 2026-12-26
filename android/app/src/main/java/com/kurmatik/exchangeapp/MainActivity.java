@@ -87,6 +87,7 @@ public class MainActivity extends BridgeActivity {
     private PowerManager.WakeLock cpuWakeLock;
     private WifiManager.WifiLock highPerfWifiLock;
     private TvApkUpdater tvApkUpdater;
+    private TvWebBundleUpdater tvWebBundleUpdater;
     private TvBlackbox tvBlackbox;
     private VisualSurfaceHealthDetector surfaceDetector;
     private NativeShowcaseShieldView nativeShieldView;
@@ -133,6 +134,12 @@ public class MainActivity extends BridgeActivity {
             if (isFinishing() || isDestroyed() || !isActivityStarted) return;
             if (isNativeShieldVisible() && !mainFrameErrorPending) {
                 Log.w(TAG, "WebView 22 sn içinde piksel-doğrulanmış ilk kareyi üretemedi; kalkan korunarak yeniden inşa ediliyor...");
+                if (tvWebBundleUpdater != null) {
+                    String rb = tvWebBundleUpdater.rollbackIfUnconfirmed("LOAD_STALL_TIMEOUT");
+                    if (rb.startsWith("ROLLED_BACK:")) {
+                        ensureBlackbox().recordEvent("WEB_OTA_ROLLBACK", rb, activeSoftwareLayer);
+                    }
+                }
                 ensureBlackbox().incrementSurfaceLockCount();
                 ensureBlackbox().persistForceSafeSoftwareRaster(true);
                 ensureBlackbox().recordEvent("LOAD_STALL_TIMEOUT", "22sn icinde boyama tamamlanmadi -> LAYER_TYPE_SOFTWARE kurtarma", activeSoftwareLayer);
@@ -460,6 +467,9 @@ public class MainActivity extends BridgeActivity {
 
     private void completeVerifiedShieldLift() {
         hideNativeShowcaseShield();
+        if (tvWebBundleUpdater != null) {
+            tvWebBundleUpdater.markCurrentSlotConfirmed();
+        }
         if (recoveryStartedElapsedMs > 0L) {
             long durMs = SystemClock.elapsedRealtime() - recoveryStartedElapsedMs;
             recoveryStartedElapsedMs = 0L;
@@ -566,6 +576,11 @@ public class MainActivity extends BridgeActivity {
             }
             tvApkUpdater.attachToWebView(preLoadWebView);
         }
+        if (tvWebBundleUpdater == null) {
+            tvWebBundleUpdater = new TvWebBundleUpdater(this);
+        }
+        String bootSlotAction = tvWebBundleUpdater.applyBootSlotBeforeBridgeLoad();
+        ensureBlackbox().recordEvent("WEB_OTA_BOOT", bootSlotAction, activeSoftwareLayer);
         super.load();
         if (nativeShieldView != null) {
             nativeShieldView.bringToFront();
@@ -597,6 +612,10 @@ public class MainActivity extends BridgeActivity {
             tvApkUpdater = new TvApkUpdater(this);
         }
         tvApkUpdater.scheduleSilentStartupPrefetch();
+        if (tvWebBundleUpdater == null) {
+            tvWebBundleUpdater = new TvWebBundleUpdater(this);
+        }
+        tvWebBundleUpdater.scheduleBackgroundChecks();
         attachWebViewSurvivalShield();
         registerTvRemoteBackGuard();
 
@@ -1040,6 +1059,10 @@ public class MainActivity extends BridgeActivity {
             tvApkUpdater.shutdown();
             tvApkUpdater = null;
         }
+        if (tvWebBundleUpdater != null) {
+            tvWebBundleUpdater.shutdown();
+            tvWebBundleUpdater = null;
+        }
         if (bridgeWebViewReplaced && activeWebView != null) {
             detachAndDestroyWebView(activeWebView);
         }
@@ -1171,6 +1194,12 @@ public class MainActivity extends BridgeActivity {
                 backoffStepCount++;
 
                 // Oturum çökme sayacı 90 saniye sonra ASLA sıfırlanmaz; <=1080p TV'de kalıcı güvenli çizim modunu kilitler!
+                if (tvWebBundleUpdater != null) {
+                    String rb = tvWebBundleUpdater.rollbackIfUnconfirmed("RENDER_PROCESS_GONE");
+                    if (rb.startsWith("ROLLED_BACK:")) {
+                        ensureBlackbox().recordEvent("WEB_OTA_ROLLBACK", rb, activeSoftwareLayer);
+                    }
+                }
                 int totalSessionCrashes = ensureBlackbox().incrementSessionCrashCount();
                 ensureBlackbox().persistForceSafeSoftwareRaster(true);
                 ensureBlackbox().recordEvent(

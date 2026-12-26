@@ -22,6 +22,7 @@ import ProfileModal from '../Shared/ProfileModal';
 import AppUpdateModal from '../Shared/AppUpdateModal';
 import DeviceInstallModal from '../Shared/DeviceInstallModal';
 import { TvDiagnosticsModal } from '../Shared/TvDiagnosticsPanel';
+import PublicReleaseBanner from '../Shared/PublicReleaseBanner';
 import { useAppUpdater } from '../../hooks/useAppUpdater';
 
 
@@ -923,6 +924,7 @@ const UserPanel: React.FC = () => {
 
             {/* Main Content */}
             <main className="up-main" style={{ padding: '32px', maxWidth: '1200px', margin: '0 auto' }}>
+                <PublicReleaseBanner />
 
                 {/* ═══════════════════════════ DASHBOARD VIEW ═══════════════════════════ */}
                 {activeView === 'dashboard' && (

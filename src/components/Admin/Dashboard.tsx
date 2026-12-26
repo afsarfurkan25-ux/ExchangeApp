@@ -12,6 +12,8 @@ import ProfileModal from '../Shared/ProfileModal';
 import AppUpdateModal from '../Shared/AppUpdateModal';
 import DeviceInstallModal from '../Shared/DeviceInstallModal';
 import TvDiagnosticsPanel from '../Shared/TvDiagnosticsPanel';
+import PublicReleaseBanner from '../Shared/PublicReleaseBanner';
+import WebOtaReleaseCard from './WebOtaReleaseCard';
 import { useAppUpdater } from '../../hooks/useAppUpdater';
 
 import { Zap } from 'lucide-react';
@@ -1404,7 +1406,13 @@ const Dashboard: React.FC = () => {
                 </header>
 
                 <div className="adm-content" style={{ padding: '0 10px' }}>
-                    {activeTab === 'home' && renderHome()}
+                    <PublicReleaseBanner />
+                    {activeTab === 'home' && (
+                        <>
+                            <WebOtaReleaseCard />
+                            {renderHome()}
+                        </>
+                    )}
                     {activeTab === 'rates' && renderRateManagement()}
                     {activeTab === 'members' && (
                         <MemberManagement
