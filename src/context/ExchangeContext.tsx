@@ -449,7 +449,9 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
     const [isAuthChecking, setIsAuthChecking] = useState(true);
     const [hasHydratedRealRates, setHasHydratedRealRates] = useState(false);
     const [hasHydratedTickerItems, setHasHydratedTickerItems] = useState(false);
+    const [showcaseChartHistory, setShowcaseChartHistory] = useState<HistoryLog[]>([]);
     const settingsRef = useRef<Settings>(defaultSettings);
+    const lastChartHistorySigRef = useRef<string>('');
     const ratesRef = useRef<Rate[]>(defaultRates);
     const tickerItemsRef = useRef<TickerItem[]>(defaultTickerItems);
     const liveMarketRatesRef = useRef<LiveMarketRate[]>([]);
@@ -2990,6 +2992,53 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         isOffline, isStaleOrOffline, hasHydratedRealRates, lastUpdated, settings, updateSettings, refreshTables,
     ]);
 
+    // Yalnızca vitrin grafiğindeki ürünlerin son 10 geçerli satış kaydını içerik imzasıyla süz.
+    // Grafik dışı ürün / alış-only / geçici live-* kayıtlarında InfoCarousel HİÇ yeniden render edilmez!
+    useEffect(() => {
+        if (historyLogs.length === 0) {
+            if (lastChartHistorySigRef.current !== '') {
+                lastChartHistorySigRef.current = '';
+                setShowcaseChartHistory([]);
+            }
+            return;
+        }
+        const configured = Array.isArray(displaySettings.chartItems)
+            ? displaySettings.chartItems.map((n) => n.trim()).filter(Boolean)
+            : [];
+        const allowedNames = new Set(
+            configured.length > 0
+                ? configured
+                : displayRates
+                    .filter((r) => r.isVisible !== false && !isEmptySellValue(r.sell))
+                    .map((r) => r.name.trim())
+                    .filter(Boolean)
+        );
+        if (allowedNames.size === 0) {
+            if (lastChartHistorySigRef.current !== '') {
+                lastChartHistorySigRef.current = '';
+                setShowcaseChartHistory([]);
+            }
+            return;
+        }
+        const perItemCount = new Map<string, number>();
+        const compact: HistoryLog[] = [];
+        for (const log of historyLogs) {
+            const itemName = (log.item_name || '').trim();
+            if (!allowedNames.has(itemName)) continue;
+            if (log.source === 'api_otomatik' && String(log.id).startsWith('live-')) continue;
+            const sellVal = parseTurkishPrice(log.new_sell || '') ?? 0;
+            if (sellVal <= 0) continue;
+            const count = perItemCount.get(itemName) ?? 0;
+            if (count >= 10) continue;
+            perItemCount.set(itemName, count + 1);
+            compact.push(log);
+        }
+        const sig = compact.map((h) => `${h.item_name}=${h.new_sell}@${h.created_at}`).join('|');
+        if (sig === lastChartHistorySigRef.current) return;
+        lastChartHistorySigRef.current = sig;
+        setShowcaseChartHistory(compact);
+    }, [historyLogs, displayRates, displaySettings.chartItems]);
+
     const liveQuotesValue = useMemo<LiveQuotesValue>(() => ({
         liveRates,
         liveMarketRates,
@@ -2999,7 +3048,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         <ExchangeContext.Provider value={contextValue}>
             <ShowcaseCoreContext.Provider value={showcaseCoreValue}>
                 <LiveQuotesContext.Provider value={liveQuotesValue}>
-                    <ShowcaseHistoryContext.Provider value={historyLogs}>
+                    <ShowcaseHistoryContext.Provider value={showcaseChartHistory}>
                         {children}
                     </ShowcaseHistoryContext.Provider>
                 </LiveQuotesContext.Provider>

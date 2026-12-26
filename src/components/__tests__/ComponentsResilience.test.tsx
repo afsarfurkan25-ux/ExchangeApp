@@ -606,9 +606,9 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
                 });
             }
 
-            // Akşam 20:00:00 kapanış anında saat, slayt ve son fiyatlar (.00 olmadan binlik noktalı) sıfır hatayla ekranda olmalı
+            // Akşam 20:00:00 kapanış anında saat, sabit slayt ve son fiyatlar (.00 olmadan binlik noktalı) sıfır hatayla ekranda olmalı
             expect(screen.getByText('20:00:00')).toBeInTheDocument();
-            expect(screen.getByText('3.124')).toBeInTheDocument();
+            expect(screen.getAllByText('3.124').length).toBeGreaterThanOrEqual(1);
             expect(screen.queryByText('CANLI')).toBeNull();
 
             view.unmount();

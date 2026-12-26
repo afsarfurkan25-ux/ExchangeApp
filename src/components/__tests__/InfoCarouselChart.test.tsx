@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { act, render, screen } from '@testing-library/react';
 import InfoCarousel from '../Display/InfoCarousel';
 import {
     ShowcaseCoreContext,
@@ -181,5 +181,51 @@ describe('InfoCarousel grafik sadeleştirme (2 referans çizgisi, düz çizgi ve
         const d = container.querySelector('.carousel-chart-box svg path[fill="none"]')?.getAttribute('d') || '';
         const curveSegments = d.match(/C\s/g) ?? [];
         expect(curveSegments.length).toBe(9);
+    });
+
+    it('web/PC dahil otomatik 30 sn slayt döndürmez ve içerik aynıysa localStorage yazımını tekrarlamaz', () => {
+        vi.useFakeTimers();
+        const setItemSpy = vi.spyOn(window.localStorage, 'setItem');
+        try {
+            const twoRates: Rate[] = [
+                { id: 1, name: '24 Ayar (Has) Gram', buy: '5950.00', sell: '6300.00', type: 'gold', isVisible: true },
+                { id: 2, name: 'Çeyrek Altın', buy: '9850.00', sell: '10250.00', type: 'gold', isVisible: true },
+            ];
+            const { rerender } = render(
+                <ShowcaseCoreContext.Provider value={makeCore(twoRates)}>
+                    <ShowcaseHistoryContext.Provider value={[]}>
+                        <InfoCarousel />
+                    </ShowcaseHistoryContext.Provider>
+                </ShowcaseCoreContext.Provider>
+            );
+
+            act(() => {
+                vi.advanceTimersByTime(20);
+            });
+            act(() => {
+                vi.advanceTimersByTime(30_500);
+            });
+            expect(screen.getByText('24 Ayar (Has) Gram')).toBeInTheDocument();
+            const writesAfterFirst = setItemSpy.mock.calls.filter(([k]) => k === 'kurmatik_tv_chart_ring_v3').length;
+            expect(writesAfterFirst).toBe(1);
+
+            // 5 dakika geçsin + lastUpdated güncellensin: slayt kendi kendine dönmez, flash yazım artmaz
+            rerender(
+                <ShowcaseCoreContext.Provider value={{ ...makeCore(twoRates), lastUpdated: new Date('2026-12-26T02:30:00Z') }}>
+                    <ShowcaseHistoryContext.Provider value={[]}>
+                        <InfoCarousel />
+                    </ShowcaseHistoryContext.Provider>
+                </ShowcaseCoreContext.Provider>
+            );
+            act(() => {
+                vi.advanceTimersByTime(300_000);
+            });
+            expect(screen.getByText('24 Ayar (Has) Gram')).toBeInTheDocument();
+            const writesAfterIdle = setItemSpy.mock.calls.filter(([k]) => k === 'kurmatik_tv_chart_ring_v3').length;
+            expect(writesAfterIdle).toBe(1);
+        } finally {
+            setItemSpy.mockRestore();
+            vi.useRealTimers();
+        }
     });
 });

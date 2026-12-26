@@ -262,13 +262,18 @@ const InfoCarouselView: React.FC<{
     lastUpdated: Date;
     hasHydratedRealRates?: boolean;
 }> = React.memo(({ displayRates, displaySettings, historyLogs, lastUpdated, hasHydratedRealRates }) => {
-    const isNativeTv = typeof window !== 'undefined' && Boolean(window.KurmatikAndroidUpdater);
     const chartItemsConfig = displaySettings?.chartItems;
     const [currentSlide, setCurrentSlide] = useState(0);
     const [liveRingBuffer, setLiveRingBuffer] = useState<Record<string, HistoryPoint[]>>(loadPersistedRing);
     const [chartEl, setChartEl] = useState<HTMLDivElement | null>(null);
     const [chartSize, setChartSize] = useState<{ w: number; h: number }>({ w: 260, h: 280 });
     const lastRingSigRef = useRef<string>('');
+    const lastPersistedRingSigRef = useRef<string>('');
+    const lastUpdatedRef = useRef<Date>(lastUpdated);
+
+    useEffect(() => {
+        lastUpdatedRef.current = lastUpdated;
+    }, [lastUpdated]);
 
     useEffect(() => {
         if (!chartEl || typeof ResizeObserver === 'undefined') return;
@@ -310,7 +315,7 @@ const InfoCarouselView: React.FC<{
         if (ringSig === lastRingSigRef.current) return;
         lastRingSigRef.current = ringSig;
 
-        const stampMs = lastUpdated instanceof Date ? lastUpdated.getTime() : 0;
+        const stampMs = lastUpdatedRef.current instanceof Date ? lastUpdatedRef.current.getTime() : 0;
         const nowLabel = stampMs > 0 ? formatTrShortTime(stampMs) : 'Canlı';
         const timer = setTimeout(() => {
             setLiveRingBuffer((prev) => {
@@ -337,14 +342,17 @@ const InfoCarouselView: React.FC<{
             });
         }, 0);
         return () => clearTimeout(timer);
-    }, [displayRates, lastUpdated, hasHydratedRealRates]);
+    }, [displayRates, hasHydratedRealRates]);
 
-    // 7/24 Stabilizasyon (Madde 5): TV flash hafızasını yormamak ve ana iş parçacığını tutmamak için 30 sn gecikmeli (debounced) yazım
+    // 7/24 Stabilizasyon (Madde 5): TV flash hafızasını yormamak ve ana iş parçacığını tutmamak için 30 sn gecikmeli + içerik imzalı yazım
     useEffect(() => {
         if (typeof window === 'undefined' || Object.keys(liveRingBuffer).length === 0) return;
         const timer = setTimeout(() => {
             try {
-                localStorage.setItem(RING_STORAGE_KEY, JSON.stringify(liveRingBuffer));
+                const serialized = JSON.stringify(liveRingBuffer);
+                if (serialized === lastPersistedRingSigRef.current) return;
+                localStorage.setItem(RING_STORAGE_KEY, serialized);
+                lastPersistedRingSigRef.current = serialized;
             } catch {
                 // ignore quota errors
             }
@@ -414,7 +422,7 @@ const InfoCarouselView: React.FC<{
                         : [...ringPoints, { price: sellNum, label: 'Güncel' }].slice(-MAX_CHART_POINTS);
                     subtitle = 'Gün İçi Canlı Trend';
                 } else {
-                    const flatLabel = formatTrShortTime(lastUpdated instanceof Date ? lastUpdated.getTime() : 0);
+                    const flatLabel = ringPoints[0]?.label || 'Canlı';
                     points = [
                         { price: sellNum, label: flatLabel },
                         { price: sellNum, label: 'Güncel' },
@@ -442,17 +450,10 @@ const InfoCarouselView: React.FC<{
                 };
             })
             .filter((s): s is ChartSlide => s !== null);
-    }, [displayRates, chartItemsConfig, historyLogs, liveRingBuffer, lastUpdated]);
+    }, [displayRates, chartItemsConfig, historyLogs, liveRingBuffer]);
 
-    // 7/24 Sabit Vitrin Modu: Android TV'de otomatik slayt döndürme KAPALIDIR (günde 12.342 gereksiz SVG çizimini sıfırlar!).
-    // Web/PC tarayıcısında birden fazla ürün seçiliyse 30 sn sakin geçiş yapılır; noktalardan manuel geçiş her cihazda açıktır.
-    useEffect(() => {
-        if (isNativeTv || slides.length <= 1) return;
-        const interval = setInterval(() => {
-            setCurrentSlide((prev) => (prev + 1) % slides.length);
-        }, 30_000);
-        return () => clearInterval(interval);
-    }, [isNativeTv, slides.length]);
+    // 7/24 Sabit Vitrin Modu: TV, Web ve PC'nin tamamında otomatik slayt döndürme KAPALIDIR.
+    // Noktalardan manuel geçiş her cihazda açıktır; arka planda periyodik zamanlayıcı ve gereksiz SVG çizimi çalışmaz.
 
     if (slides.length === 0) return null;
 
