@@ -43,7 +43,7 @@ import {
 const Dashboard: React.FC = () => {
     const navigate = useNavigate();
     const context = useExchange();
-    const { settings, updateSettings, memberPreferences, updateMemberPreferences, rates, updateRates, tickerItems, updateTickerItems, members, updateMembers, deleteMembers, updateMemberPassword, historyLogs, clearHistory, logoutUser, currentUser, refreshTables, liveMarketRates, refreshAllData } = context;
+    const { settings, updateSettings, memberPreferences, updateMemberPreferences, rates, updateRates, tickerItems, updateTickerItems, members, updateMembers, setMemberScreenLocked, deleteMembers, updateMemberPassword, historyLogs, clearHistory, logoutUser, currentUser, refreshTables, liveMarketRates, refreshAllData } = context;
     const ownShopName = (memberPreferences?.shopName || currentUser?.shopName || settings.shopName).trim() || settings.shopName;
     const ownPriceFontSize = clampPriceFontSize(memberPreferences?.priceFontSize ?? settings.priceFontSize ?? DEFAULT_PRICE_FONT_SIZE);
     const {
@@ -1443,6 +1443,8 @@ const Dashboard: React.FC = () => {
                             localMembers={localMembers}
                             setLocalMembers={setLocalMembers}
                             currentUserId={currentUser?.id}
+                            currentUserRole={currentUser?.role}
+                            onToggleScreenLock={setMemberScreenLocked}
                             selectedMemberIds={selectedMemberIds}
                             memberSearch={memberSearch}
                             setMemberSearch={setMemberSearch}

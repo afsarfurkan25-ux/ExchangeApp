@@ -183,6 +183,7 @@ export interface Member {
     password: string;
     role: UserRole;
     status: 'Aktif' | 'Pasif';
+    screenLocked?: boolean;
     shopName?: string;
     email?: string;
     organization_id?: string;
@@ -271,6 +272,7 @@ export interface ExchangeContextType {
     updateRates: (newRates: Rate[], source?: 'manuel' | 'toplu') => Promise<boolean>;
     updateTickerItems: (newItems: TickerItem[]) => Promise<boolean>;
     updateMembers: (newMembers: Member[]) => Promise<boolean>;
+    setMemberScreenLocked: (memberId: string, locked: boolean) => Promise<{ ok: boolean; error?: string }>;
     deleteMembers: (memberIds: string[]) => Promise<{ ok: boolean; error?: string }>;
     updateMemberPassword: (memberId: string, newPassword: string, oldEmail?: string) => Promise<boolean>;
     updateCurrentMemberProfile: (updates: { name: string; email?: string; shopName?: string }) => Promise<boolean>;
@@ -778,13 +780,22 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                         return;
                     }
 
-                    // Çevrimiçiyken üyenin güncel durumunu ve rolünü doğrula (Pasif yapılmışsa veya silinmişse anında düşür)
+                    // Çevrimiçiyken üyenin güncel durumunu, rolünü ve ekran kilidini doğrula (Pasif yapılmışsa veya silinmişse anında düşür)
                     try {
-                        const { data: liveMember, error: memberErr } = await supabase
+                        let liveMemberRes = await supabase
                             .from('members')
-                            .select('id, name, username, role, status, shop_name, email')
+                            .select('id, name, username, role, status, shop_name, email, screen_locked')
                             .eq('id', savedUser.id)
                             .maybeSingle();
+                        if (liveMemberRes.error && /screen_locked/i.test(liveMemberRes.error.message || '')) {
+                            liveMemberRes = await supabase
+                                .from('members')
+                                .select('id, name, username, role, status, shop_name, email')
+                                .eq('id', savedUser.id)
+                                .maybeSingle() as typeof liveMemberRes;
+                        }
+                        const liveMember = liveMemberRes.data as Record<string, unknown> | null;
+                        const memberErr = liveMemberRes.error;
 
                         if (!memberErr && liveMember) {
                             if (liveMember.status === 'Pasif') {
@@ -805,6 +816,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                                 username: String(liveMember.username ?? savedUser.username),
                                 role: (liveMember.role as UserRole) ?? savedUser.role,
                                 status: 'Aktif',
+                                screenLocked: liveMember.screen_locked === true,
                                 shopName: (liveMember.shop_name as string | undefined) ?? savedUser.shopName,
                                 email: (liveMember.email as string | undefined) ?? savedUser.email,
                             });
@@ -1208,9 +1220,15 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
     }, [mapLiveRateRow]);
 
     const fetchMembers = useCallback(async () => {
-        const { data, error } = await supabase
+        let res = await supabase
             .from('members')
-            .select('id, name, username, role, status, shop_name, email, created_at');
+            .select('id, name, username, role, status, shop_name, email, created_at, screen_locked');
+        if (res.error && /screen_locked/i.test(res.error.message || '')) {
+            res = await supabase
+                .from('members')
+                .select('id, name, username, role, status, shop_name, email, created_at') as typeof res;
+        }
+        const { data, error } = res;
         if (error) {
             console.error('Error fetching members:', error);
             return;
@@ -1221,6 +1239,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     stripSensitiveMemberFields({
                         ...(m as unknown as Member),
                         shopName: (m.shop_name as string | undefined) ?? undefined,
+                        screenLocked: m.screen_locked === true,
                     })
                 )
             );
@@ -1490,6 +1509,26 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'history_logs' }, () => {
                     runDeduped('history_logs', fetchHistoryLogs);
                 })
+                .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'members' }, (payload) => {
+                    const rawNew = (payload as unknown as { new?: { id?: string; screen_locked?: boolean; status?: string } })?.new;
+                    if (!rawNew || !rawNew.id) return;
+                    const targetId = String(rawNew.id);
+                    if (typeof rawNew.screen_locked === 'boolean') {
+                        const nextLocked = rawNew.screen_locked;
+                        setMembers((prev) => prev.map((m) => (m.id === targetId ? { ...m, screenLocked: nextLocked } : m)));
+                        if (currentUserIdRef.current && targetId === currentUserIdRef.current) {
+                            setCurrentUser((prev) => {
+                                if (!prev || Boolean(prev.screenLocked) === nextLocked) return prev;
+                                const updated = stripSensitiveMemberFields({ ...prev, screenLocked: nextLocked });
+                                try { localStorage.setItem('currentUser', JSON.stringify(updated)); } catch { /* ignore */ }
+                                return updated;
+                            });
+                        }
+                    }
+                    if (rawNew.status === 'Pasif' && currentUserIdRef.current && targetId === currentUserIdRef.current) {
+                        forceDropDeletedCurrentSession();
+                    }
+                })
                 .on('postgres_changes', { event: '*', schema: 'public', table: 'live_rates' }, (payload) => {
                     const isPanelOrAdmin = isInteractiveAdminOrMemberRoute();
                     // Vitrinde (#/) HAS/ONS verisi kendi VDS'imizden dakikada bir yenilenir;
@@ -1521,11 +1560,27 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                         payload?: {
                             type?: string;
                             deletedIds?: string[];
+                            memberId?: string;
+                            locked?: boolean;
                             manualAdminUpdate?: boolean;
                             chimeId?: string;
                             updatedBy?: string;
                         };
                     })?.payload;
+                    if (payload?.type === 'screen-lock' && typeof payload.memberId === 'string' && typeof payload.locked === 'boolean') {
+                        const targetId = payload.memberId;
+                        const nextLocked = payload.locked;
+                        setMembers((prev) => prev.map((m) => (m.id === targetId ? { ...m, screenLocked: nextLocked } : m)));
+                        if (currentUserIdRef.current && targetId === currentUserIdRef.current) {
+                            setCurrentUser((prev) => {
+                                if (!prev || Boolean(prev.screenLocked) === nextLocked) return prev;
+                                const updated = stripSensitiveMemberFields({ ...prev, screenLocked: nextLocked });
+                                try { localStorage.setItem('currentUser', JSON.stringify(updated)); } catch { /* ignore */ }
+                                return updated;
+                            });
+                        }
+                        return;
+                    }
                     if (payload?.type === 'members-deleted' && Array.isArray(payload.deletedIds)) {
                         if (currentUserIdRef.current && payload.deletedIds.includes(currentUserIdRef.current)) {
                             forceDropDeletedCurrentSession();
@@ -2399,6 +2454,49 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         }
     }, [currentUser, fetchMembers]);
 
+    // ─── Uzaktan Ekran Karartma (Admin -> Yönetici+Üye, Yönetici -> Yalnızca Üye) ───
+    const setMemberScreenLocked = useCallback(async (
+        memberId: string,
+        locked: boolean
+    ): Promise<{ ok: boolean; error?: string }> => {
+        if (!currentUser || (currentUser.role !== 'Admin' && currentUser.role !== 'Yönetici')) {
+            return { ok: false, error: 'Yetkisiz işlem: Ekran karartma yalnızca Admin veya Yönetici tarafından yapılabilir.' };
+        }
+        const target = members.find((m) => m.id === memberId);
+        if (!target) {
+            return { ok: false, error: 'Kullanıcı bulunamadı.' };
+        }
+        if (target.id === currentUser.id) {
+            return { ok: false, error: 'Kendi ekranınızı kilitleyemezsiniz.' };
+        }
+        if (target.role === 'Admin' || target.username.toLowerCase() === 'admin') {
+            return { ok: false, error: 'Admin hesabı kilitlenemez.' };
+        }
+        if (currentUser.role === 'Yönetici' && target.role !== 'Üye') {
+            return { ok: false, error: 'Yönetici yalnızca Üye hesaplarının ekranını karartabilir.' };
+        }
+
+        try {
+            const { error } = await supabase.rpc('set_member_screen_locked', {
+                p_member_id: memberId,
+                p_locked: locked,
+            });
+            if (error) {
+                return { ok: false, error: error.message || 'Ekran kilidi güncellenemedi.' };
+            }
+
+            setMembers((prev) => prev.map((m) => (m.id === memberId ? { ...m, screenLocked: locked } : m)));
+            activeChannelRef.current?.send({
+                type: 'broadcast',
+                event: 'data-update',
+                payload: { type: 'screen-lock', memberId, locked },
+            });
+            return { ok: true };
+        } catch (err) {
+            return { ok: false, error: err instanceof Error ? err.message : 'Bağlantı hatası' };
+        }
+    }, [currentUser, members]);
+
     // ─── Atomik 3 Taraflı Üye Silme (Local State + public.members + auth.users) ───
     const deleteMembers = useCallback(async (
         memberIds: string[]
@@ -2825,7 +2923,10 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             if (!isHashed) {
                 legacyPlaintextUpgradeId = fullMember.id;
             }
-            safeMember = stripSensitiveMemberFields(fullMember);
+            safeMember = stripSensitiveMemberFields({
+                ...fullMember,
+                screenLocked: (fullMember as unknown as { screen_locked?: boolean }).screen_locked === true,
+            });
         }
 
         if (!safeMember) {
@@ -2994,6 +3095,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         updateRates,
         updateTickerItems,
         updateMembers,
+        setMemberScreenLocked,
         deleteMembers,
         updateMemberPassword,
         updateCurrentMemberProfile,
@@ -3011,7 +3113,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
     }), [
         rates, displayRates, settings, displaySettings, memberPreferences, updateMemberPreferences,
         tickerItems, members, liveRates, historyLogs, sessions, activities, currentUser,
-        updateSettings, updateRates, updateTickerItems, updateMembers, deleteMembers, updateMemberPassword,
+        updateSettings, updateRates, updateTickerItems, updateMembers, setMemberScreenLocked, deleteMembers, updateMemberPassword,
         updateCurrentMemberProfile, clearHistory, refreshTables, refreshAllData, liveMarketRates, updateRateMargin,
         authenticateUser, logoutUser, lastUpdated, isOffline, isStaleOrOffline, isAuthChecking,
     ]);

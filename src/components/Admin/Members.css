@@ -706,6 +706,24 @@
     color: #f87171;
 }
 
+.members-page .action-lock {
+    border-color: rgba(212, 167, 49, 0.32);
+    color: #f5d56e;
+}
+
+.members-page .action-lock:hover:not(:disabled) {
+    background: rgba(212, 167, 49, 0.14);
+    border-color: rgba(245, 213, 110, 0.55);
+    transform: scale(1.08);
+}
+
+.members-page .action-lock.locked {
+    background: rgba(245, 158, 11, 0.22);
+    border-color: rgba(245, 158, 11, 0.72);
+    color: #fde68a;
+    box-shadow: 0 0 10px rgba(245, 158, 11, 0.28);
+}
+
 .members-page .action-delete:hover:not(:disabled) {
     background: rgba(239, 68, 68, 0.12);
     border-color: rgba(239, 68, 68, 0.4);

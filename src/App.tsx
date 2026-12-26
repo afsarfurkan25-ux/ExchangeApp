@@ -25,6 +25,7 @@ import UserPanel from './components/User/UserPanel';
 import AccessDenied from './components/Shared/AccessDenied';
 import { WidgetErrorBoundary } from './components/Shared/ErrorBoundary';
 import ShowcaseAutoUpdateWatcher from './components/Shared/ShowcaseAutoUpdateWatcher';
+import ScreenLockOverlay from './components/Shared/ScreenLockOverlay';
 import './index.css';
 
 /**
@@ -756,6 +757,14 @@ const DisplayScreenCore: React.FC<{ core: ShowcaseCoreValue }> = React.memo(({ c
   );
 });
 
+const ScreenLockGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const context = React.useContext(ExchangeContext);
+  if (context?.currentUser?.screenLocked) {
+    return <ScreenLockOverlay />;
+  }
+  return <>{children}</>;
+};
+
 function App() {
   useTvNavigation();
 
@@ -775,24 +784,26 @@ function App() {
       <NotificationProvider>
         <Router>
           <ShowcaseAutoUpdateWatcher />
-          <NotificationOverlay />
-          <Routes>
-            <Route path="/" element={<DisplayScreen />} />
-            <Route path="/login" element={<Login />} />
-            <Route path="/register" element={<Register />} />
-            {/* Yönetim paneli yalnızca Admin ve Yönetici rollerine açık */}
-            <Route path="/admin" element={
-              <ProtectedRoute roles={['Admin', 'Yönetici']}>
-                <Dashboard />
-              </ProtectedRoute>
-            } />
-            <Route path="/panel" element={
-              <ProtectedRoute>
-                <UserPanel />
-              </ProtectedRoute>
-            } />
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
+          <ScreenLockGate>
+            <NotificationOverlay />
+            <Routes>
+              <Route path="/" element={<DisplayScreen />} />
+              <Route path="/login" element={<Login />} />
+              <Route path="/register" element={<Register />} />
+              {/* Yönetim paneli yalnızca Admin ve Yönetici rollerine açık */}
+              <Route path="/admin" element={
+                <ProtectedRoute roles={['Admin', 'Yönetici']}>
+                  <Dashboard />
+                </ProtectedRoute>
+              } />
+              <Route path="/panel" element={
+                <ProtectedRoute>
+                  <UserPanel />
+                </ProtectedRoute>
+              } />
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Routes>
+          </ScreenLockGate>
         </Router>
       </NotificationProvider>
     </ExchangeProvider>

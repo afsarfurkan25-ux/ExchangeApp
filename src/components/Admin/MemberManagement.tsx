@@ -34,6 +34,8 @@ interface MemberManagementProps {
     localMembers: Member[];
     setLocalMembers: React.Dispatch<React.SetStateAction<Member[]>>;
     currentUserId?: string | null;
+    currentUserRole?: UserRole;
+    onToggleScreenLock?: (memberId: string, locked: boolean) => Promise<{ ok: boolean; error?: string }>;
     selectedMemberIds: Set<string>;
     memberSearch: string;
     setMemberSearch: (v: string) => void;
@@ -62,6 +64,8 @@ const getAvatarColor = (name: string) => {
 const MemberManagement: React.FC<MemberManagementProps> = ({
     localMembers, setLocalMembers,
     currentUserId,
+    currentUserRole,
+    onToggleScreenLock,
     selectedMemberIds,
     memberSearch, setMemberSearch,
     memberRoleFilter, setMemberRoleFilter,
@@ -80,6 +84,13 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
     const onSaveMembersClick = handleSaveMembers || handleSaveSettings;
     const isProtectedMember = (m: Member) =>
         m.role === 'Admin' || m.username.toLowerCase() === 'admin' || (Boolean(currentUserId) && m.id === currentUserId);
+    const canToggleScreenLock = (m: Member) => {
+        if (!onToggleScreenLock || isProtectedMember(m)) return false;
+        if (currentUserRole === 'Admin') return m.role === 'Yönetici' || m.role === 'Üye';
+        if (currentUserRole === 'Yönetici') return m.role === 'Üye';
+        return false;
+    };
+    const [lockingMemberId, setLockingMemberId] = React.useState<string | null>(null);
     const filteredMembers = localMembers
         .filter((member) => {
             const matchesSearch = member.name.toLowerCase().includes(memberSearch.toLowerCase()) ||
@@ -335,6 +346,43 @@ const MemberManagement: React.FC<MemberManagementProps> = ({
                                                     setEditShopName(member.shopName || '');
                                                     setEditPwNew(''); setEditPwConfirm(''); setEditPwError(null);
                                                 }}>✎</button>
+                                            {onToggleScreenLock && (
+                                                <button
+                                                    type="button"
+                                                    className={`action-btn action-lock${member.screenLocked ? ' locked' : ''}`}
+                                                    title={
+                                                        !canToggleScreenLock(member)
+                                                            ? (currentUserRole === 'Yönetici' && member.role === 'Yönetici'
+                                                                ? 'Yönetici yalnızca Üye ekranını karartabilir'
+                                                                : 'Bu hesabın ekranı kilitlenemez')
+                                                            : (member.screenLocked ? 'Ekran Kilidini Aç' : 'Ekranı Karart (YÖNETİCİNİZİ ARAYINIZ)')
+                                                    }
+                                                    aria-label={member.screenLocked ? `${member.username} ekran kilidini aç` : `${member.username} ekranını karart`}
+                                                    disabled={!canToggleScreenLock(member) || lockingMemberId === member.id}
+                                                    onClick={async () => {
+                                                        if (!canToggleScreenLock(member) || !onToggleScreenLock) return;
+                                                        const nextLocked = !member.screenLocked;
+                                                        const okConfirm = window.confirm(
+                                                            nextLocked
+                                                                ? `@${member.username} ekranı karartılıp "YÖNETİCİNİZİ ARAYINIZ" mesajı gösterilsin mi?`
+                                                                : `@${member.username} ekran kilidi açılsın mı?`
+                                                        );
+                                                        if (!okConfirm) return;
+                                                        setLockingMemberId(member.id);
+                                                        const res = await onToggleScreenLock(member.id, nextLocked);
+                                                        setLockingMemberId(null);
+                                                        if (!res.ok) {
+                                                            alert('Ekran karartma işlemi başarısız: ' + (res.error || 'Yetki hatası'));
+                                                            return;
+                                                        }
+                                                        setLocalMembers((prev) =>
+                                                            prev.map((m) => (m.id === member.id ? { ...m, screenLocked: nextLocked } : m))
+                                                        );
+                                                    }}
+                                                >
+                                                    {member.screenLocked ? '🔓' : '🔒'}
+                                                </button>
+                                            )}
                                             <button className="action-btn action-delete" title="Sil" disabled={isPinned}
                                                 onClick={() => handleDeleteMember(globalIndex)}>✕</button>
                                         </div>

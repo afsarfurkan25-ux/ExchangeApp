@@ -118,6 +118,7 @@ function makeCtx(role: Member['role']): ExchangeContextType {
         updateRates: vi.fn().mockResolvedValue(true),
         updateTickerItems: vi.fn().mockResolvedValue(true),
         updateMembers: vi.fn().mockResolvedValue(true),
+        setMemberScreenLocked: vi.fn().mockResolvedValue({ ok: true }),
         deleteMembers: vi.fn().mockResolvedValue(true),
         updateMemberPassword: vi.fn().mockResolvedValue(true),
         updateCurrentMemberProfile: vi.fn().mockResolvedValue(true),
