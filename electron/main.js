@@ -79,7 +79,14 @@ let blockerId;
 let powerWatchdogTimer = null;
 let unresponsiveTimer = null;
 let unresponsiveHardTimer = null;
+let showSafelyTimer = null;
+let didFailLoadTimer = null;
+let rendererCrashTimer = null;
 let gpuReloadTimer = null;
+let didFailLoadCount = 0;
+let lastDidFailLoadMs = 0;
+let gpuCrashCount = 0;
+let lastGpuCrashMs = 0;
 let rendererCrashCount = 0;
 let lastRendererCrashMs = 0;
 const CRASH_BACKOFF_MS = [1000, 3000, 8000, 15000, 30000];
@@ -278,7 +285,11 @@ function createWindow() {
         }
     };
     mainWindow.once('ready-to-show', showSafely);
-    setTimeout(showSafely, 3000);
+    if (showSafelyTimer) clearTimeout(showSafelyTimer);
+    showSafelyTimer = setTimeout(() => {
+        showSafelyTimer = null;
+        showSafely();
+    }, 3000);
 
     if (!isDev) {
         Menu.setApplicationMenu(null);
@@ -345,11 +356,18 @@ function createWindow() {
         log.error(`Main window failed to load: ${errorCode} - ${errorDescription} at ${validatedURL}`);
         if (rollbackWebOtaAndReload(`DID_FAIL_LOAD_${errorCode}`)) return;
         if (!isDev && mainWindow && !mainWindow.isDestroyed()) {
-            setTimeout(() => {
+            const now = Date.now();
+            if (now - lastDidFailLoadMs > 60_000) didFailLoadCount = 0;
+            lastDidFailLoadMs = now;
+            const delay = CRASH_BACKOFF_MS[Math.min(didFailLoadCount, CRASH_BACKOFF_MS.length - 1)];
+            didFailLoadCount += 1;
+            if (didFailLoadTimer) clearTimeout(didFailLoadTimer);
+            didFailLoadTimer = setTimeout(() => {
+                didFailLoadTimer = null;
                 if (mainWindow && !mainWindow.isDestroyed() && !app.isQuitting) {
                     mainWindow.loadURL(currentStartUrl);
                 }
-            }, 3000);
+            }, Math.max(3000, delay));
         }
     });
 
@@ -368,7 +386,9 @@ function createWindow() {
         const delay = CRASH_BACKOFF_MS[Math.min(rendererCrashCount, CRASH_BACKOFF_MS.length - 1)];
         rendererCrashCount += 1;
 
-        setTimeout(() => {
+        if (rendererCrashTimer) clearTimeout(rendererCrashTimer);
+        rendererCrashTimer = setTimeout(() => {
+            rendererCrashTimer = null;
             if (app.isQuitting) return;
             if (mainWindow && !mainWindow.isDestroyed()) {
                 log.info(`Auto-reloading window after renderer crash (delay=${delay}ms)...`);
@@ -563,15 +583,20 @@ app.on('child-process-gone', (_event, details) => {
     if (app.isQuitting || details.reason === 'clean-exit') return;
     log.error(`Child process gone (${details.type}):`, details.reason, details.exitCode);
     if (details.type === 'GPU') {
+        const now = Date.now();
+        if (now - lastGpuCrashMs > 60_000) gpuCrashCount = 0;
+        lastGpuCrashMs = now;
+        const delay = CRASH_BACKOFF_MS[Math.min(gpuCrashCount, CRASH_BACKOFF_MS.length - 1)];
+        gpuCrashCount += 1;
         if (gpuReloadTimer) clearTimeout(gpuReloadTimer);
         gpuReloadTimer = setTimeout(() => {
             gpuReloadTimer = null;
             if (Date.now() - lastRendererCrashMs < 4000) return;
             if (!app.isQuitting && mainWindow && !mainWindow.isDestroyed()) {
-                log.info('Recovering window display after GPU process crash...');
+                log.info(`Recovering window display after GPU process crash (delay=${delay}ms)...`);
                 mainWindow.reload();
             }
-        }, 1500);
+        }, Math.max(1500, delay));
     }
 });
 
@@ -670,6 +695,10 @@ app.on('window-all-closed', () => {
 app.on('will-quit', () => {
     app.isQuitting = true;
     clearWebOtaTimers();
+    if (showSafelyTimer) { clearTimeout(showSafelyTimer); showSafelyTimer = null; }
+    if (didFailLoadTimer) { clearTimeout(didFailLoadTimer); didFailLoadTimer = null; }
+    if (rendererCrashTimer) { clearTimeout(rendererCrashTimer); rendererCrashTimer = null; }
+    if (gpuReloadTimer) { clearTimeout(gpuReloadTimer); gpuReloadTimer = null; }
     flushPendingStoreWrites();
     stopAutoUpdater();
     if (webBundleUpdater) {

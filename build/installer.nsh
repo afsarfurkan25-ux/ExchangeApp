@@ -9,6 +9,7 @@
 !macroend
 
 !macro customUnInstall
-  DeleteRegValue HKCU "Software\Microsoft\CurrentVersion\Run" "electron.app.Kurmatik Exchange"
-  DeleteRegValue HKCU "Software\Microsoft\CurrentVersion\Run" "Kurmatik Exchange"
+  IfSilent +3 0
+    DeleteRegValue HKCU "Software\Microsoft\CurrentVersion\Run" "electron.app.Kurmatik Exchange"
+    DeleteRegValue HKCU "Software\Microsoft\CurrentVersion\Run" "Kurmatik Exchange"
 !macroend

@@ -258,11 +258,12 @@ const DisplayScreenCore: React.FC<{ core: ShowcaseCoreValue }> = React.memo(({ c
   }, [updateLocalLayout]);
 
   // Oturum açık TV vitrinlerinde gerçek fiyat geçmişini yalnızca ilk girişte yükle (her 3sn yenileme döngüsü yaratma!)
+  const currentUserId = currentUser?.id ?? null;
   useEffect(() => {
-    if (currentUser) {
+    if (currentUserId) {
       refreshTables(['history_logs']);
     }
-  }, [currentUser, refreshTables]);
+  }, [currentUserId, refreshTables]);
 
   const goToLoginOrPanel = useCallback(() => {
     if (currentUser) {

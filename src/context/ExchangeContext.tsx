@@ -480,8 +480,13 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
     const activeChannelRef = useRef<RealtimeChannel | null>(null);
     const accessTokenRef = useRef<string | null>(null);
     const failedAuthRef = useRef<{ count: number; lockedUntil: number }>({ count: 0, lockedUntil: 0 });
+    const sessionEpochRef = useRef(0);
+    const lockUpdateSeqRef = useRef(0);
+    const lastOnlineReconnectAtRef = useRef(0);
 
     const forceDropDeletedCurrentSession = useCallback(() => {
+        sessionEpochRef.current += 1;
+        currentUserIdRef.current = null;
         supabase.auth?.signOut?.({ scope: 'local' }).catch(() => {});
         accessTokenRef.current = null;
         setCurrentUser(null);
@@ -673,8 +678,9 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
 
     // Load isolated preferences for EVERY logged-in user (Admin, Yönetici, Üye — Supabase member_settings + Offline Cache)
     const loadPreferencesForMember = useCallback(async (member: Member) => {
+        const epoch = sessionEpochRef.current;
         const cached = await offlineCache.loadMemberPrefs(member.id);
-        if (currentUserIdRef.current && currentUserIdRef.current !== member.id) return;
+        if (sessionEpochRef.current !== epoch || (currentUserIdRef.current && currentUserIdRef.current !== member.id)) return;
         const sanitizedCached = cached
             ? {
                 ...cached,
@@ -699,7 +705,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 .eq('member_id', member.id)
                 .maybeSingle();
 
-            if (!error && (!currentUserIdRef.current || currentUserIdRef.current === member.id)) {
+            if (!error && sessionEpochRef.current === epoch && (!currentUserIdRef.current || currentUserIdRef.current === member.id)) {
                 if (data) {
                     const fallback = sanitizedCached ?? buildDefaultMemberPrefs(member, settingsRef.current);
                     const rawOverrides = (data.rate_overrides && typeof data.rate_overrides === 'object')
@@ -782,12 +788,15 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
 
                     // Çevrimiçiyken üyenin güncel durumunu, rolünü ve ekran kilidini doğrula (Pasif yapılmışsa veya silinmişse anında düşür)
                     try {
+                        const lockSeqBefore = lockUpdateSeqRef.current;
+                        let usedFallbackWithoutLockCol = false;
                         let liveMemberRes = await supabase
                             .from('members')
                             .select('id, name, username, role, status, shop_name, email, screen_locked')
                             .eq('id', savedUser.id)
                             .maybeSingle();
                         if (liveMemberRes.error && /screen_locked/i.test(liveMemberRes.error.message || '')) {
+                            usedFallbackWithoutLockCol = true;
                             liveMemberRes = await supabase
                                 .from('members')
                                 .select('id, name, username, role, status, shop_name, email')
@@ -810,13 +819,18 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                                 setIsAuthChecking(false);
                                 return;
                             }
+                            const resolvedScreenLocked = lockUpdateSeqRef.current !== lockSeqBefore
+                                ? savedUser.screenLocked === true
+                                : (usedFallbackWithoutLockCol
+                                    ? savedUser.screenLocked === true
+                                    : liveMember.screen_locked === true);
                             savedUser = stripSensitiveMemberFields({
                                 ...savedUser,
                                 name: String(liveMember.name ?? savedUser.name),
                                 username: String(liveMember.username ?? savedUser.username),
                                 role: (liveMember.role as UserRole) ?? savedUser.role,
                                 status: 'Aktif',
-                                screenLocked: liveMember.screen_locked === true,
+                                screenLocked: resolvedScreenLocked,
                                 shopName: (liveMember.shop_name as string | undefined) ?? savedUser.shopName,
                                 email: (liveMember.email as string | undefined) ?? savedUser.email,
                             });
@@ -1193,7 +1207,10 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 if (!areLiveMarketListsEqual(liveMarketRatesRef.current, fastQuotes)) {
                     liveMarketRatesRef.current = fastQuotes;
                     setLiveMarketRates(fastQuotes);
-                    await offlineCache.saveCore('liveMarketRates', fastQuotes);
+                    if (Date.now() - lastLiveCacheSaveRef.current >= 30_000) {
+                        lastLiveCacheSaveRef.current = Date.now();
+                        await offlineCache.saveCore('liveMarketRates', fastQuotes);
+                    }
                 }
                 return;
             }
@@ -1214,7 +1231,10 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             if (didLiveChange) {
                 liveMarketRatesRef.current = typed;
                 setLiveMarketRates(typed);
-                await offlineCache.saveCore('liveMarketRates', typed);
+                if (Date.now() - lastLiveCacheSaveRef.current >= 30_000) {
+                    lastLiveCacheSaveRef.current = Date.now();
+                    await offlineCache.saveCore('liveMarketRates', typed);
+                }
             }
         }
     }, [mapLiveRateRow]);
@@ -1486,6 +1506,54 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         };
 
         // Tüm istemcilerin aynı 'exchange-core' konusunu dinlemesini sağla (STRESS-07: live_rates bellek içi birleştirme + 350ms debounce)
+        let syncSelfInFlight = false;
+        const syncAuthoritativeSelfState = async () => {
+            const uid = currentUserIdRef.current;
+            if (!uid || syncSelfInFlight || unmounted || !navigator.onLine) return;
+            syncSelfInFlight = true;
+            try {
+                let res = await supabase
+                    .from('members')
+                    .select('id, status, screen_locked')
+                    .eq('id', uid)
+                    .maybeSingle();
+                let missingLockCol = false;
+                if (res.error && /screen_locked/i.test(res.error.message || '')) {
+                    missingLockCol = true;
+                    res = await supabase
+                        .from('members')
+                        .select('id, status')
+                        .eq('id', uid)
+                        .maybeSingle() as typeof res;
+                }
+                if (unmounted || currentUserIdRef.current !== uid || res.error) return;
+                const row = res.data as { id?: string; status?: string; screen_locked?: boolean } | null;
+                if (!row) {
+                    forceDropDeletedCurrentSession();
+                    return;
+                }
+                if (row.status === 'Pasif') {
+                    forceDropDeletedCurrentSession();
+                    return;
+                }
+                if (!missingLockCol && typeof row.screen_locked === 'boolean') {
+                    const nextLocked = row.screen_locked;
+                    lockUpdateSeqRef.current += 1;
+                    setMembers((prev) => prev.map((m) => (m.id === uid ? { ...m, screenLocked: nextLocked } : m)));
+                    setCurrentUser((prev) => {
+                        if (!prev || prev.id !== uid || Boolean(prev.screenLocked) === nextLocked) return prev;
+                        const updated = stripSensitiveMemberFields({ ...prev, screenLocked: nextLocked });
+                        try { localStorage.setItem('currentUser', JSON.stringify(updated)); } catch { /* ignore */ }
+                        return updated;
+                    });
+                }
+            } catch {
+                // Ağ geçici kesintisinde mevcut yetkili durumu koru
+            } finally {
+                syncSelfInFlight = false;
+            }
+        };
+
         const createCoreChannel = () => {
             // Önceki kanal ağ zaman aşımı nedeniyle RealtimeClient.channels veya Phoenix.Socket.channels
             // dizisinde joinedOnce=true olarak asılı kaldıysa eksiksiz tahliye et ("tried to join multiple times" çökmesini sıfırlar!)
@@ -1515,6 +1583,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     const targetId = String(rawNew.id);
                     if (typeof rawNew.screen_locked === 'boolean') {
                         const nextLocked = rawNew.screen_locked;
+                        lockUpdateSeqRef.current += 1;
                         setMembers((prev) => prev.map((m) => (m.id === targetId ? { ...m, screenLocked: nextLocked } : m)));
                         if (currentUserIdRef.current && targetId === currentUserIdRef.current) {
                             setCurrentUser((prev) => {
@@ -1567,23 +1636,19 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                             updatedBy?: string;
                         };
                     })?.payload;
-                    if (payload?.type === 'screen-lock' && typeof payload.memberId === 'string' && typeof payload.locked === 'boolean') {
-                        const targetId = payload.memberId;
-                        const nextLocked = payload.locked;
-                        setMembers((prev) => prev.map((m) => (m.id === targetId ? { ...m, screenLocked: nextLocked } : m)));
-                        if (currentUserIdRef.current && targetId === currentUserIdRef.current) {
-                            setCurrentUser((prev) => {
-                                if (!prev || Boolean(prev.screenLocked) === nextLocked) return prev;
-                                const updated = stripSensitiveMemberFields({ ...prev, screenLocked: nextLocked });
-                                try { localStorage.setItem('currentUser', JSON.stringify(updated)); } catch { /* ignore */ }
-                                return updated;
-                            });
+                    if (payload?.type === 'screen-lock' && typeof payload.memberId === 'string') {
+                        // Yetkisiz istemci broadcast spoofing ve sıra dışı olayları engelle:
+                        // yalnızca DB'deki yetkili satırı yeniden doğrula!
+                        if (currentUserIdRef.current && payload.memberId === currentUserIdRef.current) {
+                            void syncAuthoritativeSelfState();
+                        } else if (isInteractiveAdminOrMemberRoute()) {
+                            refreshTables(['members']);
                         }
                         return;
                     }
                     if (payload?.type === 'members-deleted' && Array.isArray(payload.deletedIds)) {
                         if (currentUserIdRef.current && payload.deletedIds.includes(currentUserIdRef.current)) {
-                            forceDropDeletedCurrentSession();
+                            void syncAuthoritativeSelfState();
                             return;
                         }
                         refreshTables(['members', 'user_sessions', 'activities']);
@@ -1724,6 +1789,9 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     refreshCore('rates'),
                     refreshCore('ticker_items'),
                 ]).catch(() => {});
+                if (currentUserIdRef.current) {
+                    void syncAuthoritativeSelfState();
+                }
             }
             if (Date.now() >= nextReconnectAfterMs) {
                 void reconnectCoreChannel().catch(() => {});
@@ -1739,9 +1807,15 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         window.addEventListener('popstate', handleHashRouteSync);
 
         const handleNetworkOnline = () => {
+            const now = Date.now();
+            if (now - lastOnlineReconnectAtRef.current < 3_000) return;
+            lastOnlineReconnectAtRef.current = now;
             reconnectAttempt = 0;
             nextReconnectAfterMs = 0;
             refreshCore();
+            if (currentUserIdRef.current) {
+                void syncAuthoritativeSelfState();
+            }
             if (!realtimeOk.current) {
                 pollTicks = 0;
                 void reconnectCoreChannel().catch(() => {});
@@ -2264,9 +2338,9 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         setMemberPreferences(next);
         await offlineCache.saveMemberPrefs(currentUser.id, next);
 
-        // Eski anahtarla uyumluluk
+        // Eski anahtarla uyumluluk (üye ID bazlı izole — ortak kioskta isim çakışmasını önler)
         try {
-            localStorage.setItem(`userPanelSettings_${currentUser.name}`, JSON.stringify({
+            localStorage.setItem(`userPanelSettings_${currentUser.id}`, JSON.stringify({
                 shopName: next.shopName,
                 scrollingText: next.scrollingText,
                 qrUrl: next.qrUrl,
@@ -2311,6 +2385,9 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 if (!isNetworkErr) {
                     console.error('member_settings RLS/yetki reddi:', error);
                     setMemberPreferences(prevPreferences);
+                    if (prevPreferences) {
+                        await offlineCache.saveMemberPrefs(currentUser.id, prevPreferences);
+                    }
                     return {
                         ok: false,
                         error: 'Oturum yetkiniz doğrulanamadı (ayarlar sunucuya kaydedilemedi). Lütfen çıkış yapıp tekrar giriş yapın.',
@@ -2320,6 +2397,9 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             } else if (!error && navigator.onLine && Array.isArray(upsertedRows) && upsertedRows.length === 0) {
                 console.error('member_settings 0 satır etkilendi (Hayalet/Zombi Oturum RLS engeli)');
                 setMemberPreferences(prevPreferences);
+                if (prevPreferences) {
+                    await offlineCache.saveMemberPrefs(currentUser.id, prevPreferences);
+                }
                 return {
                     ok: false,
                     error: 'Oturum yetkiniz sona ermiş veya doğrulanamadı. Lütfen çıkış yapıp tekrar giriş yapın.',
@@ -2792,11 +2872,19 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     if (recoverAuth?.user?.id && recoverAuth?.session?.access_token) {
                         accessTokenRef.current = recoverAuth.session.access_token;
                         const fixedHash = await hashPasswordBcrypt(password, 10);
-                        const { data: existingMember } = await supabase
+                        let existingRes = await supabase
                             .from('members')
-                            .select('id, name, username, role, status, shop_name, email')
+                            .select('id, name, username, role, status, shop_name, email, screen_locked')
                             .eq('id', recoverAuth.user.id)
                             .maybeSingle();
+                        if (existingRes.error && /screen_locked/i.test(existingRes.error.message || '')) {
+                            existingRes = await supabase
+                                .from('members')
+                                .select('id, name, username, role, status, shop_name, email')
+                                .eq('id', recoverAuth.user.id)
+                                .maybeSingle() as typeof existingRes;
+                        }
+                        const existingMember = existingRes.data as Record<string, unknown> | null;
 
                         if (existingMember) {
                             if (existingMember.status === 'Pasif') {
@@ -2812,6 +2900,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                                 password: '',
                                 role: (existingMember.role as UserRole) ?? 'Üye',
                                 status: 'Aktif',
+                                screenLocked: existingMember.screen_locked === true,
                                 shopName: (existingMember.shop_name as string | undefined) ?? undefined,
                                 email: (existingMember.email as string | undefined) ?? undefined,
                             });
@@ -2825,6 +2914,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
 
                         if (safeMember) {
                             failedAuthRef.current = { count: 0, lockedUntil: 0 };
+                            currentUserIdRef.current = safeMember.id;
                             sessionStorage.setItem('kurmatik_tab_alive', '1');
                             setCurrentUser(safeMember);
                             localStorage.setItem('currentUser', JSON.stringify(safeMember));
@@ -2857,6 +2947,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     password: '',
                     role: (matched.role as UserRole) ?? 'Üye',
                     status: (matched.status as 'Aktif' | 'Pasif') ?? 'Aktif',
+                    screenLocked: matched.screen_locked === true,
                     shopName: (matched.shop_name as string | undefined) ?? undefined,
                     email: (matched.email as string | undefined) ?? undefined,
                     organization_id: (matched.organization_id as string | undefined) ?? undefined,
@@ -2947,8 +3038,28 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             password,
         });
 
+        const fetchAuthoritativeScreenLock = async (member: Member): Promise<Member> => {
+            try {
+                const { data: lockRow, error: lockErr } = await supabase
+                    .from('members')
+                    .select('screen_locked')
+                    .eq('id', member.id)
+                    .maybeSingle();
+                if (!lockErr && lockRow && typeof (lockRow as { screen_locked?: unknown }).screen_locked === 'boolean') {
+                    return stripSensitiveMemberFields({
+                        ...member,
+                        screenLocked: (lockRow as { screen_locked: boolean }).screen_locked,
+                    });
+                }
+            } catch {
+                // Eski şema veya test mock durumunda RPC/fallback değerini koru
+            }
+            return member;
+        };
+
         if (authData?.user && authData?.session) {
             accessTokenRef.current = authData.session.access_token;
+            safeMember = await fetchAuthoritativeScreenLock(safeMember);
             if (legacyPlaintextUpgradeId) {
                 const targetId = legacyPlaintextUpgradeId;
                 hashPasswordBcrypt(password, 10).then(hashed => {
@@ -2956,6 +3067,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 }).catch(() => {});
             }
 
+            currentUserIdRef.current = safeMember.id;
             sessionStorage.setItem('kurmatik_tab_alive', '1');
             setCurrentUser(safeMember);
             localStorage.setItem('currentUser', JSON.stringify(safeMember));
@@ -3035,6 +3147,8 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             };
         }
 
+        safeMember = await fetchAuthoritativeScreenLock(safeMember);
+        currentUserIdRef.current = safeMember.id;
         sessionStorage.setItem('kurmatik_tab_alive', '1');
         setCurrentUser(safeMember);
         localStorage.setItem('currentUser', JSON.stringify(safeMember));
@@ -3067,6 +3181,8 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             }
         }
 
+        sessionEpochRef.current += 1;
+        currentUserIdRef.current = null;
         await supabase.auth?.signOut?.({ scope: 'local' }).catch(() => {});
         accessTokenRef.current = null;
         setCurrentUser(null);

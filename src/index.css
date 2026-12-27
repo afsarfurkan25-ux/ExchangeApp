@@ -207,10 +207,20 @@ body,
   white-space: nowrap;
   /* Chromium 60-78 (Android 7-9 TV) saf vh yedeği */
   font-size: 4.5vh;
-  /* Chromium 79-104 (clamp destekli, cqw öncesi) yedeği */
-  font-size: clamp(18px, calc(5.0vh * var(--rt-row-scale, 1) * var(--rt-font-scale, 1)), 76px);
-  /* Modern tarayıcılar ve Android TV: bulunduğu hücre genişliğine (cqw) ve satır yüksekliğine göre dinamik büyür, taşmaz */
-  font-size: clamp(18px, min(21.5cqw, calc(5.0vh * var(--rt-row-scale, 1) * var(--rt-font-scale, 1))), 76px);
+  /* Chromium 79-104 (clamp/min destekli, cqw öncesi) yedeği — dar sütunlarda %160 taşmasını önler */
+  font-size: clamp(18px, min(3.6vw, calc(5.0vh * var(--rt-row-scale, 1) * var(--rt-font-scale, 1))), 74px);
+  /* Modern tarayıcılar ve Android TV: 12 karakter (1.234.567,89) dahil hiçbir tutar kırpılmadan büyür */
+  font-size: clamp(18px, min(15.8cqw, calc(5.0vh * var(--rt-row-scale, 1) * var(--rt-font-scale, 1))), 74px);
+}
+
+.screen-lock-card {
+  padding: 48px 36px;
+  padding: clamp(40px, 7vh, 72px) clamp(28px, 5vw, 64px);
+}
+
+.screen-lock-title {
+  font-size: 42px;
+  font-size: clamp(28px, 5vw, 56px);
 }
 
 .bottom-bar-label {

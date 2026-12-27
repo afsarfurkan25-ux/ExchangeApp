@@ -73,6 +73,10 @@ export class Registry {
 
     /** @returns {boolean} kota kabul edildiyse true */
     accept(quote) {
+        if (!quote || typeof quote !== 'object') return false;
+        if (!Number.isFinite(quote.bid) || !Number.isFinite(quote.ask) || quote.bid <= 0 || quote.ask < quote.bid) {
+            return false;
+        }
         if (!this.canWrite(quote.symbol, quote.source)) return false;
 
         const nowIso = new Date().toISOString();

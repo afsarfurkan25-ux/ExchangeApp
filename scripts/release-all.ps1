@@ -84,8 +84,9 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     }
     $targetVersion = $Version
     $baseCode = if (-not $SkipDeploy -and $liveVersionCode -gt $currentCode) { $liveVersionCode } else { $currentCode }
-    $targetCode = if ($cmpCurrent -gt 0) { $baseCode + 1 } else { $currentCode }
-    Write-Host "[1/6] Surum guncelleniyor: v$currentVersion (code=$currentCode) -> v$targetVersion (code=$targetCode)" -ForegroundColor Green
+    # -WebOnly derlemelerinde Android/PC native versionCode kaymasini onlemek icin build.gradle versionCode sabit tutulur
+    $targetCode = if ($WebOnly) { $currentCode } elseif ($cmpCurrent -gt 0) { $baseCode + 1 } else { $currentCode }
+    Write-Host "[1/6] Surum guncelleniyor: v$currentVersion (code=$currentCode) -> v$targetVersion (code=$targetCode)$(if ($WebOnly) { ' [-WebOnly]' } else { '' })" -ForegroundColor Green
 
     $pkgUpdated = ([regex]'"version"\s*:\s*"[^"]+"').Replace($pkgText, "`"version`": `"$targetVersion`"", 1)
     if (-not $WebOnly) {
@@ -97,9 +98,11 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     }
     [System.IO.File]::WriteAllText($pkgPath, $pkgUpdated, $utf8NoBom)
 
-    $gradleUpdated = [regex]::Replace($gradleText, 'versionCode\s+\d+', "versionCode $targetCode")
-    $gradleUpdated = [regex]::Replace($gradleUpdated, 'versionName\s+"[^"]+"', "versionName `"$targetVersion`"")
-    [System.IO.File]::WriteAllText($gradlePath, $gradleUpdated, $utf8NoBom)
+    if (-not $WebOnly) {
+        $gradleUpdated = [regex]::Replace($gradleText, 'versionCode\s+\d+', "versionCode $targetCode")
+        $gradleUpdated = [regex]::Replace($gradleUpdated, 'versionName\s+"[^"]+"', "versionName `"$targetVersion`"")
+        [System.IO.File]::WriteAllText($gradlePath, $gradleUpdated, $utf8NoBom)
+    }
 
     $kurHtmlPath = Join-Path $RootDir "public\kur.html"
     if (-not $WebOnly -and (Test-Path $kurHtmlPath)) {
@@ -206,23 +209,15 @@ if (-not (Test-Path $indirDir)) {
 
 # Blue-Green slot belirleme: her yeni dagitim pasif (inactive) slota yazilir, canli trafik bozulmaz!
 $bgStatePath = Join-Path $WebRoot "blue-green-state.json"
-if (Test-Path $bgStatePath) {
-    $bgState = [System.IO.File]::ReadAllText($bgStatePath) | ConvertFrom-Json
-    $activeSlot = [string]$bgState.activeSlot
-    $targetSlot = if ($activeSlot -eq "blue") { "green" } else { "blue" }
-} else {
-    $activeSlot = "blue"
-    $targetSlot = "blue"
-    $bgState = [ordered]@{
-        activeSlot = "blue"
-        previousSlot = "green"
-        switchedAt = (Get-Date).ToUniversalTime().ToString("o")
-        slots = [ordered]@{
-            blue = [ordered]@{ version = $targetVersion; versionCode = $targetCode; updatedAt = "" }
-            green = [ordered]@{ version = $targetVersion; versionCode = $targetCode; updatedAt = "" }
-        }
-    }
+if (-not (Test-Path $bgStatePath)) {
+    throw "blue-green-state.json bulunamadi ($bgStatePath). Canli slotun uzerine yazmamak icin islem durduruldu."
 }
+$bgState = [System.IO.File]::ReadAllText($bgStatePath) | ConvertFrom-Json
+$activeSlot = [string]$bgState.activeSlot
+if ($activeSlot -ne "blue" -and $activeSlot -ne "green") {
+    throw "blue-green-state.json gecersiz activeSlot: '$activeSlot'"
+}
+$targetSlot = if ($activeSlot -eq "blue") { "green" } else { "blue" }
 
 $slotDir = Join-Path $WebRoot $targetSlot
 $slotAssets = Join-Path $slotDir "assets"
@@ -267,17 +262,23 @@ Move-Item -Force "$bgStatePath.tmp" $bgStatePath
 
 # 3. Immutable Web OTA ZIP paketi + staged manifest uret
 $webZipPath = Join-Path $indirDir "web-releases\v$targetVersion\web-bundle.zip"
+if (Test-Path $webZipPath) {
+    throw "Immutable ZIP korumasi: $webZipPath zaten mevcut! Canli SHA-256 bozulmamasi icin yeni bir -Version numarasi ile calistirin."
+}
 $slotManifestPath = Join-Path $indirDir "web-manifest-$targetSlot.json"
 $stagedManifestPath = Join-Path $indirDir "web-latest-staged.json"
-$minNativeArg = if ($MinNativeVersionCode -gt 0) { @("--min-native-code", "$MinNativeVersionCode") } else { @() }
-node (Join-Path $RootDir "scripts\generate-web-manifest.mjs") --dist $distDir --zip-out $webZipPath --manifest-out $slotManifestPath --slot $targetSlot --channel staged @minNativeArg
+$pkgSourceForNative = if ($pkgUpdated) { $pkgUpdated } else { $pkgText }
+$nativeCodeMatch = [regex]::Match($pkgSourceForNative, '"kurmatikNativeVersionCode"\s*:\s*(\d+)')
+$defaultMinNative = if ($nativeCodeMatch.Success) { [int]$nativeCodeMatch.Groups[1].Value } else { $targetCode }
+$effectiveMinNative = if ($MinNativeVersionCode -gt 0) { $MinNativeVersionCode } else { $defaultMinNative }
+node (Join-Path $RootDir "scripts\generate-web-manifest.mjs") --dist $distDir --zip-out $webZipPath --manifest-out $slotManifestPath --slot $targetSlot --channel staged --min-native-code "$effectiveMinNative"
 if ($LASTEXITCODE -ne 0) { throw "web-bundle.zip veya manifest uretilemedi!" }
 Copy-AtomicFile $slotManifestPath $stagedManifestPath
 $stagedMeta = [System.IO.File]::ReadAllText($stagedManifestPath) | ConvertFrom-Json
 Write-Host ""
 Write-Host "=== SUPABASE STAGED ADAY KAYDI (Admin Onay Panelinde Gormek Icin) ===" -ForegroundColor Yellow
 Write-Host "UPDATE public.app_releases SET channel = 'archived' WHERE channel = 'staged' AND slot = '$($stagedMeta.slot)';" -ForegroundColor Cyan
-Write-Host "INSERT INTO public.app_releases (version_name, version_code, min_native_version_code, bundle_url, sha256, size_bytes, file_count, slot, channel, release_notes) VALUES ('$($stagedMeta.versionName)', $($stagedMeta.versionCode), $($stagedMeta.minNativeVersionCode), '$($stagedMeta.bundleUrl)', '$($stagedMeta.sha256)', $($stagedMeta.size), $($stagedMeta.fileCount), '$($stagedMeta.slot)', 'staged', 'v$($stagedMeta.versionName) yayin adayi') ON CONFLICT (version_name, slot) DO NOTHING;" -ForegroundColor Cyan
+Write-Host "INSERT INTO public.app_releases (version_name, version_code, min_native_version_code, bundle_url, sha256, size_bytes, file_count, slot, channel, release_notes) VALUES ('$($stagedMeta.versionName)', $($stagedMeta.versionCode), $($stagedMeta.minNativeVersionCode), '$($stagedMeta.bundleUrl)', '$($stagedMeta.sha256)', $($stagedMeta.size), $($stagedMeta.fileCount), '$($stagedMeta.slot)', 'staged', 'v$($stagedMeta.versionName) yayin adayi') ON CONFLICT (version_name, slot) DO UPDATE SET version_code = EXCLUDED.version_code, min_native_version_code = EXCLUDED.min_native_version_code, bundle_url = EXCLUDED.bundle_url, sha256 = EXCLUDED.sha256, size_bytes = EXCLUDED.size_bytes, file_count = EXCLUDED.file_count, channel = 'staged', release_notes = EXCLUDED.release_notes WHERE public.app_releases.channel <> 'public';" -ForegroundColor Cyan
 Write-Host ""
 
 if ($IsStaged) {

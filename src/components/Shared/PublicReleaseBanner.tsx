@@ -1,5 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { supabase } from '../../supabaseClient';
+
+const BANNER_RELOAD_GUARD_KEY = 'kurmatik_banner_ota_ver';
 
 /**
  * Yalnızca yönetim/üye panellerinde (/admin ve /panel) gösterilen hafif sürüm bildirimi.
@@ -10,6 +12,9 @@ const PublicReleaseBanner: React.FC = () => {
     const [dismissedVersion, setDismissedVersion] = useState<string | null>(null);
     const [isApplying, setIsApplying] = useState(false);
     const [hintMsg, setHintMsg] = useState<string | null>(null);
+    const clickLockRef = useRef(false);
+    const activeRef = useRef(true);
+    const androidResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     const isAndroid = typeof window !== 'undefined' && Boolean(window.KurmatikAndroidUpdater);
     const hasAndroidWebOta = isAndroid && typeof window.KurmatikAndroidUpdater?.checkAndApplyWebBundleNow === 'function';
@@ -17,7 +22,7 @@ const PublicReleaseBanner: React.FC = () => {
     const hasElectronWebOta = isElectron && typeof window.electronAPI?.applyPendingWebUpdate === 'function';
 
     useEffect(() => {
-        let active = true;
+        activeRef.current = true;
         const fetchPublicVersion = async () => {
             try {
                 const { data, error } = await supabase
@@ -26,7 +31,7 @@ const PublicReleaseBanner: React.FC = () => {
                     .eq('channel', 'public')
                     .limit(1)
                     .maybeSingle();
-                if (!active || error || !data?.version_name) return;
+                if (!activeRef.current || error || !data?.version_name) return;
                 setPublicVersion(String(data.version_name).trim());
             } catch {
                 // Ağ geçici kesilirse sessizce bekle
@@ -41,7 +46,7 @@ const PublicReleaseBanner: React.FC = () => {
                 { event: '*', schema: 'public', table: 'app_releases', filter: 'channel=eq.public' },
                 (payload) => {
                     const next = (payload.new as { version_name?: string } | null)?.version_name;
-                    if (active && next) {
+                    if (activeRef.current && next) {
                         setPublicVersion(String(next).trim());
                     }
                 }
@@ -49,7 +54,11 @@ const PublicReleaseBanner: React.FC = () => {
             .subscribe();
 
         return () => {
-            active = false;
+            activeRef.current = false;
+            if (androidResetTimerRef.current) {
+                clearTimeout(androidResetTimerRef.current);
+                androidResetTimerRef.current = null;
+            }
             void supabase.removeChannel(channel);
         };
     }, []);
@@ -59,65 +68,112 @@ const PublicReleaseBanner: React.FC = () => {
     }
 
     const handleRefreshClick = async () => {
-        if (hasAndroidWebOta && window.KurmatikAndroidUpdater?.checkAndApplyWebBundleNow) {
-            setIsApplying(true);
-            setHintMsg('Yeni sürüm indiriliyor ve doğrulanıyor…');
-            window.KurmatikAndroidUpdater.checkAndApplyWebBundleNow();
-            setTimeout(() => {
-                setIsApplying(false);
-            }, 8000);
-            return;
-        }
-        if (hasElectronWebOta && window.electronAPI?.checkWebBundleNow && window.electronAPI?.applyPendingWebUpdate) {
-            setIsApplying(true);
-            setHintMsg('Yeni sürüm indiriliyor ve uygulanıyor…');
-            try {
-                const status = await window.electronAPI.checkWebBundleNow();
-                if (status?.hasPendingUpdate) {
-                    const applied = await window.electronAPI.applyPendingWebUpdate();
-                    if (!applied?.applied) {
-                        setHintMsg('Paket uygulanamadı; lütfen daha sonra tekrar deneyin.');
-                    }
-                    return;
-                }
-                if (status?.activeVersion === publicVersion) {
-                    return;
-                }
-                setHintMsg('Güncelleme arka planda hazırlanıyor; birkaç saniye içinde otomatik yenilenir.');
-            } catch {
-                setHintMsg('Güncelleme indirilemedi; internet bağlantısını kontrol edin.');
-            } finally {
-                setIsApplying(false);
-            }
-            return;
-        }
-        if (isElectron && !hasElectronWebOta) {
-            setHintMsg('Bu eski PC kurulumu web paketini otomatik almıyor; bir kez güncel .EXE kurun.');
-            return;
-        }
-        // Web tarayıcısında Caddy slotu 1-5 sn içinde çevrilirken erken refresh atıp eski sürümde kalmayı önle
-        setIsApplying(true);
-        setHintMsg(null);
+        if (clickLockRef.current) return;
+        clickLockRef.current = true;
+
         try {
-            for (let attempt = 0; attempt < 4; attempt++) {
-                const res = await fetch(`/bg-slot.json?t=${Date.now()}`, { cache: 'no-store' });
-                if (res.ok) {
-                    const info = (await res.json()) as { version?: string };
-                    if (info?.version === publicVersion) {
-                        window.location.reload();
+            if (hasAndroidWebOta && window.KurmatikAndroidUpdater?.checkAndApplyWebBundleNow) {
+                setIsApplying(true);
+                setHintMsg('Yeni sürüm indiriliyor ve doğrulanıyor…');
+                window.KurmatikAndroidUpdater.checkAndApplyWebBundleNow();
+                if (androidResetTimerRef.current) clearTimeout(androidResetTimerRef.current);
+                androidResetTimerRef.current = setTimeout(() => {
+                    androidResetTimerRef.current = null;
+                    clickLockRef.current = false;
+                    if (activeRef.current) {
+                        setIsApplying(false);
+                    }
+                }, 8000);
+                return;
+            }
+            if (hasElectronWebOta && window.electronAPI?.checkWebBundleNow && window.electronAPI?.applyPendingWebUpdate) {
+                setIsApplying(true);
+                setHintMsg('Yeni sürüm indiriliyor ve uygulanıyor…');
+                try {
+                    const status = await window.electronAPI.checkWebBundleNow();
+                    if (!activeRef.current) return;
+                    if (status?.hasPendingUpdate) {
+                        const applied = await window.electronAPI.applyPendingWebUpdate();
+                        if (!applied?.applied && activeRef.current) {
+                            setHintMsg('Paket uygulanamadı; lütfen daha sonra tekrar deneyin.');
+                        }
                         return;
                     }
+                    if (status?.activeVersion === publicVersion) {
+                        return;
+                    }
+                    setHintMsg('Güncelleme arka planda hazırlanıyor; birkaç saniye içinde otomatik yenilenir.');
+                } catch {
+                    if (activeRef.current) {
+                        setHintMsg('Güncelleme indirilemedi; internet bağlantısını kontrol edin.');
+                    }
+                } finally {
+                    clickLockRef.current = false;
+                    if (activeRef.current) {
+                        setIsApplying(false);
+                    }
                 }
-                if (attempt < 3) {
-                    setHintMsg('Yeni sürüm sunucuda devreye alınıyor, birkaç saniye içinde yenilenecek…');
-                    await new Promise((r) => setTimeout(r, 2000));
+                return;
+            }
+            if (isElectron && !hasElectronWebOta) {
+                setHintMsg('Bu eski PC kurulumu web paketini otomatik almıyor; bir kez güncel .EXE kurun.');
+                clickLockRef.current = false;
+                return;
+            }
+            // Web tarayıcısında Caddy slotu çevrilmeden erken/sonsuz refresh atmayı kesin engelle
+            try {
+                if (sessionStorage.getItem(BANNER_RELOAD_GUARD_KEY) === publicVersion) {
+                    setHintMsg('Yeni sürüm önbellekte hazırlanıyor; lütfen birkaç saniye sonra sayfayı yenileyin.');
+                    clickLockRef.current = false;
+                    return;
+                }
+            } catch {
+                // sessionStorage kapalıysa devam et
+            }
+            setIsApplying(true);
+            setHintMsg(null);
+            try {
+                for (let attempt = 0; attempt < 6; attempt++) {
+                    if (!activeRef.current) return;
+                    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+                    const timer = controller ? setTimeout(() => controller.abort(), 3000) : null;
+                    try {
+                        const res = await fetch(`/bg-slot.json?t=${Date.now()}`, {
+                            cache: 'no-store',
+                            ...(controller ? { signal: controller.signal } : {}),
+                        });
+                        if (res.ok) {
+                            const info = (await res.json()) as { version?: string };
+                            if (info?.version === publicVersion && activeRef.current) {
+                                try { sessionStorage.setItem(BANNER_RELOAD_GUARD_KEY, publicVersion); } catch { /* ignore */ }
+                                window.location.reload();
+                                return;
+                            }
+                        }
+                    } catch {
+                        // geçici ağ gecikmesi
+                    } finally {
+                        if (timer) clearTimeout(timer);
+                    }
+                    if (attempt < 5 && activeRef.current) {
+                        setHintMsg('Yeni sürüm sunucuda devreye alınıyor, birkaç saniye içinde yenilenecek…');
+                        await new Promise((r) => setTimeout(r, 2000));
+                    }
+                }
+                if (activeRef.current) {
+                    setHintMsg('Sunucu slotu henüz güncellenmedi; birkaç saniye sonra tekrar deneyin.');
+                }
+            } finally {
+                clickLockRef.current = false;
+                if (activeRef.current) {
+                    setIsApplying(false);
                 }
             }
-            window.location.reload();
         } catch {
-            window.location.reload();
-        } finally {
-            setIsApplying(false);
+            clickLockRef.current = false;
+            if (activeRef.current) {
+                setIsApplying(false);
+            }
         }
     };
 

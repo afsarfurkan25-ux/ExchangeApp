@@ -105,6 +105,9 @@ public class MainActivity extends BridgeActivity {
     private boolean isActivityStarted = false;
     private boolean isActivityResumed = false;
     private boolean needsWebViewRecoveryOnStart = false;
+    private boolean pendingWebOtaApplyOnStart = false;
+    private boolean isRecoveringInPlace = false;
+    private int webViewGeneration = 0;
     private volatile boolean initialLoadCompleted = false;
     private volatile boolean mainFrameErrorPending = false;
 
@@ -154,12 +157,13 @@ public class MainActivity extends BridgeActivity {
             if (isFinishing() || isDestroyed() || !isActivityStarted || mainFrameErrorPending) return;
             final WebView wv = getActiveWebView();
             if (wv == null) return;
+            final int gen = webViewGeneration;
 
             try {
                 wv.evaluateJavascript(
                         "(function(){var r=document.getElementById('root');return (r&&r.childElementCount>0&&r.offsetHeight>80)?'ready':'wait';})()",
                         result -> {
-                            if (isFinishing() || isDestroyed() || mainFrameErrorPending) return;
+                            if (isFinishing() || isDestroyed() || mainFrameErrorPending || gen != webViewGeneration) return;
                             if (result != null && result.contains("ready")) {
                                 onJsShowcaseReady();
                             } else if (domReadyPollStep < DOM_READY_POLL_STEPS_MS.length) {
@@ -181,9 +185,10 @@ public class MainActivity extends BridgeActivity {
             if (!isNativeShieldVisible()) return;
             final WebView wv = getActiveWebView();
             if (wv == null || surfaceDetector == null) return;
+            final int gen = webViewGeneration;
 
             surfaceDetector.inspectWebViewInternalDraw(wv, result -> {
-                if (isFinishing() || isDestroyed() || !isActivityStarted || mainFrameErrorPending) return;
+                if (isFinishing() || isDestroyed() || !isActivityStarted || mainFrameErrorPending || gen != webViewGeneration) return;
                 if (!isNativeShieldVisible()) return;
 
                 if (result.isHealthy()) {
@@ -216,6 +221,12 @@ public class MainActivity extends BridgeActivity {
                     preHandoffRecoveryStreak++;
                     Log.e(TAG, "Aşama 1 ön-teslim yüzey kilidi tespit edildi (streak="
                             + preHandoffRecoveryStreak + "): " + result.summary);
+                    if (tvWebBundleUpdater != null) {
+                        String rb = tvWebBundleUpdater.rollbackIfUnconfirmed("PRE_HANDOFF_" + result.verdict.name());
+                        if (rb.startsWith("ROLLED_BACK:")) {
+                            ensureBlackbox().recordEvent("WEB_OTA_ROLLBACK", rb, activeSoftwareLayer);
+                        }
+                    }
                     ensureBlackbox().incrementSurfaceLockCount();
                     ensureBlackbox().persistForceSafeSoftwareRaster(true);
                     ensureBlackbox().recordEvent("PRE_HANDOFF_SURFACE_LOCK", result.summary, activeSoftwareLayer);
@@ -422,11 +433,12 @@ public class MainActivity extends BridgeActivity {
 
     private void verifyDomAndLiftShieldOnPreHandoffFallback(final WebView wv, final String diagSummary) {
         if (wv == null) return;
+        final int gen = webViewGeneration;
         try {
             wv.evaluateJavascript(
                     "(function(){var r=document.getElementById('root');return (r&&r.childElementCount>0&&r.offsetHeight>80)?'ready':'empty';})()",
                     domState -> {
-                        if (isFinishing() || isDestroyed() || !isActivityStarted || mainFrameErrorPending) return;
+                        if (isFinishing() || isDestroyed() || !isActivityStarted || mainFrameErrorPending || gen != webViewGeneration) return;
                         if (domState != null && domState.contains("ready")) {
                             ensureBlackbox().recordEvent(
                                     "PRE_HANDOFF_DOM_FALLBACK",
@@ -450,7 +462,7 @@ public class MainActivity extends BridgeActivity {
     }
 
     void onJsShowcaseReady() {
-        if (isFinishing() || isDestroyed() || mainFrameErrorPending) return;
+        if (isFinishing() || isDestroyed() || mainFrameErrorPending || isRecoveringInPlace) return;
         initialLoadCompleted = true;
         mainFrameRetryCount = 0;
         emptyDomStrikeCount = 0;
@@ -955,6 +967,28 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private void cancelPendingRecoveryRunnables() {
+        watchdogHandler.removeCallbacks(inPlaceRecoveryRunnable);
+        watchdogHandler.removeCallbacks(mainFrameReloadRunnable);
+        watchdogHandler.removeCallbacks(domReadyCurtainCheckRunnable);
+        watchdogHandler.removeCallbacks(preHandoffPixelVerifyRunnable);
+        watchdogHandler.removeCallbacks(postHandoffWindowSurfaceCheckRunnable);
+        watchdogHandler.removeCallbacks(domHeartbeatTimeoutRunnable);
+    }
+
+    private void rescheduleShieldChecksIfVisible() {
+        if (!isNativeShieldVisible() || isRecoveringInPlace || mainFrameErrorPending) return;
+        watchdogHandler.removeCallbacks(loadStallRecoveryRunnable);
+        watchdogHandler.postDelayed(loadStallRecoveryRunnable, LOAD_STALL_RECOVERY_MS);
+        if (initialLoadCompleted) {
+            preHandoffVerifyAttempt = 0;
+            watchdogHandler.removeCallbacks(preHandoffPixelVerifyRunnable);
+            watchdogHandler.postDelayed(preHandoffPixelVerifyRunnable, 120L);
+        } else {
+            scheduleDomReadyCurtainCheck(120L);
+        }
+    }
+
     @Override
     public void onStart() {
         super.onStart();
@@ -962,12 +996,20 @@ public class MainActivity extends BridgeActivity {
         assertTvDisplayAndPowerShield();
         attachWebViewSurvivalShield();
 
-        if (needsWebViewRecoveryOnStart || (bridgeWebViewReplaced && activeWebView == null)) {
+        if (pendingWebOtaApplyOnStart) {
+            pendingWebOtaApplyOnStart = false;
+            watchdogHandler.post(this::applyPendingWebBundleInPlace);
+        } else if (needsWebViewRecoveryOnStart || (bridgeWebViewReplaced && activeWebView == null)) {
             needsWebViewRecoveryOnStart = false;
             showNativeShowcaseShield(0L);
             watchdogHandler.post(() -> recoverWebViewInPlace("ON_START_PENDING"));
         } else {
             resumeWebViewSafely(getActiveWebView());
+            rescheduleShieldChecksIfVisible();
+        }
+
+        if (tvWebBundleUpdater != null) {
+            tvWebBundleUpdater.resumeBackgroundChecks();
         }
 
         watchdogHandler.removeCallbacks(screenWatchdog);
@@ -984,11 +1026,16 @@ public class MainActivity extends BridgeActivity {
         applyImmersiveFullscreen();
         resumeWebViewSafely(getActiveWebView());
 
-        if (needsWebViewRecoveryOnStart || (bridgeWebViewReplaced && activeWebView == null)) {
+        if (pendingWebOtaApplyOnStart) {
+            pendingWebOtaApplyOnStart = false;
+            watchdogHandler.post(this::applyPendingWebBundleInPlace);
+        } else if (needsWebViewRecoveryOnStart || (bridgeWebViewReplaced && activeWebView == null)) {
             needsWebViewRecoveryOnStart = false;
             showNativeShowcaseShield(0L);
             watchdogHandler.post(() -> recoverWebViewInPlace("ON_RESUME_PENDING"));
-        } else if (!isNativeShieldVisible() && initialLoadCompleted) {
+        } else if (isNativeShieldVisible()) {
+            rescheduleShieldChecksIfVisible();
+        } else if (initialLoadCompleted) {
             watchdogHandler.removeCallbacks(postHandoffWindowSurfaceCheckRunnable);
             watchdogHandler.postDelayed(postHandoffWindowSurfaceCheckRunnable, 900L);
         }
@@ -1020,14 +1067,12 @@ public class MainActivity extends BridgeActivity {
     public void onStop() {
         isActivityStarted = false;
         isActivityResumed = false;
+        if (tvWebBundleUpdater != null) {
+            tvWebBundleUpdater.pauseBackgroundChecks();
+        }
         watchdogHandler.removeCallbacks(screenWatchdog);
-        watchdogHandler.removeCallbacks(domHeartbeatTimeoutRunnable);
-        watchdogHandler.removeCallbacks(domReadyCurtainCheckRunnable);
-        watchdogHandler.removeCallbacks(preHandoffPixelVerifyRunnable);
-        watchdogHandler.removeCallbacks(postHandoffWindowSurfaceCheckRunnable);
+        cancelPendingRecoveryRunnables();
         watchdogHandler.removeCallbacks(loadStallRecoveryRunnable);
-        watchdogHandler.removeCallbacks(inPlaceRecoveryRunnable);
-        watchdogHandler.removeCallbacks(mainFrameReloadRunnable);
         releaseCpuWakeLock();
         releaseHighPerfWifiLock();
         super.onStop();
@@ -1116,6 +1161,17 @@ public class MainActivity extends BridgeActivity {
     }
 
     private void scheduleMainFrameErrorReload(WebView view, String reason) {
+        if (tvWebBundleUpdater != null) {
+            String rb = tvWebBundleUpdater.rollbackIfUnconfirmed("MAIN_FRAME_ERROR_" + reason);
+            if (rb.startsWith("ROLLED_BACK:")) {
+                ensureBlackbox().recordEvent("WEB_OTA_ROLLBACK", rb, activeSoftwareLayer);
+                mainFrameErrorPending = false;
+                mainFrameRetryCount = 0;
+                cancelPendingRecoveryRunnables();
+                recoverWebViewInPlace("MAIN_FRAME_ERROR_ROLLBACK");
+                return;
+            }
+        }
         mainFrameErrorPending = true;
         initialLoadCompleted = false;
         int idx = Math.min(mainFrameRetryCount, CRASH_BACKOFF_MS.length - 1);
@@ -1135,16 +1191,21 @@ public class MainActivity extends BridgeActivity {
             view.setBackgroundColor(DARK_SHOWCASE_BG);
         }
         recoveryStartedElapsedMs = SystemClock.elapsedRealtime();
-        showNativeShowcaseShield(delayMs);
+        // Kalkanı göster ama tekrar eden hatalarda 22 sn geri-dönüş sayacını sonsuza dek öteleme!
+        if (!isNativeShieldVisible() || mainFrameRetryCount == 1) {
+            showNativeShowcaseShield(delayMs);
+        }
         watchdogHandler.removeCallbacks(mainFrameReloadRunnable);
         watchdogHandler.postDelayed(mainFrameReloadRunnable, delayMs);
     }
 
     private BridgeWebViewClient createSurvivalWebViewClient(final Bridge currentBridge) {
+        final int expectedGen = webViewGeneration;
         return new BridgeWebViewClient(currentBridge) {
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 super.onPageStarted(view, url, favicon);
+                if (expectedGen != webViewGeneration) return;
                 if (isTrustedShowcaseUrl(url)) {
                     mainFrameErrorPending = false;
                 }
@@ -1153,6 +1214,7 @@ public class MainActivity extends BridgeActivity {
             @Override
             public void onPageCommitVisible(WebView view, String url) {
                 super.onPageCommitVisible(view, url);
+                if (expectedGen != webViewGeneration) return;
                 if (isTrustedShowcaseUrl(url) && !mainFrameErrorPending) {
                     if (tvApkUpdater != null) {
                         tvApkUpdater.setLastMainFrameUrl(url);
@@ -1164,6 +1226,7 @@ public class MainActivity extends BridgeActivity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
+                if (expectedGen != webViewGeneration) return;
                 if (isTrustedShowcaseUrl(url) && !mainFrameErrorPending) {
                     if (tvApkUpdater != null) {
                         tvApkUpdater.setLastMainFrameUrl(url);
@@ -1178,6 +1241,7 @@ public class MainActivity extends BridgeActivity {
             @Override
             @TargetApi(Build.VERSION_CODES.O)
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                if (expectedGen != webViewGeneration) return true;
                 boolean didCrash = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && detail != null && detail.didCrash();
                 int priorityAtExit = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && detail != null)
                         ? detail.rendererPriorityAtExit()
@@ -1230,6 +1294,7 @@ public class MainActivity extends BridgeActivity {
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 super.onReceivedError(view, request, error);
+                if (expectedGen != webViewGeneration) return;
                 if (request == null || !request.isForMainFrame()) return;
 
                 int errCode = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && error != null)
@@ -1243,6 +1308,7 @@ public class MainActivity extends BridgeActivity {
             @Override
             public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse errorResponse) {
                 super.onReceivedHttpError(view, request, errorResponse);
+                if (expectedGen != webViewGeneration) return;
                 if (request == null || !request.isForMainFrame() || errorResponse == null) return;
                 int status = errorResponse.getStatusCode();
                 if (status >= 400) {
@@ -1266,6 +1332,10 @@ public class MainActivity extends BridgeActivity {
 
     void applyPendingWebBundleInPlace() {
         if (isFinishing() || isDestroyed() || tvWebBundleUpdater == null) return;
+        if (!isActivityStarted || isRecoveringInPlace) {
+            pendingWebOtaApplyOnStart = true;
+            return;
+        }
         String action = tvWebBundleUpdater.applyBootSlotBeforeBridgeLoad();
         if (action != null && action.startsWith("PROMOTED_PENDING:")) {
             ensureBlackbox().recordEvent("WEB_OTA_APPLY", action, activeSoftwareLayer);
@@ -1274,8 +1344,19 @@ public class MainActivity extends BridgeActivity {
     }
 
     private void recoverWebViewInPlace(String triggerReason) {
-        if (isFinishing() || isDestroyed()) return;
+        if (isFinishing() || isDestroyed() || isRecoveringInPlace) return;
+        isRecoveringInPlace = true;
+        webViewGeneration++;
+        cancelPendingRecoveryRunnables();
+        emptyDomStrikeCount = 0;
+        preHandoffVerifyAttempt = 0;
+        domReadyPollStep = 0;
+        mainFrameRetryCount = 0;
+        if (triggerReason == null || !triggerReason.startsWith("PRE_HANDOFF_")) {
+            preHandoffRecoveryStreak = 0;
+        }
 
+        try {
         recoveryStartedElapsedMs = SystemClock.elapsedRealtime();
         showNativeShowcaseShield(0L);
 
@@ -1410,6 +1491,9 @@ public class MainActivity extends BridgeActivity {
             showNativeShowcaseShield(3_000L);
             watchdogHandler.removeCallbacks(inPlaceRecoveryRunnable);
             watchdogHandler.postDelayed(inPlaceRecoveryRunnable, 3_000L);
+        }
+        } finally {
+            isRecoveringInPlace = false;
         }
     }
 

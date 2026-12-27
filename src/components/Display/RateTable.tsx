@@ -182,15 +182,17 @@ const RateTableView: React.FC<RateTableViewProps> = React.memo(({
             if (!safeName) return;
             const prev = previousRatesRef.current[safeName];
             if (prev) {
-                if (rate.buy !== prev.buy) {
-                    const curBuy = parseTurkishPrice(rate.buy) ?? 0;
-                    const prvBuy = parseTurkishPrice(prev.buy) ?? 0;
+                const curBuy = parseTurkishPrice(rate.buy);
+                const prvBuy = parseTurkishPrice(prev.buy);
+                if (curBuy !== null && prvBuy !== null && curBuy !== prvBuy) {
                     newFlashStates[safeName] = { ...newFlashStates[safeName], buy: curBuy > prvBuy ? 'up' : 'down' };
                 }
-                if (rate.sell !== prev.sell && !isEmptySellValue(rate.sell) && !isEmptySellValue(prev.sell)) {
-                    const curSell = parseTurkishPrice(rate.sell) ?? 0;
-                    const prvSell = parseTurkishPrice(prev.sell) ?? 0;
-                    newFlashStates[safeName] = { ...newFlashStates[safeName], sell: curSell > prvSell ? 'up' : 'down' };
+                if (!isEmptySellValue(rate.sell) && !isEmptySellValue(prev.sell)) {
+                    const curSell = parseTurkishPrice(rate.sell);
+                    const prvSell = parseTurkishPrice(prev.sell);
+                    if (curSell !== null && prvSell !== null && curSell !== prvSell) {
+                        newFlashStates[safeName] = { ...newFlashStates[safeName], sell: curSell > prvSell ? 'up' : 'down' };
+                    }
                 }
             }
         });

@@ -112,7 +112,8 @@ CREATE TABLE IF NOT EXISTS public.members (
 ALTER TABLE public.members
     ADD COLUMN IF NOT EXISTS shop_name TEXT,
     ADD COLUMN IF NOT EXISTS email TEXT,
-    ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'Aktif';
+    ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'Aktif',
+    ADD COLUMN IF NOT EXISTS screen_locked BOOLEAN NOT NULL DEFAULT false;
 
 CREATE UNIQUE INDEX IF NOT EXISTS members_lower_email_uniq_idx
     ON public.members (lower(email))
@@ -302,8 +303,13 @@ BEGIN
     -- Yetki yükseltme koruması (SQL Editor 'postgres' ve 'service_role' hariç tüm istemciler için zorunlu)
     IF coalesce(auth.role(), '') <> 'service_role'
        AND current_user NOT IN ('postgres', 'supabase_admin', 'supabase_auth_admin') THEN
-        IF TG_OP = 'INSERT' AND NEW.role = 'Admin' AND NOT public.is_strict_admin() THEN
-            RAISE EXCEPTION 'Yetkisiz işlem: Admin rolünde yeni kullanıcı yalnızca tam yetkili Admin tarafından oluşturulabilir.';
+        IF TG_OP = 'INSERT' THEN
+            IF NEW.role = 'Admin' AND NOT public.is_strict_admin() THEN
+                RAISE EXCEPTION 'Yetkisiz işlem: Admin rolünde yeni kullanıcı yalnızca tam yetkili Admin tarafından oluşturulabilir.';
+            END IF;
+            IF coalesce(NEW.screen_locked, false) = true AND NOT public.is_strict_admin() THEN
+                NEW.screen_locked := false;
+            END IF;
         END IF;
 
         IF TG_OP = 'UPDATE' THEN
@@ -323,6 +329,11 @@ BEGIN
                 IF NOT public.is_admin_or_manager() THEN
                     RAISE EXCEPTION 'Yetkisiz işlem: Kullanıcı kimliği, kullanıcı adı, rolü veya durumu yalnızca yönetici tarafından değiştirilebilir.';
                 END IF;
+            END IF;
+
+            IF OLD.screen_locked IS DISTINCT FROM NEW.screen_locked
+               AND coalesce(current_setting('kurmatik.allow_screen_lock_rpc', true), '') <> '1' THEN
+                RAISE EXCEPTION 'Yetkisiz işlem: Ekran kilidi yalnızca set_member_screen_locked RPC üzerinden değiştirilebilir.';
             END IF;
         END IF;
     END IF;
@@ -535,6 +546,7 @@ $$;
 REVOKE EXECUTE ON FUNCTION public.record_auth_rate_limit_failure(TEXT) FROM PUBLIC, anon, authenticated;
 
 -- Sunucu Taraflı Güvenli Giriş Doğrulama RPC'si (Parola hash'ini tarayıcıya ASLA döndürmez, sabit zamanlama ve hız sınırı uygular!)
+DROP FUNCTION IF EXISTS public.verify_member_credentials(TEXT, TEXT);
 CREATE OR REPLACE FUNCTION public.verify_member_credentials(p_identifier TEXT, p_password TEXT)
 RETURNS TABLE (
     id TEXT,
@@ -543,7 +555,8 @@ RETURNS TABLE (
     role TEXT,
     status TEXT,
     shop_name TEXT,
-    email TEXT
+    email TEXT,
+    screen_locked BOOLEAN
 )
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -648,10 +661,12 @@ BEGIN
         v_member.role::text,
         v_member.status::text,
         v_member.shop_name::text,
-        v_member.email::text;
+        v_member.email::text,
+        coalesce(v_member.screen_locked, false)::boolean;
 END;
 $$;
 
+REVOKE ALL ON FUNCTION public.verify_member_credentials(TEXT, TEXT) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.verify_member_credentials(TEXT, TEXT) TO anon, authenticated;
 
 -- STRESS-02: Admin / Yönetici veya Kullanıcının Kendi Şifre & E-Posta Değişikliğinde public.members <-> auth.users Atomik Senkronizasyonu

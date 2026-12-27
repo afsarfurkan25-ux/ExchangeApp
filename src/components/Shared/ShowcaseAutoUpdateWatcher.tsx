@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { supabase } from '../../supabaseClient';
+import { safeDisposeRealtimeChannel } from '../../utils/tvBlackbox';
 
 const AUTO_OTA_GUARD_KEY = 'kurmatik_auto_ota_ver';
 
@@ -15,15 +16,24 @@ const AUTO_OTA_GUARD_KEY = 'kurmatik_auto_ota_ver';
  */
 const ShowcaseAutoUpdateWatcher: React.FC = () => {
     const busyRef = useRef(false);
+    const pendingVersionRef = useRef<string | null>(null);
 
     useEffect(() => {
         const isTest = typeof import.meta !== 'undefined' && import.meta.env?.MODE === 'test';
         if (isTest) return;
 
         let active = true;
+        let cooldownTimer: ReturnType<typeof setTimeout> | null = null;
+
         const triggerUpdateForVersion = async (nextVersion: string) => {
-            if (!active || busyRef.current || !nextVersion || nextVersion === __APP_VERSION__) return;
+            if (!active || !nextVersion || nextVersion === __APP_VERSION__) return;
+            if (busyRef.current) {
+                // Hızlı rollback/ikinci yayın geldiyse sessizce yutma; kuyruğa al
+                pendingVersionRef.current = nextVersion;
+                return;
+            }
             busyRef.current = true;
+            pendingVersionRef.current = null;
 
             try {
                 // 1) Android TV: Native Blue-Green + NativeShowcaseShieldView altında sıfır-kararma geçiş
@@ -40,30 +50,49 @@ const ShowcaseAutoUpdateWatcher: React.FC = () => {
 
                 // 3) Web Tarayıcısı: kurmatik-bg-sync Caddy slotunu çevirene kadar bekle, sonra TEK KEZ yenile
                 if (typeof window !== 'undefined') {
-                    const lastAttempt = sessionStorage.getItem(AUTO_OTA_GUARD_KEY);
+                    let lastAttempt: string | null = null;
+                    try {
+                        lastAttempt = sessionStorage.getItem(AUTO_OTA_GUARD_KEY);
+                    } catch {
+                        lastAttempt = null;
+                    }
                     if (lastAttempt === nextVersion) return;
 
                     for (let attempt = 0; attempt < 12; attempt++) {
                         if (!active) return;
+                        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+                        const reqTimer = controller ? setTimeout(() => controller.abort(), 3000) : null;
                         try {
-                            const res = await fetch(`/bg-slot.json?t=${Date.now()}`, { cache: 'no-store' });
+                            const res = await fetch(`/bg-slot.json?t=${Date.now()}`, {
+                                cache: 'no-store',
+                                ...(controller ? { signal: controller.signal } : {}),
+                            });
                             if (res.ok) {
                                 const info = (await res.json()) as { version?: string };
-                                if (info?.version === nextVersion) {
-                                    sessionStorage.setItem(AUTO_OTA_GUARD_KEY, nextVersion);
+                                if (info?.version === nextVersion && active) {
+                                    try { sessionStorage.setItem(AUTO_OTA_GUARD_KEY, nextVersion); } catch { /* ignore */ }
                                     window.location.reload();
                                     return;
                                 }
                             }
                         } catch {
                             // geçici ağ hatasında tekrar dene
+                        } finally {
+                            if (reqTimer) clearTimeout(reqTimer);
                         }
                         await new Promise((r) => setTimeout(r, 1500));
                     }
                 }
             } finally {
-                setTimeout(() => {
+                if (cooldownTimer) clearTimeout(cooldownTimer);
+                cooldownTimer = setTimeout(() => {
+                    cooldownTimer = null;
                     busyRef.current = false;
+                    const queued = pendingVersionRef.current;
+                    pendingVersionRef.current = null;
+                    if (active && queued && queued !== nextVersion) {
+                        void triggerUpdateForVersion(queued);
+                    }
                 }, 15_000);
             }
         };
@@ -84,7 +113,12 @@ const ShowcaseAutoUpdateWatcher: React.FC = () => {
 
         return () => {
             active = false;
-            void supabase.removeChannel(channel);
+            pendingVersionRef.current = null;
+            if (cooldownTimer) {
+                clearTimeout(cooldownTimer);
+                cooldownTimer = null;
+            }
+            void safeDisposeRealtimeChannel(supabase, channel, 'app-releases-auto-sync');
         };
     }, []);
 

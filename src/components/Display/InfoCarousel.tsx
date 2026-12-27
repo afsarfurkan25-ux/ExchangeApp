@@ -276,7 +276,7 @@ const InfoCarouselView: React.FC<{
     }, [lastUpdated]);
 
     useEffect(() => {
-        if (!chartEl || typeof ResizeObserver === 'undefined') return;
+        if (!chartEl) return;
         let resizeTimer: ReturnType<typeof setTimeout> | null = null;
         const applyMeasure = () => {
             const rect = chartEl.getBoundingClientRect();
@@ -289,6 +289,7 @@ const InfoCarouselView: React.FC<{
             );
         };
         applyMeasure();
+        if (typeof ResizeObserver === 'undefined') return;
         const ro = new ResizeObserver(() => {
             if (resizeTimer) clearTimeout(resizeTimer);
             resizeTimer = setTimeout(applyMeasure, 150);
@@ -350,6 +351,13 @@ const InfoCarouselView: React.FC<{
         const timer = setTimeout(() => {
             try {
                 const serialized = JSON.stringify(liveRingBuffer);
+                if (lastPersistedRingSigRef.current === '') {
+                    const existing = localStorage.getItem(RING_STORAGE_KEY);
+                    if (existing === serialized) {
+                        lastPersistedRingSigRef.current = existing;
+                        return;
+                    }
+                }
                 if (serialized === lastPersistedRingSigRef.current) return;
                 localStorage.setItem(RING_STORAGE_KEY, serialized);
                 lastPersistedRingSigRef.current = serialized;

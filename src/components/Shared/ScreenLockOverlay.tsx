@@ -19,7 +19,10 @@ const ScreenLockOverlay: React.FC = () => {
             data-testid="screen-lock-overlay"
             style={{
                 position: 'fixed',
-                inset: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+                left: 0,
                 width: '100vw',
                 height: '100vh',
                 zIndex: 99999,
@@ -33,10 +36,10 @@ const ScreenLockOverlay: React.FC = () => {
             }}
         >
             <div
+                className="screen-lock-card"
                 style={{
                     maxWidth: '920px',
                     width: '100%',
-                    padding: 'clamp(40px, 7vh, 72px) clamp(28px, 5vw, 64px)',
                     borderRadius: '24px',
                     background: '#131B33',
                     border: '3px solid #D4A731',
@@ -65,11 +68,11 @@ const ScreenLockOverlay: React.FC = () => {
                     🔒
                 </div>
                 <h1
+                    className="screen-lock-title"
                     style={{
                         margin: 0,
                         color: '#F5D56E',
                         fontFamily: "'Playfair Display', Georgia, serif",
-                        fontSize: 'clamp(28px, 5vw, 56px)',
                         fontWeight: 900,
                         letterSpacing: '2px',
                         lineHeight: 1.2,

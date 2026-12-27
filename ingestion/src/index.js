@@ -64,6 +64,7 @@ const kapalicarsiSource = createKapalicarsiHasOnsSource({
     onQuotes: ingest,
     onSuccess: () => registry.reportSuccess('kapalicarsi-live'),
     onFailure: (err) => registry.reportFailure('kapalicarsi-live', err),
+    shouldPoll: () => !registry.isCircuitOpen('kapalicarsi-live'),
 });
 kapalicarsiSource.priority = 2;
 

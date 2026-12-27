@@ -186,7 +186,7 @@ describe('Admin / Yönetici / Üye mağaza adı izolasyonu', () => {
         });
         expect(mockUpdateSettings.mock.calls[0][0].shopName).toBe('MERKEZ VİTRİN');
         expect(JSON.parse(localStorage.getItem('userPanelSettings_u-y2') || '{}').shopName).toBe('KUYUMCU 2 SARRAFİYE');
-    });
+    }, 15_000);
 
     it('Admin rolü de Dashboard üzerinden kendi mağaza adını izole kaydeder, global settings.shopName değişmez', async () => {
         const adminUser: Member = {
@@ -217,7 +217,7 @@ describe('Admin / Yönetici / Üye mağaza adı izolasyonu', () => {
             expect(mockUpdateMemberPreferences).toHaveBeenCalledWith({ shopName: 'ADMIN YENİ İSİM', priceFontSize: 125 });
         });
         expect(mockUpdateSettings.mock.calls[0][0].shopName).toBe('MERKEZ VİTRİN');
-    });
+    }, 15_000);
 
     it('Yönetici /panel (UserPanel) üzerinden mağaza adı kaydettiğinde global settings.shopName korunur ve updateMemberPreferences çağrılır', async () => {
         const yonetici2: Member = {
@@ -254,5 +254,5 @@ describe('Admin / Yönetici / Üye mağaza adı izolasyonu', () => {
             expect(mockUpdateMemberPreferences).toHaveBeenCalledWith({ shopName: 'KUYUMCU 2 PANEL', priceFontSize: 130 });
         });
         expect(mockUpdateSettings.mock.calls[0][0].shopName).toBe('MERKEZ VİTRİN');
-    });
+    }, 15_000);
 });

@@ -2,6 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const https = require('https');
 const { execFile } = require('child_process');
 
@@ -14,13 +15,17 @@ const SUPABASE_URL =
 const SUPABASE_ANON_KEY = 'sb_publishable_oCgFRkEYm91EGrGSGu6lDg_37jS2TZl';
 const POLL_INTERVAL_MS = 5000;
 const ERROR_BACKOFF_MS = 60_000;
+const FETCH_BACKOFF_STEPS_MS = [5_000, 10_000, 20_000, 40_000, 60_000];
 const REQUEST_TIMEOUT_MS = 10_000;
 const SEMVER_RE = /^\d+\.\d+\.\d+$/;
 const SHA256_RE = /^[a-f0-9]{64}$/;
+const BUNDLE_URL_RE = /^https:\/\/(www\.)?kurmatik\.net\/indir\/web-releases\/.*\.zip$/i;
 
 let isSwitching = false;
 let lastFailureKey = '';
 let lastFailureAt = 0;
+let fetchFailureCount = 0;
+let nextFetchAllowedAt = 0;
 
 function log(level, msg) {
     console.log(`[${new Date().toISOString()}] [${level}] [bg-sync] ${msg}`);
@@ -32,6 +37,12 @@ function readJsonSafe(filePath) {
     } catch {
         return null;
     }
+}
+
+function computeFileSha256(filePath) {
+    const hash = crypto.createHash('sha256');
+    hash.update(fs.readFileSync(filePath));
+    return hash.digest('hex').toLowerCase();
 }
 
 function fetchPublicRelease() {
@@ -71,10 +82,14 @@ function validateTargetSlot(row) {
     const slot = String(row.slot || '').toLowerCase();
     const version = String(row.version_name || '').trim();
     const sha256 = String(row.sha256 || '').trim().toLowerCase();
+    const bundleUrl = String(row.bundle_url || '').trim();
 
     if (slot !== 'blue' && slot !== 'green') return { ok: false, reason: `invalid_slot:${slot}` };
     if (!SEMVER_RE.test(version)) return { ok: false, reason: `invalid_version:${version}` };
     if (!SHA256_RE.test(sha256)) return { ok: false, reason: 'invalid_sha256' };
+    if (!BUNDLE_URL_RE.test(bundleUrl) || bundleUrl.includes('..') || bundleUrl.includes('\\')) {
+        return { ok: false, reason: `invalid_bundle_url:${bundleUrl}` };
+    }
 
     const slotInfoPath = path.join(WEB_ROOT, slot, 'bg-slot.json');
     const slotInfo = readJsonSafe(slotInfoPath);
@@ -94,7 +109,38 @@ function validateTargetSlot(row) {
         };
     }
 
+    // Disk üzerindeki gerçek ZIP paketinin SHA-256 bütünlüğünü doğrula
+    const zipPath = path.join(WEB_ROOT, 'indir', 'web-releases', `v${version}`, 'web-bundle.zip');
+    try {
+        if (!fs.existsSync(zipPath)) {
+            return { ok: false, reason: `bundle_zip_missing:${version}` };
+        }
+        const actualZipSha = computeFileSha256(zipPath);
+        if (actualZipSha !== sha256) {
+            return {
+                ok: false,
+                reason: `bundle_zip_sha_mismatch:${version}:disk=${actualZipSha.slice(0, 8)}:db=${sha256.slice(0, 8)}`,
+            };
+        }
+    } catch (err) {
+        return { ok: false, reason: `bundle_zip_check_error:${err?.message || err}` };
+    }
+
     return { ok: true, slot, version, sha256 };
+}
+
+function archivePromotedNativeDir(version) {
+    const stagedNativeDir = path.join(WEB_ROOT, 'staged-native', `v${version}`);
+    if (!fs.existsSync(stagedNativeDir)) return;
+    try {
+        const archiveRoot = path.join(WEB_ROOT, 'staged-native-promoted');
+        fs.mkdirSync(archiveRoot, { recursive: true });
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        fs.renameSync(stagedNativeDir, path.join(archiveRoot, `v${version}-${stamp}`));
+        log('INFO', `Archived promoted staged-native dir for v${version} to prevent stale rollback re-promotion.`);
+    } catch (err) {
+        log('WARN', `Could not archive staged-native dir for v${version}: ${err?.message || err}`);
+    }
 }
 
 function runSwitchScript(slot, version) {
@@ -121,11 +167,17 @@ function runSwitchScript(slot, version) {
 
 async function tick() {
     if (isSwitching) return;
+    if (Date.now() < nextFetchAllowedAt) return;
     let row;
     try {
         row = await fetchPublicRelease();
+        fetchFailureCount = 0;
+        nextFetchAllowedAt = 0;
     } catch (err) {
-        log('WARN', `Public release check failed: ${err?.message || err}`);
+        const delay = FETCH_BACKOFF_STEPS_MS[Math.min(fetchFailureCount, FETCH_BACKOFF_STEPS_MS.length - 1)];
+        fetchFailureCount += 1;
+        nextFetchAllowedAt = Date.now() + delay;
+        log('WARN', `Public release check failed (backoff ${delay / 1000}s): ${err?.message || err}`);
         return;
     }
 
@@ -145,7 +197,9 @@ async function tick() {
     const state = readJsonSafe(STATE_PATH);
     const activeSlot = String(state?.activeSlot || '').toLowerCase();
     const activeVersion = String(state?.slots?.[activeSlot]?.version || '').trim();
-    if (activeSlot === check.slot && activeVersion === check.version) {
+    const activeManifest = activeSlot ? readJsonSafe(path.join(WEB_ROOT, 'indir', `web-manifest-${activeSlot}.json`)) : null;
+    const activeSha = String(activeManifest?.sha256 || '').trim().toLowerCase();
+    if (activeSlot === check.slot && activeVersion === check.version && (!activeSha || activeSha === check.sha256)) {
         lastFailureKey = '';
         return;
     }
@@ -159,6 +213,9 @@ async function tick() {
     log('INFO', `Detected promoted public release v${check.version} (${check.slot}); active is v${activeVersion || '?'} (${activeSlot || '?'}). Switching...`);
     try {
         const res = await runSwitchScript(check.slot, check.version);
+        if (res.hasStagedNative) {
+            archivePromotedNativeDir(check.version);
+        }
         lastFailureKey = '';
         log('INFO', `SUCCESS: Live switched to ${check.slot} v${check.version} (promoteNative=${res.hasStagedNative})`);
     } catch (err) {

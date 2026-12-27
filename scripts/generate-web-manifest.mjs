@@ -135,9 +135,26 @@ const codeMatch = gradleText.match(/versionCode\s+(\d+)/);
 
 const versionName = String(pkg.version || '1.0.0').trim();
 const versionCode = codeMatch ? Number(codeMatch[1]) : 1;
-const minNativeVersionCode = Number.isInteger(opts.minNativeVersionCode) && opts.minNativeVersionCode > 0
-    ? opts.minNativeVersionCode
+if (!/^\d+\.\d+\.\d+$/.test(versionName)) {
+    console.error(`[web-manifest] Geçersiz sürüm formatı: ${versionName}`);
+    process.exit(1);
+}
+if (opts.slot !== 'blue' && opts.slot !== 'green') {
+    console.error(`[web-manifest] Geçersiz --slot değeri: '${opts.slot}' (blue|green olmalı)`);
+    process.exit(1);
+}
+if (opts.channel !== 'staged' && opts.channel !== 'public') {
+    console.error(`[web-manifest] Geçersiz --channel değeri: '${opts.channel}' (staged|public olmalı)`);
+    process.exit(1);
+}
+const defaultNativeCode = Number.isInteger(Number(pkg.kurmatikNativeVersionCode)) && Number(pkg.kurmatikNativeVersionCode) > 0
+    ? Number(pkg.kurmatikNativeVersionCode)
     : versionCode;
+if (opts.minNativeVersionCode !== null && (!Number.isInteger(opts.minNativeVersionCode) || opts.minNativeVersionCode <= 0)) {
+    console.error(`[web-manifest] Geçersiz --min-native-code değeri: ${opts.minNativeVersionCode}`);
+    process.exit(1);
+}
+const minNativeVersionCode = opts.minNativeVersionCode !== null ? opts.minNativeVersionCode : defaultNativeCode;
 
 if (!fs.existsSync(path.join(opts.distDir, 'index.html'))) {
     console.error(`[web-manifest] index.html bulunamadı: ${opts.distDir}`);
@@ -147,6 +164,10 @@ if (!fs.existsSync(path.join(opts.distDir, 'index.html'))) {
 const zipOut = opts.zipOut || path.join('C:\\KurmatikWeb\\indir\\web-releases', `v${versionName}`, 'web-bundle.zip');
 const manifestOut = opts.manifestOut || path.join('C:\\KurmatikWeb\\indir', 'web-latest.json');
 const bundleUrl = opts.bundleUrl || `https://kurmatik.net/indir/web-releases/v${versionName}/web-bundle.zip`;
+if (!/^https:\/\/(www\.)?kurmatik\.net\/indir\/web-releases\/.*\.zip$/i.test(bundleUrl) || bundleUrl.includes('..') || bundleUrl.includes('\\')) {
+    console.error(`[web-manifest] Güvenilmeyen --bundle-url: ${bundleUrl}`);
+    process.exit(1);
+}
 
 const files = collectFiles(opts.distDir);
 if (!files.some((f) => f.relPosix === 'index.html')) {
@@ -155,6 +176,11 @@ if (!files.some((f) => f.relPosix === 'index.html')) {
 }
 
 const zipBuf = buildZipBuffer(files);
+const MAX_BUNDLE_BYTES = 20 * 1024 * 1024;
+if (zipBuf.length <= 0 || zipBuf.length > MAX_BUNDLE_BYTES) {
+    console.error(`[web-manifest] ZIP boyutu sınır dışı: ${zipBuf.length} B (max ${MAX_BUNDLE_BYTES} B)`);
+    process.exit(1);
+}
 const sha256 = crypto.createHash('sha256').update(zipBuf).digest('hex');
 
 fs.mkdirSync(path.dirname(zipOut), { recursive: true });
@@ -166,8 +192,8 @@ const manifest = {
     versionName,
     versionCode,
     minNativeVersionCode,
-    slot: opts.slot === 'green' ? 'green' : 'blue',
-    channel: opts.channel === 'staged' ? 'staged' : 'public',
+    slot: opts.slot,
+    channel: opts.channel,
     bundleUrl,
     sha256,
     size: zipBuf.length,

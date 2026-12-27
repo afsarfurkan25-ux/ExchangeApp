@@ -71,28 +71,44 @@ const WebOtaReleaseCard: React.FC = () => {
     const [busyId, setBusyId] = useState<number | null>(null);
     const [errorMsg, setErrorMsg] = useState<string | null>(null);
     const [statusMsg, setStatusMsg] = useState<string | null>(null);
+    const actionInFlightRef = React.useRef(false);
+    const mountedRef = React.useRef(true);
+
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+        };
+    }, []);
 
     const isStrictAdmin = currentUser?.role === 'Admin';
 
     const fetchReleases = useCallback(async () => {
         if (!isStrictAdmin) return;
-        setLoading(true);
-        setErrorMsg(null);
+        if (mountedRef.current) {
+            setLoading(true);
+            setErrorMsg(null);
+        }
         try {
             const { data, error } = await supabase
                 .from('app_releases')
                 .select('*')
                 .order('created_at', { ascending: false })
                 .limit(20);
+            if (!mountedRef.current) return;
             if (error) {
                 setErrorMsg(`Sürüm listesi alınamadı: ${error.message}`);
             } else if (Array.isArray(data)) {
                 setRows(data as AppReleaseRow[]);
             }
         } catch (err) {
-            setErrorMsg(err instanceof Error ? err.message : 'Bağlantı hatası');
+            if (mountedRef.current) {
+                setErrorMsg(err instanceof Error ? err.message : 'Bağlantı hatası');
+            }
         } finally {
-            setLoading(false);
+            if (mountedRef.current) {
+                setLoading(false);
+            }
         }
     }, [isStrictAdmin]);
 
@@ -122,18 +138,21 @@ const WebOtaReleaseCard: React.FC = () => {
     const publicRow = rows.find((r) => r.channel === 'public') ?? null;
     const stagedRows = rows.filter((r) => r.channel === 'staged');
     const archivedRows = rows
-        .filter((r) => r.channel === 'archived')
+        .filter((r) => r.channel === 'archived' && Boolean(r.published_at))
         .sort((a, b) => Date.parse(b.published_at || b.created_at) - Date.parse(a.published_at || a.created_at));
 
     const handlePromote = async (row: AppReleaseRow) => {
+        if (actionInFlightRef.current) return;
         if (!window.confirm(`v${row.version_name} (${row.slot.toUpperCase()}) sürümünü tüm Yönetici, Üye ve TV cihazlarına göndermek istiyor musunuz?`)) {
             return;
         }
+        actionInFlightRef.current = true;
         setBusyId(row.id);
         setErrorMsg(null);
         setStatusMsg(null);
         try {
             const { error } = await supabase.rpc('promote_app_release', { p_release_id: row.id });
+            if (!mountedRef.current) return;
             if (error) {
                 setErrorMsg(`Yayınlama başarısız: ${error.message}`);
             } else {
@@ -141,21 +160,29 @@ const WebOtaReleaseCard: React.FC = () => {
                 await fetchReleases();
             }
         } catch (err) {
-            setErrorMsg(err instanceof Error ? err.message : 'Yayınlama hatası');
+            if (mountedRef.current) {
+                setErrorMsg(err instanceof Error ? err.message : 'Yayınlama hatası');
+            }
         } finally {
-            setBusyId(null);
+            actionInFlightRef.current = false;
+            if (mountedRef.current) {
+                setBusyId(null);
+            }
         }
     };
 
     const handleRollback = async (target: AppReleaseRow) => {
+        if (actionInFlightRef.current) return;
         if (!window.confirm(`Mevcut canlı sürüm arşivlenip v${target.version_name} (${target.slot.toUpperCase()}) sürümüne geri dönülsün mü?`)) {
             return;
         }
+        actionInFlightRef.current = true;
         setBusyId(target.id);
         setErrorMsg(null);
         setStatusMsg(null);
         try {
             const { error } = await supabase.rpc('rollback_app_release', { p_target_release_id: target.id });
+            if (!mountedRef.current) return;
             if (error) {
                 setErrorMsg(`Geri dönüş başarısız: ${error.message}`);
             } else {
@@ -163,9 +190,14 @@ const WebOtaReleaseCard: React.FC = () => {
                 await fetchReleases();
             }
         } catch (err) {
-            setErrorMsg(err instanceof Error ? err.message : 'Geri dönüş hatası');
+            if (mountedRef.current) {
+                setErrorMsg(err instanceof Error ? err.message : 'Geri dönüş hatası');
+            }
         } finally {
-            setBusyId(null);
+            actionInFlightRef.current = false;
+            if (mountedRef.current) {
+                setBusyId(null);
+            }
         }
     };
 

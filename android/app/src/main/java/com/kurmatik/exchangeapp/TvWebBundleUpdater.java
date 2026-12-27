@@ -290,7 +290,7 @@ public class TvWebBundleUpdater {
                 .putString(KEY_PENDING_SHA, s.pendingSha256)
                 .putString(KEY_REJECTED_SHA, s.rejectedSha256)
                 .putInt(KEY_LAST_APK_CODE, s.lastApkVersionCode)
-                .apply();
+                .commit();
     }
 
     private void syncCapacitorServerBasePathLocked(SlotState s) {
@@ -400,17 +400,31 @@ public class TvWebBundleUpdater {
         mainHandler.postDelayed(periodicCheckRunnable, INITIAL_CHECK_DELAY_MS);
     }
 
+    public void pauseBackgroundChecks() {
+        mainHandler.removeCallbacks(periodicCheckRunnable);
+    }
+
+    public void resumeBackgroundChecks() {
+        mainHandler.removeCallbacks(periodicCheckRunnable);
+        mainHandler.postDelayed(periodicCheckRunnable, PERIODIC_CHECK_INTERVAL_MS);
+    }
+
     public void checkRemoteManifestAsync() {
+        if (worker.isShutdown()) return;
         if (!checkRunning.compareAndSet(false, true)) return;
-        worker.execute(() -> {
-            try {
-                runManifestCheckAndStage();
-            } catch (Throwable t) {
-                Log.w(TAG, "Web OTA sessiz kontrol atlandı: " + t.getMessage());
-            } finally {
-                checkRunning.set(false);
-            }
-        });
+        try {
+            worker.execute(() -> {
+                try {
+                    runManifestCheckAndStage();
+                } catch (Throwable t) {
+                    Log.w(TAG, "Web OTA sessiz kontrol atlandı: " + t.getMessage());
+                } finally {
+                    checkRunning.set(false);
+                }
+            });
+        } catch (Throwable t) {
+            checkRunning.set(false);
+        }
     }
 
     static final class ManifestRecord {
@@ -646,7 +660,12 @@ public class TvWebBundleUpdater {
             int port = parsed.getPort();
             if (port != -1 && port != 443) return false;
             String path = parsed.getPath() != null ? parsed.getPath() : "";
-            return path.startsWith(TRUSTED_BUNDLE_PREFIX) && !path.contains("..");
+            String lowerPath = path.toLowerCase(Locale.US);
+            return path.startsWith(TRUSTED_BUNDLE_PREFIX)
+                    && lowerPath.endsWith(".zip")
+                    && !path.contains("..")
+                    && !lowerPath.contains("%2e%2e")
+                    && !path.contains("\\");
         } catch (Exception e) {
             return false;
         }
@@ -754,10 +773,11 @@ public class TvWebBundleUpdater {
             }
             try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
                 StringBuilder sb = new StringBuilder();
-                String line;
-                while ((line = br.readLine()) != null) {
-                    sb.append(line).append('\n');
-                    if (sb.length() > 64_000) throw new IOException("Manifest boyutu aşırı büyük");
+                char[] buf = new char[4096];
+                int n;
+                while ((n = br.read(buf)) != -1) {
+                    if (sb.length() + n > 64_000) throw new IOException("Manifest boyutu aşırı büyük");
+                    sb.append(buf, 0, n);
                 }
                 return sb.toString();
             }

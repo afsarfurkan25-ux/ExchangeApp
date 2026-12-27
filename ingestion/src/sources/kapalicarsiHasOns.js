@@ -99,10 +99,13 @@ export function salvageTruncgilPayload(rawText) {
     return Object.keys(extracted).length > 0 ? extracted : null;
 }
 
+const MAX_UPSTREAM_BYTES = 2 * 1024 * 1024;
+
 async function fetchTextStreamTolerant(url, timeoutMs = 7000) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     const chunks = [];
+    let totalBytes = 0;
     try {
         const res = await fetch(url, {
             headers: {
@@ -117,16 +120,28 @@ async function fetchTextStreamTolerant(url, timeoutMs = 7000) {
             throw new Error(`HTTP ${res.status} (${url})`);
         }
         if (!res.body || typeof res.body.getReader !== 'function') {
-            return await res.text();
+            const text = await res.text();
+            if (text.length > MAX_UPSTREAM_BYTES) {
+                throw new Error(`Response exceeded ${MAX_UPSTREAM_BYTES} bytes (${url})`);
+            }
+            return text;
         }
         const reader = res.body.getReader();
         try {
             while (true) {
                 const { done, value } = await reader.read();
                 if (done) break;
-                if (value) chunks.push(Buffer.from(value));
+                if (value) {
+                    totalBytes += value.byteLength;
+                    if (totalBytes > MAX_UPSTREAM_BYTES) {
+                        ctrl.abort();
+                        throw new Error(`Stream exceeded ${MAX_UPSTREAM_BYTES} bytes (${url})`);
+                    }
+                    chunks.push(Buffer.from(value));
+                }
             }
         } catch (streamErr) {
+            if (totalBytes > MAX_UPSTREAM_BYTES) throw streamErr;
             // Akış ~6917. baytta kesildiyse o ana kadar gelen baytları kurtar
             if (chunks.length === 0) throw streamErr;
         }
@@ -137,29 +152,14 @@ async function fetchTextStreamTolerant(url, timeoutMs = 7000) {
 }
 
 async function fetchJsonWithTimeout(url, timeoutMs = 6000) {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-    try {
-        const res = await fetch(url, {
-            headers: {
-                'Accept': 'application/json',
-                'User-Agent': 'KurmatikExchange/1.3 (+https://kurmatik.net)',
-            },
-            signal: ctrl.signal,
-        });
-        if (!res.ok) {
-            throw new Error(`HTTP ${res.status} (${url})`);
-        }
-        return await res.json();
-    } finally {
-        clearTimeout(timer);
-    }
+    const raw = await fetchTextStreamTolerant(url, timeoutMs);
+    return JSON.parse(raw);
 }
 
 /**
  * Harem / Kapalıçarşı fiziki HAS ALTIN + Uluslararası Bankalararası ONS (XAU/USD) Canlı Kaynağı.
  */
-export function createKapalicarsiHasOnsSource({ onQuotes, onSuccess, onFailure }) {
+export function createKapalicarsiHasOnsSource({ onQuotes, onSuccess, onFailure, shouldPoll }) {
     let fastTimer = null;
     let anchorTimer = null;
     let inFlightFast = false;
@@ -187,6 +187,7 @@ export function createKapalicarsiHasOnsSource({ onQuotes, onSuccess, onFailure }
 
     const refreshKapalicarsiAnchor = async () => {
         if (inFlightAnchor || stopped) return;
+        if (typeof shouldPoll === 'function' && !shouldPoll()) return;
         inFlightAnchor = true;
         try {
             let data = null;
@@ -301,6 +302,7 @@ export function createKapalicarsiHasOnsSource({ onQuotes, onSuccess, onFailure }
 
     const pollFastQuotes = async () => {
         if (inFlightFast || stopped) return;
+        if (typeof shouldPoll === 'function' && !shouldPoll()) return;
         inFlightFast = true;
         try {
             const [sqRes, binRes] = await Promise.allSettled([

@@ -25,7 +25,7 @@ const MAX_EXTRACTED_BYTES = 40 * 1024 * 1024;
 const MAX_ZIP_ENTRIES = 500;
 const MAX_UNCONFIRMED_BOOTS = 2;
 const MAX_REDIRECTS = 3;
-const INITIAL_CHECK_DELAY_MS = 20_000;
+const INITIAL_CHECK_DELAY_MS = 30_000;
 const PERIODIC_CHECK_INTERVAL_MS = 15 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 20_000;
 
@@ -63,9 +63,10 @@ function isTrustedBundleUrl(rawUrl) {
         const u = new URL(String(rawUrl || ''));
         if (u.protocol !== 'https:') return false;
         if (!TRUSTED_HOSTS.has(u.hostname.toLowerCase())) return false;
+        const lowerPath = u.pathname.toLowerCase();
         if (!u.pathname.startsWith(TRUSTED_BUNDLE_PREFIX)) return false;
-        if (!u.pathname.endsWith('.zip')) return false;
-        if (u.pathname.includes('..') || u.pathname.includes('\\')) return false;
+        if (!lowerPath.endsWith('.zip')) return false;
+        if (u.pathname.includes('..') || lowerPath.includes('%2e%2e') || u.pathname.includes('\\')) return false;
         return true;
     } catch {
         return false;
@@ -254,7 +255,7 @@ function markConfirmed(state) {
 
 function resolveRemoteAction(state, remote, nativeVersionCode, bundledVersion, hasInactiveCachedDir) {
     if (!remote) return 'NONE';
-    if (nativeVersionCode > 0 && remote.minNativeVersionCode > nativeVersionCode) {
+    if (!Number.isInteger(nativeVersionCode) || nativeVersionCode <= 0 || remote.minNativeVersionCode > nativeVersionCode) {
         return 'BLOCKED_INCOMPATIBLE_NATIVE';
     }
     if (state.rejectedSha256 && state.rejectedSha256 === remote.sha256) {
@@ -332,9 +333,11 @@ function extractZipSafely(zipBuffer, destDir, expectedSha256) {
         throw new Error('Invalid ZIP: central directory bounds exceeded');
     }
 
-    fs.rmSync(destDir, { recursive: true, force: true });
-    fs.mkdirSync(destDir, { recursive: true });
-    const resolvedRoot = path.resolve(destDir);
+    const stageDir = `${destDir}.tmp`;
+    const backupDir = `${destDir}.old`;
+    fs.rmSync(stageDir, { recursive: true, force: true });
+    fs.mkdirSync(stageDir, { recursive: true });
+    const resolvedRoot = path.resolve(stageDir);
     const rootWithSep = resolvedRoot.endsWith(path.sep) ? resolvedRoot : resolvedRoot + path.sep;
 
     let cursor = cdOffset;
@@ -342,84 +345,102 @@ function extractZipSafely(zipBuffer, destDir, expectedSha256) {
     let hasIndexHtml = false;
     let fileCount = 0;
 
-    for (let i = 0; i < totalEntries; i++) {
-        if (cursor + 46 > zipBuffer.length || zipBuffer.readUInt32LE(cursor) !== 0x02014b50) {
-            throw new Error(`Invalid ZIP central directory header at entry ${i}`);
-        }
-        const method = zipBuffer.readUInt16LE(cursor + 10);
-        const expectedCrc = zipBuffer.readUInt32LE(cursor + 16);
-        const compressedSize = zipBuffer.readUInt32LE(cursor + 20);
-        const uncompressedSize = zipBuffer.readUInt32LE(cursor + 24);
-        const nameLen = zipBuffer.readUInt16LE(cursor + 28);
-        const extraLen = zipBuffer.readUInt16LE(cursor + 30);
-        const commentLen = zipBuffer.readUInt16LE(cursor + 32);
-        const externalAttrs = zipBuffer.readUInt32LE(cursor + 38);
-        const localHeaderOffset = zipBuffer.readUInt32LE(cursor + 42);
+    try {
+        for (let i = 0; i < totalEntries; i++) {
+            if (cursor + 46 > zipBuffer.length || zipBuffer.readUInt32LE(cursor) !== 0x02014b50) {
+                throw new Error(`Invalid ZIP central directory header at entry ${i}`);
+            }
+            const method = zipBuffer.readUInt16LE(cursor + 10);
+            const expectedCrc = zipBuffer.readUInt32LE(cursor + 16);
+            const compressedSize = zipBuffer.readUInt32LE(cursor + 20);
+            const uncompressedSize = zipBuffer.readUInt32LE(cursor + 24);
+            const nameLen = zipBuffer.readUInt16LE(cursor + 28);
+            const extraLen = zipBuffer.readUInt16LE(cursor + 30);
+            const commentLen = zipBuffer.readUInt16LE(cursor + 32);
+            const externalAttrs = zipBuffer.readUInt32LE(cursor + 38);
+            const localHeaderOffset = zipBuffer.readUInt32LE(cursor + 42);
 
-        const rawName = zipBuffer.subarray(cursor + 46, cursor + 46 + nameLen).toString('utf8');
-        cursor += 46 + nameLen + extraLen + commentLen;
+            const rawName = zipBuffer.subarray(cursor + 46, cursor + 46 + nameLen).toString('utf8');
+            cursor += 46 + nameLen + extraLen + commentLen;
 
-        // Symlink engelle
-        const unixMode = (externalAttrs >>> 16) & 0o170000;
-        if (unixMode === 0o120000) {
-            throw new Error(`ZIP symlink blocked: ${rawName}`);
-        }
-        if (rawName.endsWith('/')) continue;
+            // Symlink engelle
+            const unixMode = (externalAttrs >>> 16) & 0o170000;
+            if (unixMode === 0o120000) {
+                throw new Error(`ZIP symlink blocked: ${rawName}`);
+            }
+            if (rawName.endsWith('/')) continue;
 
-        const safeRel = sanitizeZipEntryPath(rawName);
-        if (uncompressedSize > MAX_EXTRACTED_BYTES || totalExtracted + uncompressedSize > MAX_EXTRACTED_BYTES) {
-            throw new Error(`ZIP extracted size exceeds limit (${MAX_EXTRACTED_BYTES})`);
-        }
-        if (localHeaderOffset + 30 > zipBuffer.length || zipBuffer.readUInt32LE(localHeaderOffset) !== 0x04034b50) {
-            throw new Error(`Invalid ZIP local header for ${safeRel}`);
-        }
-        const lfhNameLen = zipBuffer.readUInt16LE(localHeaderOffset + 26);
-        const lfhExtraLen = zipBuffer.readUInt16LE(localHeaderOffset + 28);
-        const dataStart = localHeaderOffset + 30 + lfhNameLen + lfhExtraLen;
-        const dataEnd = dataStart + compressedSize;
-        if (dataEnd > zipBuffer.length) {
-            throw new Error(`ZIP entry data truncated: ${safeRel}`);
+            const safeRel = sanitizeZipEntryPath(rawName);
+            if (uncompressedSize > MAX_EXTRACTED_BYTES || totalExtracted + uncompressedSize > MAX_EXTRACTED_BYTES) {
+                throw new Error(`ZIP extracted size exceeds limit (${MAX_EXTRACTED_BYTES})`);
+            }
+            if (localHeaderOffset + 30 > zipBuffer.length || zipBuffer.readUInt32LE(localHeaderOffset) !== 0x04034b50) {
+                throw new Error(`Invalid ZIP local header for ${safeRel}`);
+            }
+            const lfhNameLen = zipBuffer.readUInt16LE(localHeaderOffset + 26);
+            const lfhExtraLen = zipBuffer.readUInt16LE(localHeaderOffset + 28);
+            const dataStart = localHeaderOffset + 30 + lfhNameLen + lfhExtraLen;
+            const dataEnd = dataStart + compressedSize;
+            if (dataEnd > zipBuffer.length) {
+                throw new Error(`ZIP entry data truncated: ${safeRel}`);
+            }
+
+            const payload = zipBuffer.subarray(dataStart, dataEnd);
+            let content;
+            if (method === 0) {
+                content = Buffer.from(payload);
+            } else if (method === 8) {
+                const remaining = MAX_EXTRACTED_BYTES - totalExtracted;
+                content = zlib.inflateRawSync(payload, { maxOutputLength: remaining });
+            } else {
+                throw new Error(`Unsupported ZIP compression method ${method} for ${safeRel}`);
+            }
+
+            totalExtracted += content.length;
+            if (totalExtracted > MAX_EXTRACTED_BYTES) {
+                throw new Error(`ZIP extracted bytes exceeded ${MAX_EXTRACTED_BYTES}`);
+            }
+            if (crc32(content) !== expectedCrc) {
+                throw new Error(`ZIP CRC-32 mismatch for ${safeRel}`);
+            }
+
+            const targetPath = path.resolve(resolvedRoot, ...safeRel.split('/'));
+            if (!targetPath.startsWith(rootWithSep)) {
+                throw new Error(`ZIP path escape blocked: ${safeRel}`);
+            }
+
+            fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+            fs.writeFileSync(targetPath, content);
+            fileCount += 1;
+            if (safeRel === 'index.html') hasIndexHtml = true;
         }
 
-        const payload = zipBuffer.subarray(dataStart, dataEnd);
-        let content;
-        if (method === 0) {
-            content = Buffer.from(payload);
-        } else if (method === 8) {
-            const remaining = MAX_EXTRACTED_BYTES - totalExtracted;
-            content = zlib.inflateRawSync(payload, { maxOutputLength: remaining });
-        } else {
-            throw new Error(`Unsupported ZIP compression method ${method} for ${safeRel}`);
+        if (!hasIndexHtml) {
+            throw new Error('ZIP missing index.html');
         }
 
-        totalExtracted += content.length;
-        if (totalExtracted > MAX_EXTRACTED_BYTES) {
-            throw new Error(`ZIP extracted bytes exceeded ${MAX_EXTRACTED_BYTES}`);
+        // Atomik oda geçişi: yarıda çökme / disk dolmasında geri dönüş slotu bozulmaz!
+        fs.rmSync(backupDir, { recursive: true, force: true });
+        if (fs.existsSync(destDir)) {
+            fs.renameSync(destDir, backupDir);
         }
-        if (crc32(content) !== expectedCrc) {
-            throw new Error(`ZIP CRC-32 mismatch for ${safeRel}`);
+        try {
+            fs.renameSync(stageDir, destDir);
+        } catch (renameErr) {
+            if (fs.existsSync(backupDir) && !fs.existsSync(destDir)) {
+                try { fs.renameSync(backupDir, destDir); } catch { /* ignore */ }
+            }
+            throw renameErr;
         }
-
-        const targetPath = path.resolve(resolvedRoot, ...safeRel.split('/'));
-        if (!targetPath.startsWith(rootWithSep)) {
-            throw new Error(`ZIP path escape blocked: ${safeRel}`);
-        }
-
-        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-        fs.writeFileSync(targetPath, content);
-        fileCount += 1;
-        if (safeRel === 'index.html') hasIndexHtml = true;
+        fs.rmSync(backupDir, { recursive: true, force: true });
+        return { fileCount, totalExtracted, sha256: actualSha };
+    } catch (err) {
+        fs.rmSync(stageDir, { recursive: true, force: true });
+        throw err;
     }
-
-    if (!hasIndexHtml) {
-        fs.rmSync(destDir, { recursive: true, force: true });
-        throw new Error('ZIP missing index.html');
-    }
-
-    return { fileCount, totalExtracted, sha256: actualSha };
 }
 
-function httpsGetBuffer(rawUrl, allowedHosts, maxBytes, headers = {}, redirectsLeft = MAX_REDIRECTS) {
+function httpsGetBuffer(rawUrl, allowedHosts, maxBytes, headers = {}, redirectsLeft = MAX_REDIRECTS, requiredPathPrefix = '') {
     return new Promise((resolve, reject) => {
         let parsed;
         try {
@@ -432,21 +453,37 @@ function httpsGetBuffer(rawUrl, allowedHosts, maxBytes, headers = {}, redirectsL
             reject(new Error(`Blocked untrusted OTA host: ${rawUrl}`));
             return;
         }
+        if (requiredPathPrefix) {
+            const lowerPath = parsed.pathname.toLowerCase();
+            if (!parsed.pathname.startsWith(requiredPathPrefix) || lowerPath.includes('..') || lowerPath.includes('%2e%2e') || parsed.pathname.includes('\\')) {
+                reject(new Error(`Blocked untrusted OTA path: ${rawUrl}`));
+                return;
+            }
+        }
+        let settled = false;
+        const finishErr = (err) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(wallTimer);
+            reject(err);
+        };
         const req = https.get(parsed, { headers, timeout: REQUEST_TIMEOUT_MS }, (res) => {
             const code = res.statusCode || 0;
             if (code >= 300 && code < 400 && res.headers.location) {
                 res.resume();
+                clearTimeout(wallTimer);
                 if (redirectsLeft <= 0) {
-                    reject(new Error('Too many OTA redirects'));
+                    finishErr(new Error('Too many OTA redirects'));
                     return;
                 }
                 const nextUrl = new URL(res.headers.location, parsed).toString();
-                resolve(httpsGetBuffer(nextUrl, allowedHosts, maxBytes, headers, redirectsLeft - 1));
+                settled = true;
+                resolve(httpsGetBuffer(nextUrl, allowedHosts, maxBytes, headers, redirectsLeft - 1, requiredPathPrefix));
                 return;
             }
             if (code < 200 || code >= 300) {
                 res.resume();
-                reject(new Error(`HTTP ${code} from ${parsed.hostname}`));
+                finishErr(new Error(`HTTP ${code} from ${parsed.hostname}`));
                 return;
             }
             const chunks = [];
@@ -459,13 +496,22 @@ function httpsGetBuffer(rawUrl, allowedHosts, maxBytes, headers = {}, redirectsL
                 }
                 chunks.push(chunk);
             });
-            res.on('end', () => resolve(Buffer.concat(chunks)));
-            res.on('error', reject);
+            res.on('end', () => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(wallTimer);
+                resolve(Buffer.concat(chunks));
+            });
+            res.on('error', finishErr);
         });
+        // Gerçek toplam süre sınırı (yavaş damlayan / stall HTTP yanıtları için)
+        const wallTimer = setTimeout(() => {
+            req.destroy(new Error('OTA wall-clock request timeout'));
+        }, REQUEST_TIMEOUT_MS);
         req.on('timeout', () => {
             req.destroy(new Error('OTA request timeout'));
         });
-        req.on('error', reject);
+        req.on('error', finishErr);
     });
 }
 
@@ -577,6 +623,11 @@ function createPcWebBundleUpdater({ userDataPath, bundledIndexPath, appVersion, 
 
     const checkNow = async () => {
         if (stopped) return getStatus();
+        // Aktif OTA odası henüz onaylanmadıysa geri dönüş (prevSlot) odasını ASLA üzerine yazma!
+        if (isUsingOtaSlot(state) && !state.activeConfirmed) {
+            logger.info('[PC-WebOTA] Active OTA slot still unconfirmed; deferring background check to protect rollback slot.');
+            return getStatus();
+        }
         if (checkInFlight) return checkInFlight;
 
         checkInFlight = (async () => {
@@ -606,7 +657,7 @@ function createPcWebBundleUpdater({ userDataPath, bundledIndexPath, appVersion, 
                 }
 
                 logger.info(`[PC-WebOTA] Downloading v${remote.versionName} (${remote.size} B) into inactive slot '${targetSlot}'...`);
-                const zipBuf = await httpsGetBuffer(remote.bundleUrl, TRUSTED_HOSTS, MAX_BUNDLE_BYTES);
+                const zipBuf = await httpsGetBuffer(remote.bundleUrl, TRUSTED_HOSTS, MAX_BUNDLE_BYTES, {}, MAX_REDIRECTS, TRUSTED_BUNDLE_PREFIX);
                 const extractResult = extractZipSafely(zipBuf, slotDir(targetSlot), remote.sha256);
 
                 state.pendingSlot = targetSlot;

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useExchange } from '../../hooks/useExchange';
-import { useOptionalShowcaseCore, type ShowcaseCoreValue } from '../../context/ShowcaseContexts';
+import { useOptionalShowcaseCore } from '../../context/ShowcaseContexts';
 import {
     formatTurkeyDateDots,
     formatTurkeyTimeHMS,
@@ -17,19 +17,56 @@ interface HeaderProps {
 
 const HeaderLegacyBridge: React.FC<HeaderProps> = (props) => {
     const ctx = useExchange();
-    return <HeaderView {...props} core={ctx} />;
+    return (
+        <HeaderView
+            {...props}
+            isOffline={ctx.isOffline}
+            isStaleOrOffline={ctx.isStaleOrOffline}
+            lastUpdatedMs={ctx.lastUpdated.getTime()}
+            isLoggedIn={Boolean(ctx.currentUser)}
+            currentUserRole={ctx.currentUser?.role ?? ''}
+            scrollingText={ctx.displaySettings?.scrollingText ?? ''}
+        />
+    );
 };
 
 const Header: React.FC<HeaderProps> = (props) => {
     const core = useOptionalShowcaseCore();
     if (core) {
-        return <HeaderView {...props} core={core} />;
+        return (
+            <HeaderView
+                {...props}
+                isOffline={core.isOffline}
+                isStaleOrOffline={core.isStaleOrOffline}
+                lastUpdatedMs={core.lastUpdated.getTime()}
+                isLoggedIn={Boolean(core.currentUser)}
+                currentUserRole={core.currentUser?.role ?? ''}
+                scrollingText={core.displaySettings?.scrollingText ?? ''}
+            />
+        );
     }
     return <HeaderLegacyBridge {...props} />;
 };
 
-const HeaderView: React.FC<HeaderProps & { core: ShowcaseCoreValue }> = React.memo(({ bannerText, onLogoClick, core }) => {
-    const { isOffline, isStaleOrOffline, lastUpdated, currentUser, displaySettings } = core;
+interface HeaderViewProps extends HeaderProps {
+    isOffline: boolean;
+    isStaleOrOffline: boolean;
+    lastUpdatedMs: number;
+    isLoggedIn: boolean;
+    currentUserRole: string;
+    scrollingText: string;
+}
+
+const HeaderView: React.FC<HeaderViewProps> = React.memo(({
+    bannerText,
+    onLogoClick,
+    isOffline,
+    isStaleOrOffline,
+    lastUpdatedMs,
+    isLoggedIn,
+    currentUserRole,
+    scrollingText,
+}) => {
     const navigate = useNavigate();
     const [currentDateStr, setCurrentDateStr] = useState<string>(() => formatTurkeyDateDots(getSyncedNowMs()));
 
@@ -52,15 +89,15 @@ const HeaderView: React.FC<HeaderProps & { core: ShowcaseCoreValue }> = React.me
             onLogoClick();
             return;
         }
-        if (currentUser) {
-            navigate(currentUser.role === 'Admin' || currentUser.role === 'Yönetici' ? '/admin' : '/panel');
+        if (isLoggedIn) {
+            navigate(currentUserRole === 'Admin' || currentUserRole === 'Yönetici' ? '/admin' : '/panel');
         } else {
             navigate('/login');
         }
     };
 
     const rawBannerText =
-        (bannerText ?? displaySettings?.scrollingText ?? '').trim() ||
+        (bannerText ?? scrollingText ?? '').trim() ||
         'Soma Sarraf ve Kuyumcular Derneği Tavsiye edilen perakende satış fiyatlarıdır.';
     const resolvedBannerText = rawBannerText.toLocaleUpperCase('tr-TR');
     // Çok uzun özel metin girilirse taşmaması için otomatik karakter uzunluğu katsayısı
@@ -137,6 +174,7 @@ const HeaderView: React.FC<HeaderProps & { core: ShowcaseCoreValue }> = React.me
                         margin: 0,
                         maxWidth: '100%',
                         textAlign: 'center',
+                        wordBreak: 'break-word',
                         overflowWrap: 'anywhere',
                         ['--hdr-len-scale' as string]: String(lenScale),
                     }}
@@ -174,7 +212,7 @@ const HeaderView: React.FC<HeaderProps & { core: ShowcaseCoreValue }> = React.me
                     }}>
                         <span>⚠ Piyasa Kapalı / Çevrimdışı</span>
                         <span style={{ fontSize: '9px', opacity: 0.9 }}>
-                            Son kur: {formatTurkeyTimeHMS(lastUpdated.getTime())}
+                            Son kur: {formatTurkeyTimeHMS(lastUpdatedMs)}
                         </span>
                     </div>
                 )}

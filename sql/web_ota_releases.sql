@@ -14,11 +14,13 @@
 
 CREATE TABLE IF NOT EXISTS public.app_releases (
     id BIGSERIAL PRIMARY KEY,
-    version_name TEXT NOT NULL CHECK (char_length(trim(version_name)) BETWEEN 1 AND 32),
+    version_name TEXT NOT NULL CHECK (version_name ~ '^\d+\.\d+\.\d+$' AND char_length(version_name) <= 32),
     version_code INTEGER NOT NULL CHECK (version_code > 0),
     min_native_version_code INTEGER NOT NULL CHECK (min_native_version_code > 0),
     bundle_url TEXT NOT NULL CHECK (
-        bundle_url ~ '^https://(www\.)?kurmatik\.net/indir/web-releases/'
+        bundle_url ~ '^https://(www\.)?kurmatik\.net/indir/web-releases/.*\.zip$'
+        AND position('..' in bundle_url) = 0
+        AND position(E'\\' in bundle_url) = 0
     ),
     sha256 TEXT NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
     size_bytes BIGINT NOT NULL CHECK (size_bytes > 0 AND size_bytes <= 20971520),
@@ -77,6 +79,9 @@ BEGIN
         RAISE EXCEPTION 'Yetkisiz işlem: Sürüm yayınlama yalnızca tam yetkili Admin tarafından yapılabilir.';
     END IF;
 
+    -- Eşzamanlı promote/rollback çağrılarında tekil 'public' indeks çakışmasını (23505) engelle
+    PERFORM pg_advisory_xact_lock(72409152);
+
     SELECT * INTO v_target
     FROM public.app_releases
     WHERE id = p_release_id
@@ -124,11 +129,14 @@ BEGIN
         RAISE EXCEPTION 'Yetkisiz işlem: Geri dönüş (rollback) yalnızca tam yetkili Admin tarafından yapılabilir.';
     END IF;
 
+    PERFORM pg_advisory_xact_lock(72409152);
+
     IF p_target_release_id IS NOT NULL THEN
         SELECT * INTO v_target
         FROM public.app_releases
         WHERE id = p_target_release_id
           AND channel = 'archived'
+          AND published_at IS NOT NULL
         FOR UPDATE;
     ELSE
         SELECT * INTO v_target

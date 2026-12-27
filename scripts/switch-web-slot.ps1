@@ -77,13 +77,16 @@ function Invoke-Verify([string]$ExpectedSlot) {
 
 function Apply-CaddyRoot([string]$SlotName) {
     $slotPath = Join-Path $WebRoot $SlotName
+    $prevContent = if (Test-Path $activeRootFile) { [System.IO.File]::ReadAllText($activeRootFile) } else { "" }
     Write-AtomicText $activeRootFile "root * $slotPath`n"
     & $caddyExe validate --config $Caddyfile | Out-Host
     if ($LASTEXITCODE -ne 0) {
+        if ($prevContent) { Write-AtomicText $activeRootFile $prevContent }
         throw "Caddy validate basarisiz oldu!"
     }
     & $caddyExe reload --config $Caddyfile | Out-Host
     if ($LASTEXITCODE -ne 0) {
+        if ($prevContent) { Write-AtomicText $activeRootFile $prevContent }
         throw "Caddy reload basarisiz oldu!"
     }
 }
@@ -122,7 +125,7 @@ if ($Rollback) {
     $TargetSlot = if ($currentSlot -eq "blue") { "green" } else { "blue" }
 }
 
-if ($TargetSlot -eq $currentSlot) {
+if ($TargetSlot -eq $currentSlot -and -not $PromoteNative) {
     $live = Invoke-Verify $currentSlot
     Write-Host "[BILGI] '$TargetSlot' zaten aktif (version=$($live.version)). Degisiklik yapilmadi." -ForegroundColor Yellow
     exit 0
@@ -131,15 +134,18 @@ if ($TargetSlot -eq $currentSlot) {
 Test-SlotHealthy $TargetSlot
 
 $oldSlot = $currentSlot
+$publicManifest = Join-Path $WebRoot "indir\web-latest.json"
+$prevPublicManifestContent = if (Test-Path $publicManifest) { [System.IO.File]::ReadAllText($publicManifest) } else { $null }
 Write-Host "[BLUE-GREEN] Atomik gecis basliyor: $oldSlot -> $TargetSlot" -ForegroundColor Cyan
 try {
-    Apply-CaddyRoot $TargetSlot
-    Start-Sleep -Milliseconds 400
+    if ($TargetSlot -ne $currentSlot) {
+        Apply-CaddyRoot $TargetSlot
+        Start-Sleep -Milliseconds 400
+    }
     $live = Invoke-Verify $TargetSlot
 
     # Web OTA genel manifestini de aktif slota esitle (varsa)
     $slotManifest = Join-Path $WebRoot "indir\web-manifest-$TargetSlot.json"
-    $publicManifest = Join-Path $WebRoot "indir\web-latest.json"
     if (Test-Path $slotManifest) {
         $mObj = [System.IO.File]::ReadAllText($slotManifest) | ConvertFrom-Json
         $mObj | Add-Member -NotePropertyName "channel" -NotePropertyValue "public" -Force
@@ -175,6 +181,17 @@ try {
         $stBlk = Join-Path $stagedNativeDir "Kurmatik-Exchange-PC-Setup.exe.blockmap"
         $stYml = Join-Path $stagedNativeDir "latest.yml"
         if ((Test-Path $stExe) -and (Test-Path $stBlk) -and (Test-Path $stYml)) {
+            $ymlText = [System.IO.File]::ReadAllText($stYml)
+            $sha512Match = [regex]::Match($ymlText, '(?m)^sha512:\s*(\S+)')
+            if ($sha512Match.Success) {
+                $expectedB64 = $sha512Match.Groups[1].Value.Trim()
+                $hex512 = (Get-FileHash $stExe -Algorithm SHA512).Hash
+                $bytes512 = for ($i = 0; $i -lt $hex512.Length; $i += 2) { [Convert]::ToByte($hex512.Substring($i, 2), 16) }
+                $actualB64 = [Convert]::ToBase64String([byte[]]$bytes512)
+                if ($actualB64 -ne $expectedB64) {
+                    throw "Staged PC EXE SHA-512 uyusmadi! Beklenen=$expectedB64, Bulunan=$actualB64"
+                }
+            }
             & $copyAtomic $stExe (Join-Path $indirDir "Kurmatik-Exchange-PC-Setup.exe")
             & $copyAtomic $stBlk (Join-Path $indirDir "Kurmatik-Exchange-PC-Setup.exe.blockmap")
             & $copyAtomic $stYml (Join-Path $indirDir "latest.yml")
@@ -196,6 +213,11 @@ try {
 } catch {
     Write-Host "[UYARI] Gecis dogrulamasi basarisiz: $($_.Exception.Message)" -ForegroundColor Red
     Write-Host "[OTOMATIK ROLLBACK] '$oldSlot' slotuna geri donuluyor..." -ForegroundColor Yellow
-    Apply-CaddyRoot $oldSlot
+    if ($TargetSlot -ne $oldSlot) {
+        Apply-CaddyRoot $oldSlot
+    }
+    if ($null -ne $prevPublicManifestContent) {
+        Write-AtomicText $publicManifest $prevPublicManifestContent
+    }
     throw
 }
