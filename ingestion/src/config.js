@@ -37,6 +37,7 @@ export const config = {
     altinapi: {
         url: (process.env.ALTINAPI_URL || 'https://altinapi.com').replace(/\/+$/, ''),
         key: (process.env.ALTINAPI_KEY || '').trim(),
+        useSocket: String(process.env.ALTINAPI_USE_SOCKET ?? 'true').trim().toLowerCase() !== 'false',
         categories: (process.env.ALTINAPI_CATEGORIES || 'MADEN')
             .split(',').map((s) => s.trim()).filter(Boolean),
     },

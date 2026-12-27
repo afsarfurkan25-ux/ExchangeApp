@@ -1,13 +1,19 @@
-import { config } from '../config.js';
+import { config, SYMBOL_MAP } from '../config.js';
 import { log } from '../logger.js';
 import { normalizeBatch } from '../normalize.js';
 
 export const SOURCE_NAME = 'altinapi-rest';
 
+const TARGET_UPSTREAM_SYMBOLS = new Set(
+    (config.onlySymbols || ['HAS', 'ONS'])
+        .map((sym) => SYMBOL_MAP[sym]?.upstream)
+        .filter(Boolean)
+);
+
 /**
  * Yedek kaynak: aynı sağlayıcının REST ucu.
- * Socket kopuk veya devresi açıkken devreye girer; socket sağlamken
- * yazdığı değerler Registry tarafından zaten reddedilir (öncelik 2).
+ * Starter (REST-only) modda öncelik 0 olarak doğrudan çalışır; Socket modunda
+ * socket kopuk veya devresi açıkken devreye girer.
  * Header adı deneyerek doğrulandı: X-API-Key (Bearer/apikey 401 veriyor).
  */
 export function createRestSource({ onQuotes, onFailure, onSuccess, shouldPoll }) {
@@ -24,17 +30,12 @@ export function createRestSource({ onQuotes, onFailure, onSuccess, shouldPoll })
         const controller = new AbortController();
         const t = setTimeout(() => controller.abort(), 10_000);
         try {
-            // Resmi altinapi.com dokümantasyonu: ALTIN (HAS ALTIN) ve XAUUSD (ONS) MADEN kategorisindedir
-            let res = await fetch(`${config.altinapi.url}/api/v1/prices/category/MADEN`, {
+            // Canlı doğrulama: ALTIN (HAS) 'GRAM ALTIN' kategorisinde, XAUUSD (ONS) 'MADEN' kategorisindedir.
+            // Starter (30 istek/dk) kotasını korumak için ikisini TEK istekte /api/v1/prices ile çekeriz.
+            const res = await fetch(`${config.altinapi.url}/api/v1/prices`, {
                 headers: { 'X-API-Key': config.altinapi.key },
                 signal: controller.signal,
             });
-            if (res.status === 404) {
-                res = await fetch(`${config.altinapi.url}/api/v1/prices`, {
-                    headers: { 'X-API-Key': config.altinapi.key },
-                    signal: controller.signal,
-                });
-            }
 
             // Rate-limit koruması (Ücretsiz Deneme 1000/ay veya Starter 30/dk sınırına yaklaşıldığında 429'u önle)
             const remainingHdr = res.headers.get('x-ratelimit-remaining');
@@ -55,8 +56,11 @@ export function createRestSource({ onQuotes, onFailure, onSuccess, shouldPoll })
 
             const body = await res.json();
             const rows = Array.isArray(body?.data) ? body.data : (Array.isArray(body) ? body : []);
-            // Resmi REST yanıtında timestamp (epoch ms) döner; close alanı yoksa önceki kapanışı koru
-            const enrichedRows = rows.map((r) => ({
+            const filteredRows = TARGET_UPSTREAM_SYMBOLS.size > 0
+                ? rows.filter((r) => r && TARGET_UPSTREAM_SYMBOLS.has(r.symbol))
+                : rows;
+            // Resmi REST yanıtında timestamp_utc / timestamp (epoch ms veya ISO) döner
+            const enrichedRows = filteredRows.map((r) => ({
                 ...r,
                 timestamp: r.timestamp || body?.updatedAt || Date.now(),
             }));

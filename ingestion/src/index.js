@@ -76,28 +76,36 @@ let socketSource = null;
 // Öncelik 1: altinapi-rest   (Starter/Free REST API — MADEN: ALTIN & XAUUSD)
 // Öncelik 2: kapalicarsi-live (Kesintisiz yedek)
 if (config.altinapi.key) {
-    socketSource = createSocketSource({
-        onQuotes: (quotes) => {
-            lastSocketPayloadAt = Date.now();
-            return ingest(quotes);
-        },
-        onSuccess: () => registry.reportSuccess('altinapi-socket'),
-        onFailure: (err) => registry.reportFailure('altinapi-socket', err),
-    });
+    if (config.altinapi.useSocket) {
+        socketSource = createSocketSource({
+            onQuotes: (quotes) => {
+                lastSocketPayloadAt = Date.now();
+                return ingest(quotes);
+            },
+            onSuccess: () => registry.reportSuccess('altinapi-socket'),
+            onFailure: (err) => registry.reportFailure('altinapi-socket', err),
+        });
+    }
     const restSource = createRestSource({
         onQuotes: ingest,
         onSuccess: () => registry.reportSuccess('altinapi-rest'),
         onFailure: (err) => registry.reportFailure('altinapi-rest', err),
         shouldPoll: () =>
             !registry.isCircuitOpen('altinapi-rest') && (
+                !socketSource ||
                 !socketSource.isConnected() ||
                 registry.isCircuitOpen('altinapi-socket') ||
                 Date.now() - lastSocketPayloadAt > config.staleMs
             ),
     });
-    socketSource.priority = 0;
-    restSource.priority = 1;
-    sources.unshift(socketSource, restSource);
+    if (socketSource) {
+        socketSource.priority = 0;
+        restSource.priority = 1;
+        sources.unshift(socketSource, restSource);
+    } else {
+        restSource.priority = 0;
+        sources.unshift(restSource);
+    }
 }
 
 for (const s of sources) registry.register(s.name, s.priority);
