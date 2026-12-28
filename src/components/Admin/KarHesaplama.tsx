@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useCallback, useEffect } from 'react';
 import { useExchange } from '../../hooks/useExchange';
+import { downloadKarPdfReport } from '../../utils/pdfReport';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 interface KalemItem {
@@ -230,6 +231,31 @@ const KarHesaplama: React.FC = () => {
         setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
     }
 
+    function exportPDF() {
+        const now = new Date();
+        const todayStr = now.toISOString().slice(0, 10);
+        const generatedAt = now.toLocaleString('tr-TR', {
+            day: '2-digit',
+            month: '2-digit',
+            year: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+        });
+        downloadKarPdfReport(`kurmatik-kar-raporu-${todayStr}.pdf`, {
+            shopName: currentUser?.shopName || currentUser?.name || 'Kurmatik Exchange',
+            periodLabel: periyor,
+            dateFrom,
+            dateTo,
+            generatedAt,
+            gelirler,
+            giderler,
+            toplamGelir,
+            toplamGider,
+            netKar,
+            karMarji,
+        });
+    }
+
     // ── Shared styles ─────────────────────────────────────────────────────────
     // (Removed unused 'inp' style to fix TS err)
 
@@ -325,7 +351,7 @@ const KarHesaplama: React.FC = () => {
                 <div>
                     <div className="kh-eyebrow">Kurmatik.net Admin</div>
                     <h1 className="kh-title">🍀 Kar Hesaplama</h1>
-                    <p className="kh-sub">Gelir ve gider kalemlerinizi girerek kar marjınızı hesaplayın. CSV raporu alın.</p>
+                    <p className="kh-sub">Gelir ve gider kalemlerinizi girerek kar marjınızı hesaplayın. Gelir/gider/oranları PDF olarak indirin.</p>
                 </div>
                 <div className="kh-date-col" style={{ display: 'flex', flexDirection: 'column', gap: '10px', alignItems: 'flex-end' }}>
                     {/* date + hesapla */}
@@ -571,11 +597,11 @@ const KarHesaplama: React.FC = () => {
                 <div style={{ fontSize: '28px' }}>📄</div>
                 <div style={{ flex: 1 }}>
                     <div style={{ fontSize: '14px', fontWeight: 600, color: '#e2e8f0' }}>Gelir/Gider Raporu İndir</div>
-                    <div style={{ fontSize: '12px', color: '#475569', marginTop: '2px' }}>CSV formatında · Anlık veriler</div>
+                    <div style={{ fontSize: '12px', color: '#475569', marginTop: '2px' }}>Tam Rapor: PDF (Gelirler · Giderler · Oranlar) · Tekil listeler: CSV</div>
                 </div>
-                <button className="kh-dl-sec" onClick={() => exportCSV('gelir')}>Sadece Gelir</button>
-                <button className="kh-dl-sec" onClick={() => exportCSV('gider')}>Sadece Gider</button>
-                <button className="kh-dl-main" onClick={() => exportCSV()}>📥 Tam Raporu İndir</button>
+                <button className="kh-dl-sec" onClick={() => exportCSV('gelir')}>Sadece Gelir (CSV)</button>
+                <button className="kh-dl-sec" onClick={() => exportCSV('gider')}>Sadece Gider (CSV)</button>
+                <button className="kh-dl-main" onClick={exportPDF}>📄 Tam Raporu İndir (PDF)</button>
             </div>
         </div>
     );
