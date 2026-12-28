@@ -1327,7 +1327,7 @@ public class MainActivity extends BridgeActivity {
         if (tvWebBundleUpdater == null) {
             tvWebBundleUpdater = new TvWebBundleUpdater(this);
         }
-        tvWebBundleUpdater.checkRemoteManifestAsync();
+        tvWebBundleUpdater.checkRemoteManifestAsync(true);
     }
 
     void applyPendingWebBundleInPlace() {

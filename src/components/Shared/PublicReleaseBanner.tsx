@@ -75,6 +75,12 @@ const PublicReleaseBanner: React.FC = () => {
         };
     }, []);
 
+    // Android TV'de "Yeni sürüm yayında / İndir" uyarısı gösterilmez;
+    // paket arka odada sessizce iner ve uygulamadan çıkıp girince eski görüntüyü bozmadan devreye girer.
+    if (isAndroid) {
+        return null;
+    }
+
     // Yalnızca uzak public sürüm mevcut sürümden daha yeniyse bildirim göster (Web/PC-özel sürümde geri dön uyarısı çıkmasın)
     if (!publicVersion || compareSemver(publicVersion, __APP_VERSION__) <= 0 || publicVersion === dismissedVersion) {
         return null;

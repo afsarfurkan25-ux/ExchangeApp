@@ -410,12 +410,16 @@ public class TvWebBundleUpdater {
     }
 
     public void checkRemoteManifestAsync() {
+        checkRemoteManifestAsync(false);
+    }
+
+    public void checkRemoteManifestAsync(boolean applyImmediately) {
         if (worker.isShutdown()) return;
         if (!checkRunning.compareAndSet(false, true)) return;
         try {
             worker.execute(() -> {
                 try {
-                    runManifestCheckAndStage();
+                    runManifestCheckAndStage(applyImmediately);
                 } catch (Throwable t) {
                     Log.w(TAG, "Web OTA sessiz kontrol atlandı: " + t.getMessage());
                 } finally {
@@ -482,7 +486,7 @@ public class TvWebBundleUpdater {
         }
     }
 
-    private void runManifestCheckAndStage() throws Exception {
+    private void runManifestCheckAndStage(boolean applyImmediately) throws Exception {
         // 1) Birincil: Supabase app_releases (channel=public) — Admin "Kullanıcılara Gönder" bastığı an aktif olur!
         ManifestRecord manifest = null;
         try {
@@ -544,8 +548,12 @@ public class TvWebBundleUpdater {
                 s.pendingVersion = remoteVersion;
                 s.pendingSha256 = remoteSha;
                 saveStateLocked(s);
-                Log.i(TAG, "Yedek oda (" + targetSlot + ") zaten güncel v" + remoteVersion + " içeriyor; hemen devreye alınıyor.");
-                notifyApplyPendingInPlace();
+                if (applyImmediately) {
+                    Log.i(TAG, "Yedek oda (" + targetSlot + ") zaten güncel v" + remoteVersion + " içeriyor; kullanıcı isteğiyle devreye alınıyor.");
+                    notifyApplyPendingInPlace();
+                } else {
+                    Log.i(TAG, "Yedek oda (" + targetSlot + ") güncel v" + remoteVersion + " ile hazır; bir sonraki açılışta devreye girecek.");
+                }
                 return;
             }
             if (SLOT_BUNDLED.equals(s.activeSlot) && remoteVersion.equals(getLocalApkVersionName())) {
@@ -605,10 +613,16 @@ public class TvWebBundleUpdater {
                     s.pendingVersion = remoteVersion;
                     s.pendingSha256 = remoteSha;
                     saveStateLocked(s);
-                    Log.i(TAG, "Web OTA v" + remoteVersion + " pasif '" + targetSlot + "' odasına indirildi ve doğrulandı; kalkan altında devreye alınıyor.");
+                    if (applyImmediately) {
+                        Log.i(TAG, "Web OTA v" + remoteVersion + " pasif '" + targetSlot + "' odasına indirildi ve doğrulandı; kullanıcı isteğiyle devreye alınıyor.");
+                    } else {
+                        Log.i(TAG, "Web OTA v" + remoteVersion + " pasif '" + targetSlot + "' odasına indirildi ve doğrulandı; bir sonraki açılışta devreye girecek.");
+                    }
                 }
             }
-            notifyApplyPendingInPlace();
+            if (applyImmediately) {
+                notifyApplyPendingInPlace();
+            }
         } finally {
             //noinspection ResultOfMethodCallIgnored
             partZip.delete();
