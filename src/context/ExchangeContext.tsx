@@ -2388,9 +2388,12 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                     if (prevPreferences) {
                         await offlineCache.saveMemberPrefs(currentUser.id, prevPreferences);
                     }
+                    const errCode = error.code || 'ERR';
                     return {
                         ok: false,
-                        error: 'Oturum yetkiniz doğrulanamadı (ayarlar sunucuya kaydedilemedi). Lütfen çıkış yapıp tekrar giriş yapın.',
+                        error: errCode === '23514'
+                            ? `Yazı boyutu veya marj değeri veritabanı sınırının dışında (kod: ${errCode}).`
+                            : `Oturum yetkiniz doğrulanamadı (ayarlar sunucuya kaydedilemedi, kod: ${errCode}). Lütfen çıkış yapıp tekrar giriş yapın.`,
                     };
                 }
                 console.warn('member_settings ağ uyarısı (yerel önbellek aktif):', error.message);

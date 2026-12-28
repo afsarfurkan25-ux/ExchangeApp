@@ -1689,7 +1689,7 @@ const UserPanel: React.FC = () => {
                                 <input
                                     type="range"
                                     min={70}
-                                    max={160}
+                                    max={220}
                                     step={5}
                                     value={localFontSize}
                                     onChange={(e) => { setLocalFontSize(Number(e.target.value)); setSettingsDirty(true); }}
@@ -1698,7 +1698,7 @@ const UserPanel: React.FC = () => {
                                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: '#5A6480', marginTop: '4px' }}>
                                     <span>%70 (Kompakt)</span>
                                     <span>%100 (Standart)</span>
-                                    <span>%160 (Büyük TV)</span>
+                                    <span>%220 (Çok Büyük TV)</span>
                                 </div>
                             </div>
 

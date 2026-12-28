@@ -80,7 +80,7 @@ CREATE TABLE IF NOT EXISTS public.member_settings (
     shop_name TEXT,
     scrolling_text TEXT,
     qr_url TEXT,
-    display_font_size INTEGER NOT NULL DEFAULT 100 CHECK (display_font_size BETWEEN 70 AND 160),
+    display_font_size INTEGER NOT NULL DEFAULT 100 CHECK (display_font_size BETWEEN 70 AND 220),
     margin_type TEXT NOT NULL DEFAULT 'percent' CHECK (margin_type IN ('percent', 'amount')),
     margin_buy NUMERIC NOT NULL DEFAULT 0,
     margin_sell NUMERIC NOT NULL DEFAULT 0,
