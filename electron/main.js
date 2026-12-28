@@ -254,17 +254,17 @@ function armWebOtaConfirmWatchdog() {
 function createWindow() {
     const iconFile = process.platform === 'win32' ? '../public/Kurmatiklogo.ico' : '../public/Kurmatiklogo_256.png';
     mainWindow = new BrowserWindow({
-        width: 1920,
-        height: 1080,
+        width: 1280,
+        height: 720,
         minWidth: 1024,
         minHeight: 600,
         show: false,
-        fullscreen: true,
+        fullscreen: false,
         fullscreenable: true,
-        kiosk: !isDev,
-        alwaysOnTop: !isDev,
+        kiosk: false,
+        alwaysOnTop: false,
         autoHideMenuBar: true,
-        frame: false,
+        frame: true,
         backgroundColor: '#0a0e1a',
         icon: path.join(__dirname, iconFile),
         webPreferences: {
@@ -440,19 +440,17 @@ function createWindow() {
     mainWindow.webContents.on('before-input-event', (event, input) => {
         if (!mainWindow) return;
 
-        // Kiosk modunda F11 ile yetkisiz masaüstüne çıkışı engelle (yalnızca geliştirme modunda veya Sistem Tepsisinden değiştirilir)
+        // F11 → Tam ekran aç / kapat (normal pencere modunda başlar)
         if (input.type === 'keyDown' && input.key === 'F11') {
-            if (isDev || !mainWindow.isKiosk()) {
-                const nextState = !mainWindow.isFullScreen();
-                mainWindow.setKiosk(nextState);
-                mainWindow.setAlwaysOnTop(nextState);
-                mainWindow.setFullScreen(nextState);
-            }
+            const nextState = !mainWindow.isFullScreen();
+            mainWindow.setKiosk(false);
+            mainWindow.setAlwaysOnTop(false);
+            mainWindow.setFullScreen(nextState);
             event.preventDefault();
         }
 
-        // Yalnızca geliştirme modunda Escape ile tam ekrandan çıkış
-        if (isDev && input.type === 'keyDown' && input.key === 'Escape') {
+        // Escape → Tam ekrandaysa normal pencere moduna dön
+        if (input.type === 'keyDown' && input.key === 'Escape') {
             if (mainWindow.isFullScreen() || mainWindow.isKiosk()) {
                 mainWindow.setKiosk(false);
                 mainWindow.setAlwaysOnTop(false);
@@ -511,12 +509,12 @@ function createTray() {
                 },
             },
             {
-                label: 'Tam Ekran / Kiosk Modu',
+                label: 'Tam Ekran (F11)',
                 click: () => {
                     if (mainWindow && !mainWindow.isDestroyed()) {
                         const nextState = !mainWindow.isFullScreen();
-                        mainWindow.setKiosk(nextState);
-                        mainWindow.setAlwaysOnTop(nextState);
+                        mainWindow.setKiosk(false);
+                        mainWindow.setAlwaysOnTop(false);
                         mainWindow.setFullScreen(nextState);
                     }
                 },
