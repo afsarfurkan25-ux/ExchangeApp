@@ -109,11 +109,45 @@ const RateTableView: React.FC<RateTableViewProps> = React.memo(({
     const priceColPct = Number(((100 - safeProductColPct) / 2).toFixed(2));
     const tableWrapperRef = useRef<HTMLDivElement | null>(null);
     const colDragCleanupRef = useRef<(() => void) | null>(null);
+    const [tableSize, setTableSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
     const previousRatesRef = useRef<{ [key: string]: { buy: string; sell: string } }>({});
     const [flashStates, setFlashStates] = useState<{ [key: string]: { buy?: 'up' | 'down'; sell?: 'up' | 'down' } }>({});
     const hasSeededInitialRef = useRef(false);
     const mountedAtRef = useRef<number>(0);
     const clearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    useEffect(() => {
+        const el = tableWrapperRef.current;
+        if (!el) return;
+        let resizeTimer: ReturnType<typeof setTimeout> | null = null;
+        const measure = () => {
+            const rect = el.getBoundingClientRect();
+            const nextW = Math.round(rect.width);
+            const nextH = Math.round(rect.height);
+            if (nextW <= 0 || nextH <= 0) return;
+            setTableSize((prev) =>
+                Math.abs(prev.w - nextW) > 2 || Math.abs(prev.h - nextH) > 2
+                    ? { w: nextW, h: nextH }
+                    : prev
+            );
+        };
+        measure();
+        const onResize = () => {
+            if (resizeTimer) clearTimeout(resizeTimer);
+            resizeTimer = setTimeout(measure, 120);
+        };
+        window.addEventListener('resize', onResize);
+        let ro: ResizeObserver | null = null;
+        if (typeof ResizeObserver !== 'undefined') {
+            ro = new ResizeObserver(onResize);
+            ro.observe(el);
+        }
+        return () => {
+            if (resizeTimer) clearTimeout(resizeTimer);
+            window.removeEventListener('resize', onResize);
+            ro?.disconnect();
+        };
+    }, []);
 
     useEffect(() => {
         mountedAtRef.current = Date.now();
@@ -237,6 +271,32 @@ const RateTableView: React.FC<RateTableViewProps> = React.memo(({
     }, [rates]);
     const needsTableScroll = goldRates.length + currencyRates.length > 14;
     const priceFontScale = Number((clampPriceFontSize(priceFontSize) / 100).toFixed(3));
+    // Eski Android TV WebView'ları (Chromium 60-104) clamp()/min()/cqw desteklemediği için
+    // alış/satış yazı boyutunu doğrudan ölçülen hücre yüksekliği ve genişliğinden px olarak hesapla.
+    // Sıfır polling: yalnızca ilk açılış ve pencere yeniden boyutlandırmada çalışır.
+    const priceFontSizeCss = useMemo(() => {
+        const visibleAll = [...goldRates, ...currencyRates];
+        const totalVisibleRows = Math.max(1, Math.min(14, visibleAll.length));
+        let maxChars = 5;
+        for (const r of visibleAll) {
+            const bLen = formatDisplayPrice(r.buy).length;
+            const sLen = isEmptySellValue(r.sell) ? 0 : formatDisplayPrice(r.sell).length;
+            if (bLen > maxChars) maxChars = bLen;
+            if (sLen > maxChars) maxChars = sLen;
+        }
+        if (tableSize.w > 0 && tableSize.h > 0) {
+            const headerH = Math.max(24, Math.min(44, tableSize.h * 0.04));
+            const dividerH = goldRates.length > 0 && currencyRates.length > 0 ? 4 : 0;
+            const rowHeightPx = (tableSize.h - headerH - dividerH) / totalVisibleRows;
+            const maxVertPx = Math.max(18, rowHeightPx * 0.94);
+            const priceColInnerW = Math.max(80, tableSize.w * (priceColPct / 100) - 20);
+            const maxHorizPx = priceColInnerW / (maxChars * 0.56);
+            const desiredPx = tableSize.h * 0.056 * priceFontScale * rowScale;
+            return `${Math.floor(Math.max(18, Math.min(desiredPx, maxVertPx, maxHorizPx)))}px`;
+        }
+        const fallbackVh = Number(Math.max(2.6, Math.min(7.2, 5.0 * rowScale * priceFontScale)).toFixed(2));
+        return `${fallbackVh}vh`;
+    }, [goldRates, currencyRates, tableSize.w, tableSize.h, priceColPct, priceFontScale, rowScale]);
 
     return (
         <div ref={tableWrapperRef} className="rate-table-wrapper" style={{
@@ -325,6 +385,7 @@ const RateTableView: React.FC<RateTableViewProps> = React.memo(({
                                     sellFlash={rowFlash?.sell}
                                     fontScale={fontScale}
                                     priceFontScale={priceFontScale}
+                                    priceFontSizeCss={priceFontSizeCss}
                                     rowScale={rowScale}
                                     thickDividerBottom={isThickAyarDivider}
                                 />
@@ -352,6 +413,7 @@ const RateTableView: React.FC<RateTableViewProps> = React.memo(({
                                     sellFlash={rowFlash?.sell}
                                     fontScale={fontScale}
                                     priceFontScale={priceFontScale}
+                                    priceFontSizeCss={priceFontSizeCss}
                                     rowScale={rowScale}
                                 />
                             );
@@ -372,9 +434,10 @@ const RateRow = React.memo<{
     sellFlash?: 'up' | 'down';
     fontScale: number;
     priceFontScale: number;
+    priceFontSizeCss: string;
     rowScale: number;
     thickDividerBottom?: boolean;
-}>(({ rate, rowIndex, buyFlash, sellFlash, fontScale, priceFontScale, rowScale, thickDividerBottom = false }) => {
+}>(({ rate, rowIndex, buyFlash, sellFlash, fontScale, priceFontScale, priceFontSizeCss, rowScale, thickDividerBottom = false }) => {
     const safeName = (rate.name || '').trim();
     const { icon, iconClass } = getCurrencyIcon(safeName);
     const iconCharLen = Array.from(icon).length;
@@ -456,7 +519,7 @@ const RateRow = React.memo<{
                 ['--rt-row-scale' as string]: String(rowScale),
             }} className={`rt-td rt-cell rt-val ${buyFlash ? `flash-${buyFlash}` : ''}`}>
                 <div className="rt-val-box">
-                    <span className="rt-val-text">{formatDisplayPrice(rate.buy)}</span>
+                    <span className="rt-val-text" style={{ fontSize: priceFontSizeCss }}>{formatDisplayPrice(rate.buy)}</span>
                 </div>
             </td>
             <td style={{
@@ -474,7 +537,7 @@ const RateRow = React.memo<{
                 ['--rt-row-scale' as string]: String(rowScale),
             }} className={`rt-td rt-cell rt-cell-last rt-val ${sellFlash ? `flash-${sellFlash}` : ''}`}>
                 <div className="rt-val-box">
-                    <span className="rt-val-text">{hasSell ? formatDisplayPrice(rate.sell) : ''}</span>
+                    <span className="rt-val-text" style={{ fontSize: priceFontSizeCss }}>{hasSell ? formatDisplayPrice(rate.sell) : ''}</span>
                 </div>
             </td>
         </tr>
