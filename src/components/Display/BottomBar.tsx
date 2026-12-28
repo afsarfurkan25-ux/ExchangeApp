@@ -116,12 +116,14 @@ const BottomBarView: React.FC<BottomBarViewProps> = React.memo(({
     // Native Android TV APK zaten kalıcı donanım tam ekran modunda çalışır
     const isNativeTvApk = typeof window !== 'undefined' && Boolean(window.KurmatikAndroidUpdater);
     const barScale = clampBottomBarScale(bottomBarScale ?? displaySettings.bottomBarScale ?? DEFAULT_BOTTOM_BAR_SCALE) / 100;
-    const isCustomBarScale = Math.abs(barScale - 1) > 0.001;
-    const barMinHeight = isCustomBarScale ? `${Math.round(44 * barScale)}px` : 'clamp(36px, 5.4vh, 52px)';
-    const barPadY = isCustomBarScale ? `${Math.round(6 * barScale)}px` : 'clamp(4px, 0.65vh, 8px)';
-    const dividerHeight = isCustomBarScale ? `${Math.round(20 * barScale)}px` : 'clamp(16px, 2.5vh, 24px)';
-    const labelFontSize = isCustomBarScale ? `${Math.round(17 * barScale)}px` : 'clamp(13px, 1.9vh, 20px)';
-    const valFontSize = isCustomBarScale ? `${Math.round(23 * barScale)}px` : 'clamp(16px, 2.65vh, 26px)';
+    // WebView 74 (Google A13 TV) clamp() ve flex gap desteklemediği için alt bantta saf px değerler kullanılır
+    const barMinHeight = `${Math.round(44 * barScale)}px`;
+    const barPadY = `${Math.round(6 * barScale)}px`;
+    const dividerHeight = `${Math.round(20 * barScale)}px`;
+    const labelFontSize = `${Math.round(17 * barScale)}px`;
+    const valFontSize = `${Math.round(23 * barScale)}px`;
+    const itemMarginPx = `${Math.round(Math.min(26, Math.max(8, 16 * barScale)))}px`;
+    const kvGapPx = `${Math.round(Math.min(12, Math.max(5, 8 * barScale)))}px`;
 
     const { staticQuotes, hasScrollingRemainder } = useMemo(() => {
         const visibleTicker = tickerItems.filter((item) => item.isVisible !== false);
@@ -154,10 +156,12 @@ const BottomBarView: React.FC<BottomBarViewProps> = React.memo(({
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            padding: `${barPadY} clamp(12px, 1.4vw, 20px)`,
+            paddingTop: barPadY,
+            paddingBottom: barPadY,
+            paddingLeft: '16px',
+            paddingRight: '16px',
             background: 'linear-gradient(135deg, rgba(16, 23, 42, 0.98), rgba(9, 13, 24, 0.99))',
             borderTop: '1.5px solid rgba(212, 167, 49, 0.34)',
-            gap: 'clamp(10px, 1.3vw, 20px)',
             minHeight: barMinHeight,
         }}>
             {/* Mobil / Dar Ekranda Sağ Paneli Açma Butonu */}
@@ -192,9 +196,10 @@ const BottomBarView: React.FC<BottomBarViewProps> = React.memo(({
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: hasScrollingRemainder ? 'flex-start' : 'space-around',
-                    gap: 'clamp(12px, 1.8vw, 32px)',
                     flex: hasScrollingRemainder ? '0 0 auto' : 1,
                     minWidth: 0,
+                    overflow: 'hidden',
+                    marginRight: '14px',
                 }}
             >
                 {staticQuotes.map((q, idx) => (
@@ -207,6 +212,8 @@ const BottomBarView: React.FC<BottomBarViewProps> = React.memo(({
                                     height: dividerHeight,
                                     background: 'rgba(212, 167, 49, 0.3)',
                                     flexShrink: 0,
+                                    marginLeft: itemMarginPx,
+                                    marginRight: itemMarginPx,
                                 }}
                             />
                         )}
@@ -215,8 +222,8 @@ const BottomBarView: React.FC<BottomBarViewProps> = React.memo(({
                             style={{
                                 display: 'flex',
                                 alignItems: 'center',
-                                gap: 'clamp(6px, 0.75vw, 11px)',
                                 whiteSpace: 'nowrap',
+                                flexShrink: 0,
                             }}
                         >
                             <span className="bottom-bar-label" style={{
@@ -226,6 +233,7 @@ const BottomBarView: React.FC<BottomBarViewProps> = React.memo(({
                                 textTransform: 'uppercase',
                                 letterSpacing: '0.7px',
                                 lineHeight: 1,
+                                marginRight: kvGapPx,
                             }}>
                                 {q.label}
                             </span>

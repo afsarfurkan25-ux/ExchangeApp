@@ -2352,12 +2352,37 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         }
 
         const prevPreferences = memberPreferences;
+        const prevUser = currentUser;
+        const prevMembers = members;
+        const userPanelKey = `userPanelSettings_${currentUser.id}`;
+        let prevUserPanelRaw: string | null = null;
+        try { prevUserPanelRaw = localStorage.getItem(userPanelKey); } catch { /* ignore */ }
+        let prevCurrentUserRaw: string | null = null;
+        try { prevCurrentUserRaw = localStorage.getItem('currentUser'); } catch { /* ignore */ }
+
+        const rollbackLocalPrefs = async () => {
+            setMemberPreferences(prevPreferences);
+            setCurrentUser(prevUser);
+            setMembers(prevMembers);
+            if (prevPreferences) {
+                await offlineCache.saveMemberPrefs(prevUser.id, prevPreferences);
+            } else {
+                try { localStorage.removeItem(`member_prefs_${prevUser.id}`); } catch { /* ignore */ }
+            }
+            try {
+                if (prevUserPanelRaw === null) localStorage.removeItem(userPanelKey);
+                else localStorage.setItem(userPanelKey, prevUserPanelRaw);
+                if (prevCurrentUserRaw === null) localStorage.removeItem('currentUser');
+                else localStorage.setItem('currentUser', prevCurrentUserRaw);
+            } catch { /* ignore */ }
+        };
+
         setMemberPreferences(next);
         await offlineCache.saveMemberPrefs(currentUser.id, next);
 
         // Eski anahtarla uyumluluk (üye ID bazlı izole — ortak kioskta isim çakışmasını önler)
         try {
-            localStorage.setItem(`userPanelSettings_${currentUser.id}`, JSON.stringify({
+            localStorage.setItem(userPanelKey, JSON.stringify({
                 shopName: next.shopName,
                 scrollingText: next.scrollingText,
                 qrUrl: next.qrUrl,
@@ -2401,10 +2426,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 const isNetworkErr = !navigator.onLine || /Failed to fetch|NetworkError|Load failed/i.test(error.message || '');
                 if (!isNetworkErr) {
                     console.error('member_settings RLS/yetki reddi:', error);
-                    setMemberPreferences(prevPreferences);
-                    if (prevPreferences) {
-                        await offlineCache.saveMemberPrefs(currentUser.id, prevPreferences);
-                    }
+                    await rollbackLocalPrefs();
                     const errCode = error.code || 'ERR';
                     return {
                         ok: false,
@@ -2416,10 +2438,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 console.warn('member_settings ağ uyarısı (yerel önbellek aktif):', error.message);
             } else if (!error && navigator.onLine && Array.isArray(upsertedRows) && upsertedRows.length === 0) {
                 console.error('member_settings 0 satır etkilendi (Hayalet/Zombi Oturum RLS engeli)');
-                setMemberPreferences(prevPreferences);
-                if (prevPreferences) {
-                    await offlineCache.saveMemberPrefs(currentUser.id, prevPreferences);
-                }
+                await rollbackLocalPrefs();
                 return {
                     ok: false,
                     error: 'Oturum yetkiniz sona ermiş veya doğrulanamadı. Lütfen çıkış yapıp tekrar giriş yapın.',
@@ -2430,7 +2449,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
         }
 
         return { ok: true };
-    }, [currentUser, memberPreferences, rates]);
+    }, [currentUser, memberPreferences, members, rates]);
 
     // ─── Üyeler Yönetimi (Zorunlu Bcrypt Hash Koruması + ID Tabanlı Güvenli Upsert; Silme YALNIZCA deleteMembers ile yapılır!) ───
     const updateMembers = useCallback(async (newMembers: Member[]): Promise<boolean> => {

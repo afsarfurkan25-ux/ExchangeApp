@@ -299,8 +299,8 @@ function drawKpiCards(ctx: CanvasRenderingContext2D, y: number, input: KarPdfRep
         },
         {
             title: 'KAR MARJI',
-            value: formatPct(input.karMarji),
-            sub: `Gider Payı: ${formatPct(giderOrani)}`,
+            value: input.toplamGelir > 0 ? formatPct(input.karMarji) : '—',
+            sub: input.toplamGelir > 0 ? `Gider Payı: ${formatPct(giderOrani)}` : 'Gelir girilmedi',
             accent: '#6D28D9',
             bg: '#F5F3FF',
             border: '#DDD6FE',
@@ -336,18 +336,32 @@ function drawKpiCards(ctx: CanvasRenderingContext2D, y: number, input: KarPdfRep
 }
 
 export function buildKarPdfBytes(input: KarPdfReportInput): Uint8Array {
-    const canvases: Array<{ canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D }> = [];
+    const jpegPages: Array<{ jpegBytes: Uint8Array; widthPx: number; heightPx: number }> = [];
     let current = createA4Canvas();
-    canvases.push(current);
     let pageNum = 1;
     let y = drawHeader(current.ctx, input, false);
     y = drawKpiCards(current.ctx, y, input);
 
+    const flushCurrentPage = () => {
+        const { canvas, ctx } = current;
+        drawFooter(ctx, pageNum, input.generatedAt);
+        try {
+            jpegPages.push({
+                jpegBytes: dataUrlToBytes(canvas.toDataURL('image/jpeg', 0.92)),
+                widthPx: canvas.width,
+                heightPx: canvas.height,
+            });
+        } finally {
+            // 1 GB RAM'li cihazlarda her sayfanın ~8.7 MB canvas tamponunu anında serbest bırak
+            canvas.width = 0;
+            canvas.height = 0;
+        }
+    };
+
     const startNewPage = () => {
-        drawFooter(current.ctx, pageNum, input.generatedAt);
+        flushCurrentPage();
         pageNum += 1;
         current = createA4Canvas();
-        canvases.push(current);
         y = drawHeader(current.ctx, input, true);
     };
 
@@ -403,7 +417,8 @@ export function buildKarPdfBytes(input: KarPdfReportInput): Uint8Array {
             y += 38;
         };
 
-        ensureSpace(140);
+        // Header (50) + colHead (38) + min 1 row (44) + totalRow (46) = 178px
+        ensureSpace(178);
         drawTableHeader();
 
         if (items.length === 0) {
@@ -559,8 +574,8 @@ export function buildKarPdfBytes(input: KarPdfReportInput): Uint8Array {
     const maxAmt = Math.max(input.toplamGelir, input.toplamGider, Math.abs(input.netKar), 1);
     const ratioBars = [
         { label: `Gelir (%100 baz)`, pctText: formatTL(input.toplamGelir), frac: input.toplamGelir / maxAmt, color: '#059669' },
-        { label: `Gider Oranı (Gider ÷ Gelir)`, pctText: formatPct(giderOrani), frac: input.toplamGider / maxAmt, color: '#DC2626' },
-        { label: `Kar Marjı (${netLabel} ÷ Gelir)`, pctText: formatPct(input.karMarji), frac: Math.max(0, Math.abs(input.netKar) / maxAmt), color: netColor },
+        { label: `Gider Oranı (Gider ÷ Gelir)`, pctText: input.toplamGelir > 0 ? formatPct(giderOrani) : '—', frac: input.toplamGider / maxAmt, color: '#DC2626' },
+        { label: `Kar Marjı (${netLabel} ÷ Gelir)`, pctText: input.toplamGelir > 0 ? formatPct(input.karMarji) : '—', frac: input.netKar > 0 ? input.netKar / maxAmt : 0, color: netColor },
     ];
     ratioBars.forEach((rb, i) => {
         const by = y + 80 + i * 64;
@@ -591,20 +606,16 @@ export function buildKarPdfBytes(input: KarPdfReportInput): Uint8Array {
         : 'Gelir / Gider Karşılama Katsayısı: Gider girilmedi';
     ctx.fillText(ratioSummary, rightColX, y + boxH - 28);
 
-    drawFooter(current.ctx, pageNum, input.generatedAt);
-
-    const jpegPages = canvases.map(({ canvas }) => ({
-        jpegBytes: dataUrlToBytes(canvas.toDataURL('image/jpeg', 0.92)),
-        widthPx: canvas.width,
-        heightPx: canvas.height,
-    }));
+    flushCurrentPage();
     return wrapJpegsInPdf(jpegPages);
 }
 
 export function downloadKarPdfReport(filename: string, input: KarPdfReportInput): void {
     const safeName = filename.toLowerCase().endsWith('.pdf') ? filename : `${filename}.pdf`;
     const pdfBytes = buildKarPdfBytes(input);
-    const buffer = pdfBytes.buffer.slice(pdfBytes.byteOffset, pdfBytes.byteOffset + pdfBytes.byteLength) as ArrayBuffer;
+    const buffer = (pdfBytes.byteOffset === 0 && pdfBytes.byteLength === pdfBytes.buffer.byteLength
+        ? pdfBytes.buffer
+        : pdfBytes.buffer.slice(pdfBytes.byteOffset, pdfBytes.byteOffset + pdfBytes.byteLength)) as ArrayBuffer;
     const blob = new Blob([buffer], { type: 'application/pdf' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -612,7 +623,10 @@ export function downloadKarPdfReport(filename: string, input: KarPdfReportInput)
     link.download = safeName;
     link.style.display = 'none';
     document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    try {
+        link.click();
+    } finally {
+        document.body.removeChild(link);
+        setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    }
 }

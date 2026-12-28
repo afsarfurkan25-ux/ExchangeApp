@@ -32,35 +32,42 @@ export function isDefaultQrUrl(raw: string | null | undefined): boolean {
     return norm === 'https://www.kurmatik.net' || norm === 'https://kurmatik.net' || norm === 'http://www.kurmatik.net' || norm === 'http://kurmatik.net';
 }
 
-export function clampRightPanelWidth(val: unknown): number {
+function toFiniteNumberOrNull(val: unknown): number | null {
+    if (val === null || val === undefined) return null;
+    if (typeof val === 'string' && val.trim() === '') return null;
     const n = Number(val);
-    if (!Number.isFinite(n)) return DEFAULT_RIGHT_PANEL_WIDTH;
+    return Number.isFinite(n) ? n : null;
+}
+
+export function clampRightPanelWidth(val: unknown): number {
+    const n = toFiniteNumberOrNull(val);
+    if (n === null) return DEFAULT_RIGHT_PANEL_WIDTH;
     return Math.min(38, Math.max(15, Math.round(n * 2) / 2));
 }
 
 export function clampProductColWidth(val: unknown): number {
-    const n = Number(val);
-    if (!Number.isFinite(n)) return DEFAULT_PRODUCT_COL_WIDTH;
+    const n = toFiniteNumberOrNull(val);
+    if (n === null) return DEFAULT_PRODUCT_COL_WIDTH;
     return Math.min(55, Math.max(26, Math.round(n * 2) / 2));
 }
 
 export function clampBottomBarScale(val: unknown): number {
-    const n = Number(val);
-    if (!Number.isFinite(n)) return DEFAULT_BOTTOM_BAR_SCALE;
+    const n = toFiniteNumberOrNull(val);
+    if (n === null) return DEFAULT_BOTTOM_BAR_SCALE;
     return Math.min(200, Math.max(70, Math.round(n)));
 }
 
 export const DEFAULT_PRICE_FONT_SIZE = 125;
 
 export function clampDisplayFontSize(val: unknown): number {
-    const n = Number(val);
-    if (!Number.isFinite(n)) return 100;
+    const n = toFiniteNumberOrNull(val);
+    if (n === null) return 100;
     return Math.min(220, Math.max(70, Math.round(n)));
 }
 
 export function clampPriceFontSize(val: unknown): number {
-    const n = Number(val);
-    if (!Number.isFinite(n)) return DEFAULT_PRICE_FONT_SIZE;
+    const n = toFiniteNumberOrNull(val);
+    if (n === null) return DEFAULT_PRICE_FONT_SIZE;
     return Math.min(160, Math.max(70, Math.round(n)));
 }
 

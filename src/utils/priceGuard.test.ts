@@ -240,11 +240,17 @@ describe('Price Guard — Sıfır Hata Matematiksel Fiyat Koruması', () => {
         expect(clampDisplayFontSize(200)).toBe(200);
         expect(clampDisplayFontSize(250)).toBe(220);
         expect(clampDisplayFontSize(105)).toBe(105);
+        expect(clampDisplayFontSize(null)).toBe(100);
+        expect(clampDisplayFontSize('')).toBe(100);
         expect(clampPriceFontSize(undefined)).toBe(DEFAULT_PRICE_FONT_SIZE);
+        expect(clampPriceFontSize(null)).toBe(DEFAULT_PRICE_FONT_SIZE);
+        expect(clampPriceFontSize('')).toBe(DEFAULT_PRICE_FONT_SIZE);
         expect(clampPriceFontSize(40)).toBe(70);
         expect(clampPriceFontSize(220)).toBe(160);
         expect(clampPriceFontSize(145)).toBe(145);
         expect(clampBottomBarScale(undefined)).toBe(DEFAULT_BOTTOM_BAR_SCALE);
+        expect(clampBottomBarScale(null)).toBe(DEFAULT_BOTTOM_BAR_SCALE);
+        expect(clampBottomBarScale('')).toBe(DEFAULT_BOTTOM_BAR_SCALE);
         expect(clampBottomBarScale(50)).toBe(70);
         expect(clampBottomBarScale(250)).toBe(200);
         expect(clampBottomBarScale(135)).toBe(135);

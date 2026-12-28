@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { supabase } from '../../supabaseClient';
+import { safeDisposeRealtimeChannel } from '../../utils/tvBlackbox';
 
 const BANNER_RELOAD_GUARD_KEY = 'kurmatik_banner_ota_ver';
 
@@ -29,11 +30,12 @@ const PublicReleaseBanner: React.FC = () => {
     const androidResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     const isAndroid = typeof window !== 'undefined' && Boolean(window.KurmatikAndroidUpdater);
-    const hasAndroidWebOta = isAndroid && typeof window.KurmatikAndroidUpdater?.checkAndApplyWebBundleNow === 'function';
     const isElectron = typeof window !== 'undefined' && Boolean(window.electronAPI);
     const hasElectronWebOta = isElectron && typeof window.electronAPI?.applyPendingWebUpdate === 'function';
 
     useEffect(() => {
+        // Android TV'de Supabase REST + Realtime kanalı hiç açılmaz (1 GB RAM koruması).
+        if (isAndroid) return;
         activeRef.current = true;
         const fetchPublicVersion = async () => {
             try {
@@ -71,9 +73,9 @@ const PublicReleaseBanner: React.FC = () => {
                 clearTimeout(androidResetTimerRef.current);
                 androidResetTimerRef.current = null;
             }
-            void supabase.removeChannel(channel);
+            void safeDisposeRealtimeChannel(supabase, channel, 'public-release-watch');
         };
-    }, []);
+    }, [isAndroid]);
 
     // Android TV'de "Yeni sürüm yayında / İndir" uyarısı gösterilmez;
     // paket arka odada sessizce iner ve uygulamadan çıkıp girince eski görüntüyü bozmadan devreye girer.
@@ -91,20 +93,6 @@ const PublicReleaseBanner: React.FC = () => {
         clickLockRef.current = true;
 
         try {
-            if (hasAndroidWebOta && window.KurmatikAndroidUpdater?.checkAndApplyWebBundleNow) {
-                setIsApplying(true);
-                setHintMsg('Yeni sürüm indiriliyor ve doğrulanıyor…');
-                window.KurmatikAndroidUpdater.checkAndApplyWebBundleNow();
-                if (androidResetTimerRef.current) clearTimeout(androidResetTimerRef.current);
-                androidResetTimerRef.current = setTimeout(() => {
-                    androidResetTimerRef.current = null;
-                    clickLockRef.current = false;
-                    if (activeRef.current) {
-                        setIsApplying(false);
-                    }
-                }, 8000);
-                return;
-            }
             if (hasElectronWebOta && window.electronAPI?.checkWebBundleNow && window.electronAPI?.applyPendingWebUpdate) {
                 setIsApplying(true);
                 setHintMsg('Yeni sürüm indiriliyor ve uygulanıyor…');
@@ -121,7 +109,7 @@ const PublicReleaseBanner: React.FC = () => {
                     if (status?.activeVersion === publicVersion) {
                         return;
                     }
-                    setHintMsg('Güncelleme arka planda hazırlanıyor; birkaç saniye içinde otomatik yenilenir.');
+                    setHintMsg('Güncelleme arka planda hazırlanıyor; uygulamayı kapatıp açtığınızda otomatik uygulanır.');
                 } catch {
                     if (activeRef.current) {
                         setHintMsg('Güncelleme indirilemedi; internet bağlantısını kontrol edin.');

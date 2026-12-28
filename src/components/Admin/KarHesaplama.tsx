@@ -116,8 +116,9 @@ function BarChart({ gelir, gider, kar }: { gelir: number; gider: number; kar: nu
 const KarHesaplama: React.FC = () => {
     const { currentUser } = useExchange();
     const userScope = currentUser?.id || 'guest';
-    const [dateFrom, setDateFrom] = useState(() => new Date().toISOString().slice(0, 10));
-    const [dateTo, setDateTo] = useState(() => new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
+    const turkeyTodayIso = () => new Date(Date.now() + 3 * 3600_000).toISOString().slice(0, 10);
+    const [dateFrom, setDateFrom] = useState(turkeyTodayIso);
+    const [dateTo, setDateTo] = useState(() => new Date(Date.now() + 3 * 3600_000 + 7 * 86400000).toISOString().slice(0, 10));
     const [periyor, setPeriyor] = useState('Günlük');
     const [savedFlash, setSavedFlash] = useState(false);
 
@@ -176,17 +177,17 @@ const KarHesaplama: React.FC = () => {
 
     const handlePeriodChange = useCallback((period: string) => {
         setPeriyor(period);
-        const now = new Date();
-        const todayIso = now.toISOString().slice(0, 10);
+        const nowTrMs = Date.now() + 3 * 3600_000;
+        const todayIso = new Date(nowTrMs).toISOString().slice(0, 10);
         if (period === 'Günlük') {
             setDateFrom(todayIso);
             setDateTo(todayIso);
         } else if (period === 'Haftalık') {
             setDateFrom(todayIso);
-            setDateTo(new Date(now.getTime() + 7 * 86400000).toISOString().slice(0, 10));
+            setDateTo(new Date(nowTrMs + 7 * 86400000).toISOString().slice(0, 10));
         } else if (period === 'Aylık') {
             setDateFrom(todayIso);
-            setDateTo(new Date(now.getTime() + 30 * 86400000).toISOString().slice(0, 10));
+            setDateTo(new Date(nowTrMs + 30 * 86400000).toISOString().slice(0, 10));
         }
     }, []);
 
@@ -214,6 +215,10 @@ const KarHesaplama: React.FC = () => {
     }
 
     function exportCSV(only?: 'gelir' | 'gider') {
+        if (typeof window !== 'undefined' && window.KurmatikAndroidUpdater) {
+            alert('Android TV uygulamasında dosya indirme desteklenmiyor. CSV / PDF raporu için Web veya PC uygulamasını kullanın.');
+            return;
+        }
         const rows = ['Tür,Kalem Adı,Kategori,Tutar'];
         if (only !== 'gider') gelirler.forEach(g => rows.push(`Gelir,${escapeCsvCell(g.ad)},${escapeCsvCell(g.kategori)},${g.tutar}`));
         if (only !== 'gelir') giderler.forEach(g => rows.push(`Gider,${escapeCsvCell(g.ad)},${escapeCsvCell(g.kategori)},${g.tutar}`));
@@ -221,39 +226,53 @@ const KarHesaplama: React.FC = () => {
             rows.push('', `,,Toplam Gelir,${toplamGelir}`, `,,Toplam Gider,${toplamGider}`,
                 `,,Net Kar,${netKar}`, `,,Kar Marjı,%${karMarji.toFixed(2)}`);
         }
-        const todayStr = new Date().toISOString().slice(0, 10);
+        const todayStr = turkeyTodayIso();
         const blobUrl = URL.createObjectURL(new Blob(['\uFEFF' + rows.join('\n')], { type: 'text/csv;charset=utf-8;' }));
-        const a = Object.assign(document.createElement('a'), {
-            href: blobUrl,
-            download: `kurmatik-kar-${todayStr}.csv`,
-        });
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = `kurmatik-kar-${todayStr}.csv`;
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        try {
+            a.click();
+        } finally {
+            document.body.removeChild(a);
+            setTimeout(() => URL.revokeObjectURL(blobUrl), 10_000);
+        }
     }
 
     function exportPDF() {
-        const now = new Date();
-        const todayStr = now.toISOString().slice(0, 10);
-        const generatedAt = now.toLocaleString('tr-TR', {
-            day: '2-digit',
-            month: '2-digit',
-            year: 'numeric',
-            hour: '2-digit',
-            minute: '2-digit',
-        });
-        downloadKarPdfReport(`kurmatik-kar-raporu-${todayStr}.pdf`, {
-            shopName: currentUser?.shopName || currentUser?.name || 'Kurmatik Exchange',
-            periodLabel: periyor,
-            dateFrom,
-            dateTo,
-            generatedAt,
-            gelirler,
-            giderler,
-            toplamGelir,
-            toplamGider,
-            netKar,
-            karMarji,
-        });
+        if (typeof window !== 'undefined' && window.KurmatikAndroidUpdater) {
+            alert('Android TV uygulamasında dosya indirme desteklenmiyor. PDF raporu için Web veya PC uygulamasını kullanın.');
+            return;
+        }
+        try {
+            const now = new Date();
+            const todayStr = turkeyTodayIso();
+            const generatedAt = now.toLocaleString('tr-TR', {
+                day: '2-digit',
+                month: '2-digit',
+                year: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit',
+            });
+            downloadKarPdfReport(`kurmatik-kar-raporu-${todayStr}.pdf`, {
+                shopName: currentUser?.shopName || currentUser?.name || 'Kurmatik Exchange',
+                periodLabel: periyor,
+                dateFrom,
+                dateTo,
+                generatedAt,
+                gelirler,
+                giderler,
+                toplamGelir,
+                toplamGider,
+                netKar,
+                karMarji,
+            });
+        } catch (err) {
+            console.error('PDF rapor oluşturma hatası:', err);
+            alert('PDF raporu oluşturulamadı. Lütfen Web veya PC uygulamasında tekrar deneyin.');
+        }
     }
 
     // ── Shared styles ─────────────────────────────────────────────────────────
@@ -396,10 +415,10 @@ const KarHesaplama: React.FC = () => {
                 </div>
                 {/* Net Kar */}
                 <div style={{ background: 'linear-gradient(135deg,rgba(212,175,55,0.25) 0%,rgba(212,175,55,0.08) 100%)', border: '1px solid rgba(212,175,55,0.3)', borderRadius: '14px', padding: '20px 20px 16px', position: 'relative', overflow: 'hidden' }}>
-                    <span className="kh-stat-badge" style={{ background: 'rgba(212,175,55,0.25)', color: '#D4AF37' }}>NET KAR</span>
+                    <span className="kh-stat-badge" style={{ background: 'rgba(212,175,55,0.25)', color: netKar >= 0 ? '#D4AF37' : '#ef4444' }}>{netKar >= 0 ? 'NET KAR' : 'NET ZARAR'}</span>
                     <div style={{ fontSize: '20px', marginBottom: '10px' }}>✨</div>
-                    <div style={{ fontSize: '28px', fontWeight: 700, color: '#D4AF37', lineHeight: 1.1 }}>{paraShort(netKar)}</div>
-                    <div style={{ fontSize: '11px', color: 'rgba(212,175,55,0.6)', marginTop: '4px', textTransform: 'uppercase', letterSpacing: '0.8px' }}>Net Kar</div>
+                    <div style={{ fontSize: '28px', fontWeight: 700, color: netKar >= 0 ? '#D4AF37' : '#ef4444', lineHeight: 1.1 }}>{paraShort(netKar)}</div>
+                    <div style={{ fontSize: '11px', color: netKar >= 0 ? 'rgba(212,175,55,0.6)' : 'rgba(239,68,68,0.65)', marginTop: '4px', textTransform: 'uppercase', letterSpacing: '0.8px' }}>{netKar >= 0 ? 'Net Kar' : 'Net Zarar'}</div>
                     <div style={{ height: '3px', width: `${Math.max(0, Math.min(100, karMarji))}%`, background: 'rgba(212,175,55,0.45)', borderRadius: '2px', marginTop: '14px', transition: 'width 0.5s' }}></div>
                 </div>
                 {/* Kar Marjı */}

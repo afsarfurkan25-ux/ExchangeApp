@@ -325,13 +325,14 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
 
                 // Ekrandaki 500 satır limitine takılmamak için Supabase'den doğrudan seçilen tarih aralığını çek
                 let fetchedRows: HistoryLog[] = [];
-                try {
-                    let offset = 0;
-                    while (offset < EXCEL_MAX_ROWS) {
+                let pageOffset = 0;
+                while (pageOffset < EXCEL_MAX_ROWS) {
+                    try {
                         let query = supabase
                             .from('history_logs')
                             .select('*')
-                            .order('created_at', { ascending: false });
+                            .order('created_at', { ascending: false })
+                            .order('id', { ascending: false });
 
                         if (exportStartMs !== null) {
                             query = query.gte('created_at', new Date(exportStartMs).toISOString());
@@ -348,17 +349,27 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                             query = query.eq('source', sourceFilter);
                         }
 
-                        const { data, error } = await query.range(offset, offset + EXCEL_PAGE_SIZE - 1);
+                        const { data, error } = await query.range(pageOffset, pageOffset + EXCEL_PAGE_SIZE - 1);
                         if (error) throw error;
                         const batch = (data ?? []) as HistoryLog[];
                         fetchedRows = fetchedRows.concat(batch);
                         if (batch.length < EXCEL_PAGE_SIZE) break;
-                        offset += EXCEL_PAGE_SIZE;
-                        if (offset >= EXCEL_MAX_ROWS) truncated = true;
+                        pageOffset += EXCEL_PAGE_SIZE;
+                        if (pageOffset >= EXCEL_MAX_ROWS) {
+                            // 5001. satırın gerçekten var olup olmadığını kontrol et (off-by-one uyarı hatasını önle)
+                            const { data: extraRow } = await query.range(EXCEL_MAX_ROWS, EXCEL_MAX_ROWS);
+                            if (Array.isArray(extraRow) && extraRow.length > 0) {
+                                truncated = true;
+                            }
+                            break;
+                        }
+                    } catch {
+                        usedFallback = true;
+                        if (fetchedRows.length === 0) {
+                            fetchedRows = historyLogs;
+                        }
+                        break;
                     }
-                } catch {
-                    usedFallback = true;
-                    fetchedRows = historyLogs;
                 }
 
                 const searchNorm = search.trim().toLocaleLowerCase('tr-TR');
@@ -451,6 +462,13 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                     diffSellCell,
                 ];
             });
+
+            if (typeof window !== 'undefined' && window.KurmatikAndroidUpdater) {
+                if (mountedRef.current) {
+                    setExportMsg({ kind: 'warn', text: 'Android TV uygulamasında dosya indirme desteklenmiyor. Excel çıktısı için Web veya PC uygulamasını kullanın.' });
+                }
+                return;
+            }
 
             const filename = `kurmatik-gecmis-${fileTag}.xlsx`;
             downloadXlsxFile(

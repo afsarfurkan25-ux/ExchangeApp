@@ -992,6 +992,24 @@ ALTER TABLE public.rates ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.ticker_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.live_rates ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.members ENABLE ROW LEVEL SECURITY;
+-- Mevcut veritabanlarında eski 70..160 CHECK kısıtını 70..220 olarak güncelle (idempotent)
+DO $$
+DECLARE r RECORD;
+BEGIN
+    FOR r IN
+        SELECT conname
+        FROM pg_constraint
+        WHERE conrelid = 'public.member_settings'::regclass
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%display_font_size%'
+    LOOP
+        EXECUTE format('ALTER TABLE public.member_settings DROP CONSTRAINT %I', r.conname);
+    END LOOP;
+    ALTER TABLE public.member_settings
+        ADD CONSTRAINT member_settings_display_font_size_check
+        CHECK (display_font_size BETWEEN 70 AND 220);
+END $$;
+
 ALTER TABLE public.member_settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.history_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.user_sessions ENABLE ROW LEVEL SECURITY;

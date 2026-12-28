@@ -207,6 +207,12 @@ public class TvWebBundleUpdater {
                 activeConfirmed = true;
                 activeBootAttempts = 0;
             }
+            prevSlot = SLOT_BUNDLED;
+            prevVersion = "";
+            prevSha256 = "";
+            pendingSlot = "";
+            pendingVersion = "";
+            pendingSha256 = "";
             return "ROLLED_BACK:" + badSlot + "->" + activeSlot + "(" + reason + ")";
         }
     }
@@ -216,11 +222,14 @@ public class TvWebBundleUpdater {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final AtomicBoolean checkRunning = new AtomicBoolean(false);
     private final Object stateLock = new Object();
+    private volatile boolean initialCheckScheduled = false;
+    private volatile boolean initialCheckTriggered = false;
 
     private final Runnable periodicCheckRunnable = new Runnable() {
         @Override
         public void run() {
             if (activity.isFinishing() || activity.isDestroyed()) return;
+            initialCheckTriggered = true;
             checkRemoteManifestAsync();
             mainHandler.postDelayed(this, PERIODIC_CHECK_INTERVAL_MS);
         }
@@ -396,6 +405,8 @@ public class TvWebBundleUpdater {
     }
 
     public void scheduleBackgroundChecks() {
+        initialCheckScheduled = true;
+        initialCheckTriggered = false;
         mainHandler.removeCallbacks(periodicCheckRunnable);
         mainHandler.postDelayed(periodicCheckRunnable, INITIAL_CHECK_DELAY_MS);
     }
@@ -406,7 +417,10 @@ public class TvWebBundleUpdater {
 
     public void resumeBackgroundChecks() {
         mainHandler.removeCallbacks(periodicCheckRunnable);
-        mainHandler.postDelayed(periodicCheckRunnable, PERIODIC_CHECK_INTERVAL_MS);
+        long delayMs = (initialCheckScheduled && !initialCheckTriggered)
+                ? INITIAL_CHECK_DELAY_MS
+                : PERIODIC_CHECK_INTERVAL_MS;
+        mainHandler.postDelayed(periodicCheckRunnable, delayMs);
     }
 
     public void checkRemoteManifestAsync() {
@@ -530,6 +544,17 @@ public class TvWebBundleUpdater {
         RemoteAction action;
         synchronized (stateLock) {
             SlotState s = loadStateLocked();
+            if (s.isUsingOtaSlot() && !s.activeConfirmed) {
+                Log.i(TAG, "Aktif OTA odası (" + s.activeSlot + ") henüz onaylanmadığı için yeni Web OTA kontrolü ertelendi.");
+                return;
+            }
+            if (SLOT_BUNDLED.equals(s.activeSlot)) {
+                String localApkVersion = getLocalApkVersionName();
+                if (!localApkVersion.isEmpty() && compareSemver(remoteVersion, localApkVersion) <= 0) {
+                    Log.i(TAG, "Yerleşik APK sürümü (v" + localApkVersion + ") uzak pakete eşit veya daha yeni (v" + remoteVersion + "); Web OTA indirimi atlandı.");
+                    return;
+                }
+            }
             targetSlot = chooseInactiveSlot(s.activeSlot);
             String inactiveSha = isValidSlotDirectory(getSlotDir(targetSlot))
                     ? readSlotSidecarSha(getSlotDir(targetSlot))
@@ -554,10 +579,6 @@ public class TvWebBundleUpdater {
                 } else {
                     Log.i(TAG, "Yedek oda (" + targetSlot + ") güncel v" + remoteVersion + " ile hazır; bir sonraki açılışta devreye girecek.");
                 }
-                return;
-            }
-            if (SLOT_BUNDLED.equals(s.activeSlot) && remoteVersion.equals(getLocalApkVersionName())) {
-                Log.i(TAG, "Yerleşik APK sürümü zaten v" + remoteVersion + "; gereksiz Web OTA indirimi atlandı.");
                 return;
             }
         }
@@ -654,6 +675,38 @@ public class TvWebBundleUpdater {
     }
 
     // ─── Saf JVM Birim Testi Yardımcıları ───────────────────────────────────
+
+    static int compareSemver(String a, String b) {
+        String ca = normalizeSemverCore(a);
+        String cb = normalizeSemverCore(b);
+        if (ca.isEmpty() || cb.isEmpty()) return 1;
+        if (ca.equalsIgnoreCase(cb)) return 0;
+        if (!ca.matches("^\\d+(\\.\\d+)*$") || !cb.matches("^\\d+(\\.\\d+)*$")) {
+            return 1;
+        }
+        String[] pa = ca.split("\\.");
+        String[] pb = cb.split("\\.");
+        int len = Math.max(pa.length, pb.length);
+        for (int i = 0; i < len; i++) {
+            int va = i < pa.length ? Integer.parseInt(pa[i]) : 0;
+            int vb = i < pb.length ? Integer.parseInt(pb[i]) : 0;
+            if (va != vb) return Integer.compare(va, vb);
+        }
+        return 0;
+    }
+
+    private static String normalizeSemverCore(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.startsWith("v") || s.startsWith("V")) {
+            s = s.substring(1).trim();
+        }
+        int dash = s.indexOf('-');
+        if (dash >= 0) s = s.substring(0, dash);
+        int plus = s.indexOf('+');
+        if (plus >= 0) s = s.substring(0, plus);
+        return s.trim();
+    }
 
     static String chooseInactiveSlot(String activeSlot) {
         return SLOT_GREEN.equals(activeSlot) ? SLOT_BLUE : SLOT_GREEN;

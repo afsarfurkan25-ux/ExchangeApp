@@ -317,7 +317,9 @@ export function downloadXlsxFile(
 ): void {
     const safeName = filename.toLowerCase().endsWith('.xlsx') ? filename : `${filename}.xlsx`;
     const bytes = buildXlsxBytes(sheetName, headers, rows, columnWidths);
-    const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+    const buffer = (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+        ? bytes.buffer
+        : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)) as ArrayBuffer;
     const blob = new Blob([buffer], {
         type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     });
@@ -327,7 +329,10 @@ export function downloadXlsxFile(
     link.download = safeName;
     link.style.display = 'none';
     document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    try {
+        link.click();
+    } finally {
+        document.body.removeChild(link);
+        setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    }
 }

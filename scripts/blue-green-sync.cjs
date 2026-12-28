@@ -199,6 +199,8 @@ async function tick() {
     const activeVersion = String(state?.slots?.[activeSlot]?.version || '').trim();
     const activeManifest = activeSlot ? readJsonSafe(path.join(WEB_ROOT, 'indir', `web-manifest-${activeSlot}.json`)) : null;
     const activeSha = String(activeManifest?.sha256 || '').trim().toLowerCase();
+    // web-pc-live özel kanalı açıksa bile app_releases'te yeni bir sürüm/slot
+    // yayınlandığında switchScript devreye girer; mevcut aynı sürümde ise geri çevrilmez.
     if (activeSlot === check.slot && activeVersion === check.version && (!activeSha || activeSha === check.sha256)) {
         lastFailureKey = '';
         return;
