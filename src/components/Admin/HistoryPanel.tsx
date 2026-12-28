@@ -1,6 +1,8 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import type { HistoryLog } from '../../context/ExchangeContext';
+import { supabase } from '../../supabaseClient';
 import { parseTurkishPrice, splitTickerBuySellValue } from '../../utils/priceGuard';
+import { downloadXlsxFile, type XlsxCellValue } from '../../utils/xlsxExport';
 import './History.css';
 
 export type HistoryPeriod = 'daily' | 'weekly' | 'monthly' | 'all';
@@ -49,6 +51,38 @@ function getTurkeyStartOfTodayEpoch(referenceMs: number): number {
     return trMidnightUtc - TURKEY_OFFSET_MS;
 }
 
+function parseTurkeyDateBoundary(dateKey: string, endOfDay: boolean): number | null {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
+    if (!m) return null;
+    const y = Number(m[1]);
+    const mo = Number(m[2]) - 1;
+    const d = Number(m[3]);
+    const utcMs = endOfDay
+        ? Date.UTC(y, mo, d, 23, 59, 59, 999)
+        : Date.UTC(y, mo, d, 0, 0, 0, 0);
+    return utcMs - TURKEY_OFFSET_MS;
+}
+
+function getSourcePlainLabel(source?: string): string {
+    if (source === 'toplu') return 'Toplu Güncelleme';
+    if (source === 'api_otomatik') return 'Canlı API';
+    return 'Manuel Güncelleme';
+}
+
+function getGroupPlainLabel(log: HistoryLog): string {
+    if (log.item_type === 'ticker') return 'Alt Bant';
+    if (log.item_group === 'altin') return 'Altın';
+    if (log.item_group === 'doviz') return 'Döviz';
+    return 'Gümüş';
+}
+
+function roundDiff2(diff: number): number {
+    return Math.round(diff * 100) / 100;
+}
+
+const EXCEL_PAGE_SIZE = 1000;
+const EXCEL_MAX_ROWS = 5000;
+
 function getBatchKey(log: HistoryLog, fallbackIdx = 0): string {
     return log.batch_id || (log.created_at ? log.created_at.substring(0, 19) : String(fallbackIdx));
 }
@@ -66,7 +100,8 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
     onRefresh,
 }) => {
     const [period, setPeriod] = useState<HistoryPeriod>('daily');
-    const [customDate, setCustomDate] = useState<string>('');
+    const [startDate, setStartDate] = useState<string>('');
+    const [endDate, setEndDate] = useState<string>('');
     const [search, setSearch] = useState<string>('');
     const [typeFilter, setTypeFilter] = useState<string>('');
     const [sourceFilter, setSourceFilter] = useState<string>('');
@@ -78,11 +113,56 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
     const [prevTopBatchId, setPrevTopBatchId] = useState<string | null>(() =>
         historyLogs[0] ? getBatchKey(historyLogs[0], 0) : null
     );
+    const [isExporting, setIsExporting] = useState<boolean>(false);
+    const [exportMsg, setExportMsg] = useState<{ kind: 'ok' | 'warn' | 'err'; text: string } | null>(null);
+    const [selectedLogIds, setSelectedLogIds] = useState<Set<string>>(() => new Set());
+    const exportInFlightRef = useRef(false);
+    const mountedRef = useRef(true);
+
+    const toggleLogSelection = (id: string) => {
+        setSelectedLogIds((prev) => {
+            const next = new Set(prev);
+            if (next.has(id)) next.delete(id);
+            else next.add(id);
+            return next;
+        });
+        setExportMsg(null);
+    };
+
+    const toggleGroupSelection = (group: HistoryLog[]) => {
+        setSelectedLogIds((prev) => {
+            const next = new Set(prev);
+            const allSelected = group.length > 0 && group.every((item) => next.has(item.id));
+            if (allSelected) {
+                group.forEach((item) => next.delete(item.id));
+            } else {
+                group.forEach((item) => next.add(item.id));
+            }
+            return next;
+        });
+        setExportMsg(null);
+    };
+
+    const validSelectedRows = useMemo(
+        () => historyLogs.filter((log) => selectedLogIds.has(log.id)),
+        [historyLogs, selectedLogIds]
+    );
+    const selectedCount = validSelectedRows.length;
+
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+        };
+    }, []);
 
     useEffect(() => {
         const timer = setInterval(() => setClockRefMs(Date.now()), 60_000);
         return () => clearInterval(timer);
     }, []);
+
+    const hasCustomRange = Boolean(startDate || endDate);
+    const isInvalidRange = Boolean(startDate && endDate && startDate > endDate);
 
     // Yeni bir anlık güncelleme geldiğinde en üstteki grubu otomatik vurgula ve 1. sayfada göster
     const currentTopBatchId = historyLogs[0] ? getBatchKey(historyLogs[0], 0) : null;
@@ -95,7 +175,7 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
     }
 
     // Tüm kayıtları tek geçişte grupla ve zaman eşiklerini hesapla
-    const { allGroups, periodCounts, filteredGroups, totalFilteredItems } = useMemo(() => {
+    const { allGroups, periodCounts, filteredGroups, totalFilteredItems, refTodayStartMs } = useMemo(() => {
         const latestLogMs = historyLogs[0] ? Date.parse(historyLogs[0].created_at) : NaN;
         const refNowMs = Number.isFinite(latestLogMs) && latestLogMs > 0
             ? Math.max(latestLogMs, clockRefMs)
@@ -104,6 +184,8 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
         const todayStartMs = getTurkeyStartOfTodayEpoch(refNowMs);
         const weekStartMs = todayStartMs - 6 * DAY_MS;   // Son 7 gün (bugün dahil)
         const monthStartMs = todayStartMs - 29 * DAY_MS; // Son 30 gün (bugün dahil)
+        const rangeStartMs = startDate ? parseTurkeyDateBoundary(startDate, false) : null;
+        const rangeEndMs = endDate ? parseTurkeyDateBoundary(endDate, true) : null;
 
         // Önce arama, tür ve kaynak filtrelerini uygula ki sekme sayaçları (Günlük/Haftalık/Aylık) gerçek eşleşmeyi göstersin
         const searchNorm = search.trim().toLocaleLowerCase('tr-TR');
@@ -157,10 +239,14 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
         const periodFiltered = sortedAllGroups.filter((grp) => {
             const first = grp[0];
             if (!first) return false;
-            if (customDate) {
-                return toTurkeyDateKey(first.created_at) === customDate;
-            }
             const ts = Date.parse(first.created_at);
+            if (hasCustomRange) {
+                if (isInvalidRange) return false;
+                if (!Number.isFinite(ts)) return false;
+                if (rangeStartMs !== null && ts < rangeStartMs) return false;
+                if (rangeEndMs !== null && ts > rangeEndMs) return false;
+                return true;
+            }
             if (!Number.isFinite(ts)) return period === 'all';
             if (period === 'daily') return ts >= todayStartMs;
             if (period === 'weekly') return ts >= weekStartMs;
@@ -181,8 +267,221 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
             },
             filteredGroups: periodFiltered,
             totalFilteredItems: itemTotal,
+            refTodayStartMs: todayStartMs,
         };
-    }, [historyLogs, search, typeFilter, sourceFilter, period, customDate, clockRefMs]);
+    }, [historyLogs, search, typeFilter, sourceFilter, period, startDate, endDate, hasCustomRange, isInvalidRange, clockRefMs]);
+
+    const handleExportExcel = async () => {
+        if (exportInFlightRef.current) return;
+        const usingManualSelection = validSelectedRows.length > 0;
+        if (!usingManualSelection && isInvalidRange) {
+            setExportMsg({ kind: 'err', text: 'Başlangıç tarihi bitiş tarihinden büyük olamaz.' });
+            return;
+        }
+
+        exportInFlightRef.current = true;
+        setIsExporting(true);
+        setExportMsg(null);
+
+        try {
+            let finalRows: HistoryLog[] = [];
+            let fileTag: string = period;
+            let usedFallback = false;
+            let truncated = false;
+
+            if (usingManualSelection) {
+                finalRows = [...validSelectedRows].sort(
+                    (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)
+                );
+                fileTag = `secili-${finalRows.length}-kayit-${toTurkeyDateKey(Date.now())}`;
+            } else {
+                let exportStartMs: number | null = null;
+                let exportEndMs: number | null = null;
+
+                if (hasCustomRange) {
+                    exportStartMs = startDate ? parseTurkeyDateBoundary(startDate, false) : null;
+                    exportEndMs = endDate ? parseTurkeyDateBoundary(endDate, true) : null;
+                    if (startDate && endDate) fileTag = `${startDate}_${endDate}`;
+                    else if (startDate) fileTag = `${startDate}_sonrasi`;
+                    else if (endDate) fileTag = `${endDate}_oncesi`;
+                } else {
+                    const todayKey = toTurkeyDateKey(refTodayStartMs);
+                    if (period === 'daily') {
+                        exportStartMs = refTodayStartMs;
+                        exportEndMs = refTodayStartMs + DAY_MS - 1;
+                        fileTag = `gunluk-${todayKey}`;
+                    } else if (period === 'weekly') {
+                        exportStartMs = refTodayStartMs - 6 * DAY_MS;
+                        exportEndMs = refTodayStartMs + DAY_MS - 1;
+                        fileTag = `haftalik-${toTurkeyDateKey(exportStartMs)}_${todayKey}`;
+                    } else if (period === 'monthly') {
+                        exportStartMs = refTodayStartMs - 29 * DAY_MS;
+                        exportEndMs = refTodayStartMs + DAY_MS - 1;
+                        fileTag = `aylik-${toTurkeyDateKey(exportStartMs)}_${todayKey}`;
+                    } else {
+                        fileTag = `tumu-${todayKey}`;
+                    }
+                }
+
+                // Ekrandaki 500 satır limitine takılmamak için Supabase'den doğrudan seçilen tarih aralığını çek
+                let fetchedRows: HistoryLog[] = [];
+                try {
+                    let offset = 0;
+                    while (offset < EXCEL_MAX_ROWS) {
+                        let query = supabase
+                            .from('history_logs')
+                            .select('*')
+                            .order('created_at', { ascending: false });
+
+                        if (exportStartMs !== null) {
+                            query = query.gte('created_at', new Date(exportStartMs).toISOString());
+                        }
+                        if (exportEndMs !== null) {
+                            query = query.lte('created_at', new Date(exportEndMs).toISOString());
+                        }
+                        if (typeFilter === 'ticker') {
+                            query = query.eq('item_type', 'ticker');
+                        } else if (typeFilter) {
+                            query = query.eq('item_group', typeFilter);
+                        }
+                        if (sourceFilter) {
+                            query = query.eq('source', sourceFilter);
+                        }
+
+                        const { data, error } = await query.range(offset, offset + EXCEL_PAGE_SIZE - 1);
+                        if (error) throw error;
+                        const batch = (data ?? []) as HistoryLog[];
+                        fetchedRows = fetchedRows.concat(batch);
+                        if (batch.length < EXCEL_PAGE_SIZE) break;
+                        offset += EXCEL_PAGE_SIZE;
+                        if (offset >= EXCEL_MAX_ROWS) truncated = true;
+                    }
+                } catch {
+                    usedFallback = true;
+                    fetchedRows = historyLogs;
+                }
+
+                const searchNorm = search.trim().toLocaleLowerCase('tr-TR');
+                finalRows = fetchedRows.filter((log) => {
+                    const ts = Date.parse(log.created_at);
+                    if (exportStartMs !== null && (!Number.isFinite(ts) || ts < exportStartMs)) return false;
+                    if (exportEndMs !== null && (!Number.isFinite(ts) || ts > exportEndMs)) return false;
+                    if (searchNorm) {
+                        const nameMatch = (log.item_name || '').toLocaleLowerCase('tr-TR').includes(searchNorm);
+                        const userMatch = (log.user_name || '').toLocaleLowerCase('tr-TR').includes(searchNorm);
+                        if (!nameMatch && !userMatch) return false;
+                    }
+                    if (typeFilter) {
+                        if (typeFilter === 'ticker') {
+                            if (log.item_type !== 'ticker') return false;
+                        } else if (log.item_group !== typeFilter) {
+                            return false;
+                        }
+                    }
+                    if (sourceFilter && log.source !== sourceFilter) return false;
+                    return true;
+                });
+            }
+
+            if (finalRows.length === 0) {
+                if (mountedRef.current) {
+                    setExportMsg({ kind: 'warn', text: 'Seçilen tarih aralığında dışa aktarılacak kayıt bulunamadı.' });
+                }
+                return;
+            }
+
+            const headers = [
+                'Tarih',
+                'Saat',
+                'Paket No',
+                'Kaynak',
+                'Güncelleyen',
+                'Ürün Adı',
+                'Tür',
+                'Eski Alış',
+                'Eski Satış',
+                'Yeni Alış',
+                'Yeni Satış',
+                'Fark (Alış)',
+                'Fark (Satış)',
+            ];
+
+            const sheetRows: XlsxCellValue[][] = finalRows.map((item, idx) => {
+                const { dateStr, timeStr } = formatTurkeyDateTime(item.created_at);
+                const isTicker = item.item_type === 'ticker';
+                const oldPrimaryRaw = isTicker ? splitTickerBuySellValue(item.old_buy).buy : item.old_buy;
+                const newPrimaryRaw = isTicker ? splitTickerBuySellValue(item.new_buy).buy : item.new_buy;
+                const oldBuyNum = parseTurkishPrice(oldPrimaryRaw);
+                const newBuyNum = parseTurkishPrice(newPrimaryRaw);
+                const oldSellNum = isTicker ? null : parseTurkishPrice(item.old_sell);
+                const newSellNum = isTicker ? null : parseTurkishPrice(item.new_sell);
+
+                const oldBuyCell: XlsxCellValue = isTicker
+                    ? (item.old_buy || '')
+                    : (oldBuyNum !== null ? oldBuyNum : (item.old_buy || ''));
+                const newBuyCell: XlsxCellValue = isTicker
+                    ? (item.new_buy || '')
+                    : (newBuyNum !== null ? newBuyNum : (item.new_buy || ''));
+                const oldSellCell: XlsxCellValue = isTicker
+                    ? ''
+                    : (oldSellNum !== null ? oldSellNum : (item.old_sell || ''));
+                const newSellCell: XlsxCellValue = isTicker
+                    ? ''
+                    : (newSellNum !== null ? newSellNum : (item.new_sell || ''));
+                const diffBuyCell: XlsxCellValue = (oldBuyNum !== null && newBuyNum !== null)
+                    ? roundDiff2(newBuyNum - oldBuyNum)
+                    : '';
+                const diffSellCell: XlsxCellValue = (!isTicker && oldSellNum !== null && newSellNum !== null)
+                    ? roundDiff2(newSellNum - oldSellNum)
+                    : '';
+
+                return [
+                    dateStr,
+                    timeStr,
+                    getBatchKey(item, idx).slice(0, 12),
+                    getSourcePlainLabel(item.source),
+                    item.user_name || 'Sistem',
+                    item.item_name || '',
+                    getGroupPlainLabel(item),
+                    oldBuyCell,
+                    oldSellCell,
+                    newBuyCell,
+                    newSellCell,
+                    diffBuyCell,
+                    diffSellCell,
+                ];
+            });
+
+            const filename = `kurmatik-gecmis-${fileTag}.xlsx`;
+            downloadXlsxFile(
+                filename,
+                'Geçmiş Listeleme',
+                headers,
+                sheetRows,
+                [12, 10, 14, 18, 18, 24, 11, 13, 13, 13, 13, 13, 13]
+            );
+
+            if (mountedRef.current) {
+                if (truncated) {
+                    setExportMsg({ kind: 'warn', text: `${finalRows.length} kayıt indirildi (ilk ${EXCEL_MAX_ROWS} kayıt sınırı).` });
+                } else if (usedFallback) {
+                    setExportMsg({ kind: 'warn', text: `Sunucuya ulaşılamadı; yüklü ${finalRows.length} kayıt indirildi.` });
+                } else {
+                    setExportMsg({ kind: 'ok', text: `${finalRows.length} kayıt Excel (.xlsx) olarak indirildi.` });
+                }
+            }
+        } catch (err) {
+            console.error('Excel dışa aktarma hatası:', err);
+            if (mountedRef.current) {
+                setExportMsg({ kind: 'err', text: 'Excel dosyası oluşturulamadı.' });
+            }
+        } finally {
+            exportInFlightRef.current = false;
+            if (mountedRef.current) {
+                setIsExporting(false);
+            }
+        }
+    };
 
     const totalPages = Math.max(1, Math.ceil(filteredGroups.length / PAGE_SIZE));
     const safePage = Math.min(page, totalPages - 1);
@@ -193,8 +492,13 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
         return (d > 0 ? '+' : '') + d.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     };
 
-    const periodLabel = customDate
-        ? `Özel Tarih (${customDate.split('-').reverse().join('.')})`
+    const formatDateTr = (key: string) => key.split('-').reverse().join('.');
+    const periodLabel = hasCustomRange
+        ? startDate && endDate
+            ? `Özel Aralık (${formatDateTr(startDate)} – ${formatDateTr(endDate)})`
+            : startDate
+                ? `${formatDateTr(startDate)} ve Sonrası`
+                : `${formatDateTr(endDate)} ve Öncesi`
         : period === 'daily'
             ? 'Bugün (Günlük)'
             : period === 'weekly'
@@ -252,7 +556,7 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                         { id: 'monthly', label: 'Aylık', count: periodCounts.monthly },
                         { id: 'all', label: 'Tümü', count: periodCounts.all },
                     ] as const).map((tab) => {
-                        const isActive = !customDate && period === tab.id;
+                        const isActive = !hasCustomRange && period === tab.id;
                         return (
                             <button
                                 key={tab.id}
@@ -261,7 +565,9 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                                 aria-selected={isActive}
                                 className={`history-period-tab ${isActive ? 'active' : ''}`}
                                 onClick={() => {
-                                    setCustomDate('');
+                                    setStartDate('');
+                                    setEndDate('');
+                                    setExportMsg(null);
                                     setPeriod(tab.id);
                                     setPage(0);
                                 }}
@@ -303,6 +609,36 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                             🔄 Yenile
                         </button>
                     )}
+
+                    {selectedCount > 0 && (
+                        <button
+                            type="button"
+                            className="history-action-btn"
+                            onClick={() => {
+                                setSelectedLogIds(new Set());
+                                setExportMsg(null);
+                            }}
+                            title="İşaretlenen satırları temizle"
+                        >
+                            ✕ Seçimi Temizle ({selectedCount})
+                        </button>
+                    )}
+
+                    <button
+                        type="button"
+                        className="history-excel-btn"
+                        disabled={isExporting || (selectedCount === 0 && isInvalidRange)}
+                        onClick={() => { void handleExportExcel(); }}
+                        title={selectedCount > 0
+                            ? 'İşaretlenen kayıtları Excel (.xlsx) olarak indir'
+                            : 'Seçili tarih aralığını veya aktif sekmeyi Excel (.xlsx) olarak indir'}
+                    >
+                        {isExporting
+                            ? '⏳ Hazırlanıyor...'
+                            : selectedCount > 0
+                                ? `📊 Seçilenleri İndir (${selectedCount})`
+                                : '📊 Excel İndir'}
+                    </button>
 
                     {canClear && clearHistory && historyLogs.length > 0 && (
                         <button
@@ -365,18 +701,43 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                     <option value="api_otomatik">🤖 Canlı API</option>
                 </select>
 
-                <input
-                    className="h-filter-date"
-                    type="date"
-                    value={customDate}
-                    title="Belirli bir günün geçmişini görüntüle"
-                    onChange={(e) => {
-                        setCustomDate(e.target.value);
-                        setPage(0);
-                    }}
-                />
+                <div className="h-date-range">
+                    <label className="h-date-field">
+                        <span className="h-date-lbl">Başlangıç</span>
+                        <input
+                            className="h-filter-date"
+                            type="date"
+                            aria-label="Başlangıç tarihi"
+                            value={startDate}
+                            max={endDate || undefined}
+                            title="Başlangıç tarihi (dahil)"
+                            onChange={(e) => {
+                                setStartDate(e.target.value);
+                                setExportMsg(null);
+                                setPage(0);
+                            }}
+                        />
+                    </label>
+                    <span className="h-date-sep" aria-hidden="true">–</span>
+                    <label className="h-date-field">
+                        <span className="h-date-lbl">Bitiş</span>
+                        <input
+                            className="h-filter-date"
+                            type="date"
+                            aria-label="Bitiş tarihi"
+                            value={endDate}
+                            min={startDate || undefined}
+                            title="Bitiş tarihi (dahil)"
+                            onChange={(e) => {
+                                setEndDate(e.target.value);
+                                setExportMsg(null);
+                                setPage(0);
+                            }}
+                        />
+                    </label>
+                </div>
 
-                {(search || typeFilter || sourceFilter || customDate) && (
+                {(search || typeFilter || sourceFilter || hasCustomRange) && (
                     <button
                         type="button"
                         className="history-action-btn"
@@ -384,7 +745,9 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                             setSearch('');
                             setTypeFilter('');
                             setSourceFilter('');
-                            setCustomDate('');
+                            setStartDate('');
+                            setEndDate('');
+                            setExportMsg(null);
                             setPage(0);
                         }}
                     >
@@ -392,6 +755,17 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                     </button>
                 )}
             </div>
+
+            {isInvalidRange && (
+                <div className="history-export-msg err" role="alert">
+                    Başlangıç tarihi bitiş tarihinden büyük olamaz.
+                </div>
+            )}
+            {!isInvalidRange && exportMsg && (
+                <div className={`history-export-msg ${exportMsg.kind}`} role="status">
+                    {exportMsg.text}
+                </div>
+            )}
 
             {/* AKORDİYON LİSTESİ */}
             <div className="accordion-list">
@@ -449,6 +823,9 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                         const gumusS = group.filter((r) => r.item_group === 'gumus').length;
                         const tickerS = group.filter((r) => r.item_type === 'ticker').length;
                         const seqNum = filteredGroups.length - (safePage * PAGE_SIZE + gIdx);
+                        const groupSelectedCount = group.filter((r) => selectedLogIds.has(r.id)).length;
+                        const isGroupAllSelected = group.length > 0 && groupSelectedCount === group.length;
+                        const isGroupPartial = groupSelectedCount > 0 && !isGroupAllSelected;
 
                         return (
                             <div
@@ -487,6 +864,22 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                                             <div className="acc-count">{group.length}</div>
                                             <div className="acc-count-label">Ürün</div>
                                         </div>
+                                        <label
+                                            className="h-select-box-wrap"
+                                            title="Bu paketteki tüm satırları Excel çıktısı için seç/kaldır"
+                                            onClick={(e) => e.stopPropagation()}
+                                        >
+                                            <input
+                                                type="checkbox"
+                                                className="h-select-checkbox"
+                                                aria-label={`#${String(seqNum).padStart(2, '0')} paketini seç`}
+                                                checked={isGroupAllSelected}
+                                                ref={(el) => {
+                                                    if (el) el.indeterminate = isGroupPartial;
+                                                }}
+                                                onChange={() => toggleGroupSelection(group)}
+                                            />
+                                        </label>
                                     </div>
 
                                     <div className="acc-chevron">
@@ -506,6 +899,7 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                                                     <div className="ith tr">Eski Fiyat (A/S)</div>
                                                     <div className="ith tr">Yeni Fiyat (A/S)</div>
                                                     <div className="ith tc">Fark</div>
+                                                    <div className="ith tc">Seç</div>
                                                 </div>
                                                 {group.map((item) => {
                                                     const oldPrimary = item.item_type === 'ticker'
@@ -583,6 +977,20 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                                                                         </span>
                                                                     )}
                                                                 </div>
+                                                            </div>
+                                                            <div className="itd tc">
+                                                                <label
+                                                                    className="h-select-box-wrap"
+                                                                    title="Excel çıktısına dahil etmek için seç"
+                                                                >
+                                                                    <input
+                                                                        type="checkbox"
+                                                                        className="h-select-checkbox"
+                                                                        aria-label={`${item.item_name} kaydını seç`}
+                                                                        checked={selectedLogIds.has(item.id)}
+                                                                        onChange={() => toggleLogSelection(item.id)}
+                                                                    />
+                                                                </label>
                                                             </div>
                                                         </div>
                                                     );

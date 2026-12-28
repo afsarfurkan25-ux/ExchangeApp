@@ -267,8 +267,9 @@ function resolveRemoteAction(state, remote, nativeVersionCode, bundledVersion, h
     if (state.pendingSha256 === remote.sha256 && state.pendingSlot) {
         return 'NONE';
     }
-    // Yeni EXE kuruluysa ve uzak sürüm zaten gömülü EXE sürümüyle aynıysa gereksiz indirme yapma
-    if (!isUsingOtaSlot(state) && remote.versionName === bundledVersion) {
+    // Yeni EXE kuruluysa ve uzak sürüm gömülü EXE sürümüne eşit veya daha eskiyse gereksiz indirme/düşürme yapma
+    // (Yalnızca aktif bir OTA slotu çalışırken Admin "Eskiye Dön" rollback işlemi uygulanır)
+    if (!isUsingOtaSlot(state) && compareSemver(remote.versionName, bundledVersion) <= 0) {
         return 'NONE';
     }
     // İleri güncelleme VEYA Admin "Eskiye Dön" (rollback) — aktif SHA-256 farklıysa güvenle indir

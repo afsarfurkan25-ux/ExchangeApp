@@ -48,7 +48,7 @@ export const DEFAULT_PRICE_FONT_SIZE = 125;
 export function clampDisplayFontSize(val: unknown): number {
     const n = Number(val);
     if (!Number.isFinite(n)) return 100;
-    return Math.min(160, Math.max(70, Math.round(n)));
+    return Math.min(220, Math.max(70, Math.round(n)));
 }
 
 export function clampPriceFontSize(val: unknown): number {

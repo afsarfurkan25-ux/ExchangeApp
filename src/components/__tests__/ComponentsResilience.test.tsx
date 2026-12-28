@@ -412,6 +412,32 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
             ];
             rerender(<HistoryPanel historyLogs={liveIncoming} canClear={false} />);
             expect(screen.getByText('Gremse (2.5)')).toBeInTheDocument();
+
+            // Tarih aralığı filtresi: yalnızca 2026-12-20 kaydını göstermeli; ters aralık uyarısı ve Excel butonu kilidi çalışmalı
+            const startInput = screen.getByLabelText('Başlangıç tarihi');
+            const endInput = screen.getByLabelText('Bitiş tarihi');
+            fireEvent.change(startInput, { target: { value: '2026-12-19' } });
+            fireEvent.change(endInput, { target: { value: '2026-12-21' } });
+            expect(screen.getByText('Amerikan Doları')).toBeInTheDocument();
+            expect(screen.queryByText('Çeyrek Altın')).toBeNull();
+            expect(screen.queryByText('22 Ayar Bilezik')).toBeNull();
+            expect(screen.getByRole('button', { name: /Excel İndir/i })).not.toBeDisabled();
+
+            fireEvent.change(startInput, { target: { value: '2026-12-25' } });
+            expect(screen.getByRole('alert')).toHaveTextContent('Başlangıç tarihi bitiş tarihinden büyük olamaz.');
+            expect(screen.getByRole('button', { name: /Excel İndir/i })).toBeDisabled();
+
+            // Değişim satırı yanındaki boş kutucukla tekil seçim yapıldığında buton Seçilenleri İndir (1) olarak aktifleşmeli
+            fireEvent.change(startInput, { target: { value: '' } });
+            fireEvent.change(endInput, { target: { value: '' } });
+            fireEvent.click(screen.getByRole('tab', { name: /Günlük/i }));
+            const rowCheckbox = screen.getByLabelText('Gremse (2.5) kaydını seç');
+            expect(rowCheckbox).not.toBeChecked();
+            fireEvent.click(rowCheckbox);
+            expect(rowCheckbox).toBeChecked();
+            expect(screen.getByRole('button', { name: /Seçilenleri İndir \(1\)/i })).not.toBeDisabled();
+            fireEvent.click(screen.getByRole('button', { name: /Seçimi Temizle \(1\)/i }));
+            expect(rowCheckbox).not.toBeChecked();
         } finally {
             vi.useRealTimers();
         }

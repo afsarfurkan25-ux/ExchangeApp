@@ -9,6 +9,7 @@ import {
     DEFAULT_PRODUCT_COL_WIDTH,
     DEFAULT_PRICE_FONT_SIZE,
     clampProductColWidth,
+    clampDisplayFontSize,
     clampPriceFontSize,
 } from '../../utils/priceGuard';
 
@@ -104,7 +105,7 @@ const RateTableView: React.FC<RateTableViewProps> = React.memo(({
     defaultProductColWidth,
     isOffline,
 }) => {
-    const fontScale = (displayFontSize || 100) / 100;
+    const fontScale = clampDisplayFontSize(displayFontSize) / 100;
     const safeProductColPct = clampProductColWidth(productColWidth ?? defaultProductColWidth ?? DEFAULT_PRODUCT_COL_WIDTH);
     const priceColPct = Number(((100 - safeProductColPct) / 2).toFixed(2));
     const tableWrapperRef = useRef<HTMLDivElement | null>(null);
@@ -298,6 +299,31 @@ const RateTableView: React.FC<RateTableViewProps> = React.memo(({
         return `${fallbackVh}vh`;
     }, [goldRates, currencyRates, tableSize.w, tableSize.h, priceColPct, priceFontScale, rowScale]);
 
+    // Ürün adı yazı boyutunu da eski Android TV WebView'larının (Chromium 60-104) calc(clamp(...))
+    // desteğine takılmadan doğrudan ölçülen hücre boyutundan saf px olarak hesapla.
+    const nameFontSizeCss = useMemo(() => {
+        const visibleAll = [...goldRates, ...currencyRates];
+        const totalVisibleRows = Math.max(1, Math.min(14, visibleAll.length));
+        let maxNameChars = 10;
+        for (const r of visibleAll) {
+            const len = (r.name || '').trim().length;
+            if (len > maxNameChars) maxNameChars = len;
+        }
+        if (tableSize.w > 0 && tableSize.h > 0) {
+            const headerH = Math.max(24, Math.min(44, tableSize.h * 0.04));
+            const dividerH = goldRates.length > 0 && currencyRates.length > 0 ? 4 : 0;
+            const rowHeightPx = (tableSize.h - headerH - dividerH) / totalVisibleRows;
+            const maxVertPx = Math.max(14, rowHeightPx * 0.68);
+            const iconReservePx = Math.max(38, Math.min(62, tableSize.h * 0.056)) + 20;
+            const nameColInnerW = Math.max(80, tableSize.w * (safeProductColPct / 100) - iconReservePx);
+            const maxHorizPx = nameColInnerW / (maxNameChars * 0.49);
+            const desiredPx = tableSize.h * 0.029 * fontScale * rowScale;
+            return `${Math.floor(Math.max(13, Math.min(desiredPx, maxVertPx, maxHorizPx)))}px`;
+        }
+        const fallbackVh = Number(Math.max(1.6, Math.min(4.2, 2.35 * rowScale * fontScale)).toFixed(2));
+        return `${fallbackVh}vh`;
+    }, [goldRates, currencyRates, tableSize.w, tableSize.h, safeProductColPct, fontScale, rowScale]);
+
     return (
         <div ref={tableWrapperRef} className="rate-table-wrapper" style={{
             flex: 1,
@@ -383,7 +409,7 @@ const RateTableView: React.FC<RateTableViewProps> = React.memo(({
                                     rowIndex={index}
                                     buyFlash={rowFlash?.buy}
                                     sellFlash={rowFlash?.sell}
-                                    fontScale={fontScale}
+                                    nameFontSizeCss={nameFontSizeCss}
                                     priceFontScale={priceFontScale}
                                     priceFontSizeCss={priceFontSizeCss}
                                     rowScale={rowScale}
@@ -411,7 +437,7 @@ const RateTableView: React.FC<RateTableViewProps> = React.memo(({
                                     rowIndex={goldRates.length + index}
                                     buyFlash={rowFlash?.buy}
                                     sellFlash={rowFlash?.sell}
-                                    fontScale={fontScale}
+                                    nameFontSizeCss={nameFontSizeCss}
                                     priceFontScale={priceFontScale}
                                     priceFontSizeCss={priceFontSizeCss}
                                     rowScale={rowScale}
@@ -432,12 +458,12 @@ const RateRow = React.memo<{
     rowIndex: number;
     buyFlash?: 'up' | 'down';
     sellFlash?: 'up' | 'down';
-    fontScale: number;
+    nameFontSizeCss: string;
     priceFontScale: number;
     priceFontSizeCss: string;
     rowScale: number;
     thickDividerBottom?: boolean;
-}>(({ rate, rowIndex, buyFlash, sellFlash, fontScale, priceFontScale, priceFontSizeCss, rowScale, thickDividerBottom = false }) => {
+}>(({ rate, rowIndex, buyFlash, sellFlash, nameFontSizeCss, priceFontScale, priceFontSizeCss, rowScale, thickDividerBottom = false }) => {
     const safeName = (rate.name || '').trim();
     const { icon, iconClass } = getCurrencyIcon(safeName);
     const iconCharLen = Array.from(icon).length;
@@ -495,7 +521,7 @@ const RateRow = React.memo<{
                     <span className="rt-name" style={{
                         color: '#E2E8F0',
                         fontWeight: 700,
-                        fontSize: `calc(clamp(13px, 2.1vh, 21px) * ${fontScale})`,
+                        fontSize: nameFontSizeCss,
                         lineHeight: 1.12,
                         fontFamily: "'Times New Roman', Times, serif",
                         minWidth: 0,

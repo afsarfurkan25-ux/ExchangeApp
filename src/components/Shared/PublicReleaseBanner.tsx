@@ -3,6 +3,18 @@ import { supabase } from '../../supabaseClient';
 
 const BANNER_RELOAD_GUARD_KEY = 'kurmatik_banner_ota_ver';
 
+function compareSemver(a: string, b: string): number {
+    const pa = a.replace(/^[^0-9]+/, '').split('.');
+    const pb = b.replace(/^[^0-9]+/, '').split('.');
+    const len = Math.max(pa.length, pb.length);
+    for (let i = 0; i < len; i++) {
+        const na = parseInt((pa[i] || '0').replace(/[^0-9].*$/, ''), 10) || 0;
+        const nb = parseInt((pb[i] || '0').replace(/[^0-9].*$/, ''), 10) || 0;
+        if (na !== nb) return na < nb ? -1 : 1;
+    }
+    return 0;
+}
+
 /**
  * Yalnızca yönetim/üye panellerinde (/admin ve /panel) gösterilen hafif sürüm bildirimi.
  * 7/24 #/ TV vitrinine ASLA monte edilmez ve ekranı kendi kendine zorla yenilemez.
@@ -63,7 +75,8 @@ const PublicReleaseBanner: React.FC = () => {
         };
     }, []);
 
-    if (!publicVersion || publicVersion === __APP_VERSION__ || publicVersion === dismissedVersion) {
+    // Yalnızca uzak public sürüm mevcut sürümden daha yeniyse bildirim göster (Web/PC-özel sürümde geri dön uyarısı çıkmasın)
+    if (!publicVersion || compareSemver(publicVersion, __APP_VERSION__) <= 0 || publicVersion === dismissedVersion) {
         return null;
     }
 
