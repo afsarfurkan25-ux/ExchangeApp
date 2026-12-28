@@ -22,8 +22,10 @@ import {
     isDefaultQrUrl,
     clampRightPanelWidth,
     clampProductColWidth,
+    clampBottomBarScale,
     clampDisplayFontSize,
     clampPriceFontSize,
+    DEFAULT_BOTTOM_BAR_SCALE,
     type MemberShopPreferences,
 } from '../utils/priceGuard';
 import { offlineCache } from '../utils/offlineCache';
@@ -66,6 +68,7 @@ export interface Settings {
     chartItems?: string[] | null;
     rightPanelWidth?: number;
     productColWidth?: number;
+    bottomBarScale?: number;
     isApiMode: boolean;
     margin: number;
     displayFontSize: number;
@@ -84,6 +87,7 @@ interface ParsedInfoPanelMetadata {
     chartItems: string[] | null;
     rightPanelWidth: number;
     productColWidth: number;
+    bottomBarScale: number;
     qrCustomized: boolean;
     priceFontSize: number;
 }
@@ -93,6 +97,7 @@ function parseInfoPanelMetadata(raw: unknown): ParsedInfoPanelMetadata {
         chartItems: null,
         rightPanelWidth: DEFAULT_RIGHT_PANEL_WIDTH,
         productColWidth: DEFAULT_PRODUCT_COL_WIDTH,
+        bottomBarScale: DEFAULT_BOTTOM_BAR_SCALE,
         qrCustomized: false,
         priceFontSize: DEFAULT_PRICE_FONT_SIZE,
     };
@@ -118,6 +123,9 @@ function parseInfoPanelMetadata(raw: unknown): ParsedInfoPanelMetadata {
                 productColWidth: obj.productColWidth !== undefined
                     ? clampProductColWidth(obj.productColWidth)
                     : DEFAULT_PRODUCT_COL_WIDTH,
+                bottomBarScale: obj.bottomBarScale !== undefined
+                    ? clampBottomBarScale(obj.bottomBarScale)
+                    : DEFAULT_BOTTOM_BAR_SCALE,
                 qrCustomized: obj.qrCustomized === true,
                 priceFontSize: obj.priceFontSize !== undefined
                     ? clampPriceFontSize(obj.priceFontSize)
@@ -136,7 +144,8 @@ function serializeInfoPanelMetadata(
     productColWidth: number | undefined,
     qrCustomized: boolean | undefined,
     fallbackText = '',
-    priceFontSize?: number | undefined
+    priceFontSize?: number | undefined,
+    bottomBarScale?: number | undefined
 ): string {
     const existing = parseInfoPanelMetadata(fallbackText);
     const resolvedItems = Array.isArray(items)
@@ -144,12 +153,14 @@ function serializeInfoPanelMetadata(
         : existing.chartItems;
     const rWidth = rightPanelWidth !== undefined ? clampRightPanelWidth(rightPanelWidth) : existing.rightPanelWidth;
     const pWidth = productColWidth !== undefined ? clampProductColWidth(productColWidth) : existing.productColWidth;
+    const bScale = bottomBarScale !== undefined ? clampBottomBarScale(bottomBarScale) : existing.bottomBarScale;
     const isQrCustom = qrCustomized !== undefined ? qrCustomized : existing.qrCustomized;
     const pFontSize = priceFontSize !== undefined ? clampPriceFontSize(priceFontSize) : existing.priceFontSize;
 
     const hasCustomLayout =
         rWidth !== DEFAULT_RIGHT_PANEL_WIDTH ||
         pWidth !== DEFAULT_PRODUCT_COL_WIDTH ||
+        bScale !== DEFAULT_BOTTOM_BAR_SCALE ||
         isQrCustom ||
         pFontSize !== DEFAULT_PRICE_FONT_SIZE;
     if (!Array.isArray(resolvedItems) && !hasCustomLayout) {
@@ -159,6 +170,7 @@ function serializeInfoPanelMetadata(
         ...(Array.isArray(resolvedItems) ? { items: resolvedItems } : {}),
         rightPanelWidth: rWidth,
         productColWidth: pWidth,
+        bottomBarScale: bScale,
         qrCustomized: isQrCustom,
         priceFontSize: pFontSize,
     })}`;
@@ -298,6 +310,7 @@ const defaultSettings: Settings = {
     infoPanelText: 'Soma Sarraf ve Kuyumcular Derneği',
     rightPanelWidth: DEFAULT_RIGHT_PANEL_WIDTH,
     productColWidth: DEFAULT_PRODUCT_COL_WIDTH,
+    bottomBarScale: DEFAULT_BOTTOM_BAR_SCALE,
     isApiMode: false,
     margin: 0,
     displayFontSize: 100,
@@ -347,6 +360,7 @@ function areSettingsEqual(a: Settings, b: Settings): boolean {
         (a.priceFontSize ?? DEFAULT_PRICE_FONT_SIZE) === (b.priceFontSize ?? DEFAULT_PRICE_FONT_SIZE) &&
         (a.rightPanelWidth ?? DEFAULT_RIGHT_PANEL_WIDTH) === (b.rightPanelWidth ?? DEFAULT_RIGHT_PANEL_WIDTH) &&
         (a.productColWidth ?? DEFAULT_PRODUCT_COL_WIDTH) === (b.productColWidth ?? DEFAULT_PRODUCT_COL_WIDTH) &&
+        (a.bottomBarScale ?? DEFAULT_BOTTOM_BAR_SCALE) === (b.bottomBarScale ?? DEFAULT_BOTTOM_BAR_SCALE) &&
         (a.qrUrl || '') === (b.qrUrl || '') &&
         JSON.stringify(a.chartItems ?? null) === JSON.stringify(b.chartItems ?? null)
     );
@@ -946,6 +960,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 chartItems: meta.chartItems,
                 rightPanelWidth: meta.rightPanelWidth,
                 productColWidth: meta.productColWidth,
+                bottomBarScale: meta.bottomBarScale,
                 isApiMode: Boolean(data.is_api_mode),
                 margin: Number(data.margin) || 0,
                 displayFontSize: clampDisplayFontSize(data.display_font_size || 100),
@@ -1878,7 +1893,8 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             newSettings.productColWidth,
             nextQrCustomized,
             newSettings.infoPanelText,
-            newSettings.priceFontSize
+            newSettings.priceFontSize,
+            newSettings.bottomBarScale
         );
         const parsedMeta = parseInfoPanelMetadata(encodedInfoPanelText);
         const normalizedSettings: Settings = {
@@ -1892,6 +1908,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 : parsedMeta.chartItems,
             rightPanelWidth: clampRightPanelWidth(newSettings.rightPanelWidth ?? parsedMeta.rightPanelWidth),
             productColWidth: clampProductColWidth(newSettings.productColWidth ?? parsedMeta.productColWidth),
+            bottomBarScale: clampBottomBarScale(newSettings.bottomBarScale ?? parsedMeta.bottomBarScale),
         };
 
         const prevSettings = settingsRef.current;

@@ -1,6 +1,11 @@
 import React, { useMemo } from 'react';
 import Ticker from './Ticker';
-import { isStaticUsdOrEurTickerItem, splitTickerBuySellValue } from '../../utils/priceGuard';
+import {
+    isStaticUsdOrEurTickerItem,
+    splitTickerBuySellValue,
+    DEFAULT_BOTTOM_BAR_SCALE,
+    clampBottomBarScale,
+} from '../../utils/priceGuard';
 import { useExchange } from '../../hooks/useExchange';
 import { useOptionalShowcaseCore, useOptionalLiveQuotes } from '../../context/ShowcaseContexts';
 import type { Rate, Settings, TickerItem } from '../../context/ExchangeContext';
@@ -10,6 +15,7 @@ interface BottomBarProps {
     hasChange?: string;
     onsValue?: string;
     onsChange?: string;
+    bottomBarScale?: number;
     isFullscreen?: boolean;
     onToggleFullscreen?: () => void;
     isLayoutTunerOpen?: boolean;
@@ -97,6 +103,7 @@ const BottomBar: React.FC<BottomBarProps> = (props) => {
 const BottomBarView: React.FC<BottomBarViewProps> = React.memo(({
     hasValue = '—',
     onsValue = '—',
+    bottomBarScale,
     isFullscreen = false,
     onToggleFullscreen,
     isLayoutTunerOpen = false,
@@ -108,6 +115,13 @@ const BottomBarView: React.FC<BottomBarViewProps> = React.memo(({
 }) => {
     // Native Android TV APK zaten kalıcı donanım tam ekran modunda çalışır
     const isNativeTvApk = typeof window !== 'undefined' && Boolean(window.KurmatikAndroidUpdater);
+    const barScale = clampBottomBarScale(bottomBarScale ?? displaySettings.bottomBarScale ?? DEFAULT_BOTTOM_BAR_SCALE) / 100;
+    const isCustomBarScale = Math.abs(barScale - 1) > 0.001;
+    const barMinHeight = isCustomBarScale ? `${Math.round(44 * barScale)}px` : 'clamp(36px, 5.4vh, 52px)';
+    const barPadY = isCustomBarScale ? `${Math.round(6 * barScale)}px` : 'clamp(4px, 0.65vh, 8px)';
+    const dividerHeight = isCustomBarScale ? `${Math.round(20 * barScale)}px` : 'clamp(16px, 2.5vh, 24px)';
+    const labelFontSize = isCustomBarScale ? `${Math.round(17 * barScale)}px` : 'clamp(13px, 1.9vh, 20px)';
+    const valFontSize = isCustomBarScale ? `${Math.round(23 * barScale)}px` : 'clamp(16px, 2.65vh, 26px)';
 
     const { staticQuotes, hasScrollingRemainder } = useMemo(() => {
         const visibleTicker = tickerItems.filter((item) => item.isVisible !== false);
@@ -140,11 +154,11 @@ const BottomBarView: React.FC<BottomBarViewProps> = React.memo(({
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            padding: 'clamp(4px, 0.65vh, 8px) clamp(12px, 1.4vw, 20px)',
+            padding: `${barPadY} clamp(12px, 1.4vw, 20px)`,
             background: 'linear-gradient(135deg, rgba(16, 23, 42, 0.98), rgba(9, 13, 24, 0.99))',
             borderTop: '1.5px solid rgba(212, 167, 49, 0.34)',
             gap: 'clamp(10px, 1.3vw, 20px)',
-            minHeight: 'clamp(36px, 5.4vh, 52px)',
+            minHeight: barMinHeight,
         }}>
             {/* Mobil / Dar Ekranda Sağ Paneli Açma Butonu */}
             {onOpenInfoPanel && (
@@ -190,7 +204,7 @@ const BottomBarView: React.FC<BottomBarViewProps> = React.memo(({
                                 aria-hidden="true"
                                 style={{
                                     width: '1.5px',
-                                    height: 'clamp(16px, 2.5vh, 24px)',
+                                    height: dividerHeight,
                                     background: 'rgba(212, 167, 49, 0.3)',
                                     flexShrink: 0,
                                 }}
@@ -206,7 +220,7 @@ const BottomBarView: React.FC<BottomBarViewProps> = React.memo(({
                             }}
                         >
                             <span className="bottom-bar-label" style={{
-                                fontSize: 'clamp(13px, 1.9vh, 20px)',
+                                fontSize: labelFontSize,
                                 fontWeight: 800,
                                 color: '#E5BC4A',
                                 textTransform: 'uppercase',
@@ -218,7 +232,7 @@ const BottomBarView: React.FC<BottomBarViewProps> = React.memo(({
                             <span className="bottom-bar-val" style={{
                                 fontFamily: "'JetBrains Mono', monospace",
                                 fontVariantNumeric: 'tabular-nums',
-                                fontSize: 'clamp(16px, 2.65vh, 26px)',
+                                fontSize: valFontSize,
                                 fontWeight: 800,
                                 color: '#F5D56E',
                                 letterSpacing: '-0.3px',

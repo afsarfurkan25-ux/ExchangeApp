@@ -2,6 +2,7 @@ import type { Rate } from '../context/ExchangeContext';
 
 export const DEFAULT_RIGHT_PANEL_WIDTH = 25;
 export const DEFAULT_PRODUCT_COL_WIDTH = 36;
+export const DEFAULT_BOTTOM_BAR_SCALE = 100;
 export const DEFAULT_QR_URL = 'https://www.kurmatik.net';
 
 export function normalizeQrUrl(raw: string | null | undefined, fallbackToDefault = true): string {
@@ -41,6 +42,12 @@ export function clampProductColWidth(val: unknown): number {
     const n = Number(val);
     if (!Number.isFinite(n)) return DEFAULT_PRODUCT_COL_WIDTH;
     return Math.min(55, Math.max(26, Math.round(n * 2) / 2));
+}
+
+export function clampBottomBarScale(val: unknown): number {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return DEFAULT_BOTTOM_BAR_SCALE;
+    return Math.min(200, Math.max(70, Math.round(n)));
 }
 
 export const DEFAULT_PRICE_FONT_SIZE = 125;
