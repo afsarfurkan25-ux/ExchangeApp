@@ -134,8 +134,24 @@ if ($TargetSlot -eq $currentSlot -and -not $PromoteNative) {
 Test-SlotHealthy $TargetSlot
 
 $oldSlot = $currentSlot
+$oldVersion = [string]$state.slots.$oldSlot.version
+$oldManifestPath = Join-Path $WebRoot "indir\web-manifest-$oldSlot.json"
+$oldSha256 = ""
+if (Test-Path $oldManifestPath) {
+    try {
+        $oldSha256 = ([string](([System.IO.File]::ReadAllText($oldManifestPath) | ConvertFrom-Json).sha256)).Trim().ToLower()
+    } catch { $oldSha256 = "" }
+}
+$rollbackHoldPath = Join-Path $WebRoot "rollback-hold.json"
 $publicManifest = Join-Path $WebRoot "indir\web-latest.json"
 $prevPublicManifestContent = if (Test-Path $publicManifest) { [System.IO.File]::ReadAllText($publicManifest) } else { $null }
+$nativeBackups = @()
+$copyAtomic = {
+    param([string]$Src, [string]$Dst)
+    $tmp = "$Dst.tmp"
+    Copy-Item -Force $Src $tmp
+    Move-Item -Force $tmp $Dst
+}
 Write-Host "[BLUE-GREEN] Atomik gecis basliyor: $oldSlot -> $TargetSlot" -ForegroundColor Cyan
 try {
     if ($TargetSlot -ne $currentSlot) {
@@ -144,43 +160,30 @@ try {
     }
     $live = Invoke-Verify $TargetSlot
 
-    # Web OTA genel manifestini de aktif slota esitle (varsa)
-    $slotManifest = Join-Path $WebRoot "indir\web-manifest-$TargetSlot.json"
-    if (Test-Path $slotManifest) {
-        $mObj = [System.IO.File]::ReadAllText($slotManifest) | ConvertFrom-Json
-        $mObj | Add-Member -NotePropertyName "channel" -NotePropertyValue "public" -Force
-        Write-AtomicText $publicManifest (($mObj | ConvertTo-Json -Depth 5) + "`n")
-    }
-
-    # Admin onayindan sonra bekletilen APK/EXE paketlerini de canli /indir rafina atomik tasi
+    # Admin onayindan sonra bekletilen APK/EXE paketlerini canli /indir rafina tasimadan ONCE
+    # TUM SHA-256 / SHA-512 dogrulamalarini tamamla (kismi bozuk terfiyi engelle!)
     if ($PromoteNative) {
         $indirDir = Join-Path $WebRoot "indir"
         $stagedNativeDir = Join-Path $WebRoot "staged-native\v$($live.version)"
         if (-not (Test-Path $stagedNativeDir)) {
             throw "Staged native klasoru bulunamadi: $stagedNativeDir"
         }
-        $copyAtomic = {
-            param([string]$Src, [string]$Dst)
-            $tmp = "$Dst.tmp"
-            Copy-Item -Force $Src $tmp
-            Move-Item -Force $tmp $Dst
-        }
         $stApk = Join-Path $stagedNativeDir "Kurmatik-Exchange-TV.apk"
         $stAndJson = Join-Path $stagedNativeDir "android-latest.json"
-        if ((Test-Path $stApk) -and (Test-Path $stAndJson)) {
-            $meta = [System.IO.File]::ReadAllText($stAndJson) | ConvertFrom-Json
+        $promoteApk = (Test-Path $stApk) -and (Test-Path $stAndJson)
+        $apkMeta = $null
+        if ($promoteApk) {
+            $apkMeta = [System.IO.File]::ReadAllText($stAndJson) | ConvertFrom-Json
             $actualHash = (Get-FileHash $stApk -Algorithm SHA256).Hash.ToLower()
-            if ($meta.sha256 -and $actualHash -ne ([string]$meta.sha256).ToLower()) {
-                throw "Staged APK SHA-256 uyusmadi! Beklenen=$($meta.sha256), Bulunan=$actualHash"
+            if ($apkMeta.sha256 -and $actualHash -ne ([string]$apkMeta.sha256).ToLower()) {
+                throw "Staged APK SHA-256 uyusmadi! Beklenen=$($apkMeta.sha256), Bulunan=$actualHash"
             }
-            & $copyAtomic $stApk (Join-Path $indirDir "Kurmatik-Exchange-TV.apk")
-            & $copyAtomic $stAndJson (Join-Path $indirDir "android-latest.json")
-            Write-Host "[PROMOTE-NATIVE] TV APK ve android-latest.json -> v$($meta.versionName)" -ForegroundColor Green
         }
         $stExe = Join-Path $stagedNativeDir "Kurmatik-Exchange-PC-Setup.exe"
         $stBlk = Join-Path $stagedNativeDir "Kurmatik-Exchange-PC-Setup.exe.blockmap"
         $stYml = Join-Path $stagedNativeDir "latest.yml"
-        if ((Test-Path $stExe) -and (Test-Path $stBlk) -and (Test-Path $stYml)) {
+        $promoteExe = (Test-Path $stExe) -and (Test-Path $stBlk) -and (Test-Path $stYml)
+        if ($promoteExe) {
             $ymlText = [System.IO.File]::ReadAllText($stYml)
             $sha512Match = [regex]::Match($ymlText, '(?m)^sha512:\s*(\S+)')
             if ($sha512Match.Success) {
@@ -192,11 +195,38 @@ try {
                     throw "Staged PC EXE SHA-512 uyusmadi! Beklenen=$expectedB64, Bulunan=$actualB64"
                 }
             }
-            & $copyAtomic $stExe (Join-Path $indirDir "Kurmatik-Exchange-PC-Setup.exe")
-            & $copyAtomic $stBlk (Join-Path $indirDir "Kurmatik-Exchange-PC-Setup.exe.blockmap")
-            & $copyAtomic $stYml (Join-Path $indirDir "latest.yml")
+        }
+
+        $backupAndCopy = {
+            param([string]$Src, [string]$Dst)
+            $bak = "$Dst.prev"
+            $hadPrev = Test-Path $Dst
+            if ($hadPrev) {
+                Copy-Item -Force $Dst $bak
+            }
+            $script:nativeBackups += [PSCustomObject]@{ Dst = $Dst; Bak = $bak; HadPrev = $hadPrev }
+            & $copyAtomic $Src $Dst
+        }
+
+        if ($promoteApk) {
+            & $backupAndCopy $stApk (Join-Path $indirDir "Kurmatik-Exchange-TV.apk")
+            & $backupAndCopy $stAndJson (Join-Path $indirDir "android-latest.json")
+            Write-Host "[PROMOTE-NATIVE] TV APK ve android-latest.json -> v$($apkMeta.versionName)" -ForegroundColor Green
+        }
+        if ($promoteExe) {
+            & $backupAndCopy $stExe (Join-Path $indirDir "Kurmatik-Exchange-PC-Setup.exe")
+            & $backupAndCopy $stBlk (Join-Path $indirDir "Kurmatik-Exchange-PC-Setup.exe.blockmap")
+            & $backupAndCopy $stYml (Join-Path $indirDir "latest.yml")
             Write-Host "[PROMOTE-NATIVE] PC EXE ve latest.yml -> v$($live.version)" -ForegroundColor Green
         }
+    }
+
+    # Web OTA genel manifestini de aktif slota esitle (varsa)
+    $slotManifest = Join-Path $WebRoot "indir\web-manifest-$TargetSlot.json"
+    if (Test-Path $slotManifest) {
+        $mObj = [System.IO.File]::ReadAllText($slotManifest) | ConvertFrom-Json
+        $mObj | Add-Member -NotePropertyName "channel" -NotePropertyValue "public" -Force
+        Write-AtomicText $publicManifest (($mObj | ConvertTo-Json -Depth 5) + "`n")
     }
 
     $nextState = [ordered]@{
@@ -209,10 +239,34 @@ try {
         }
     }
     Write-AtomicText $statePath (($nextState | ConvertTo-Json -Depth 6) + "`n")
+    foreach ($b in $nativeBackups) {
+        if (Test-Path $b.Bak) { Remove-Item -Force $b.Bak -ErrorAction SilentlyContinue }
+    }
+    if ($Rollback) {
+        $holdObj = [ordered]@{
+            blockedSlot = $oldSlot
+            blockedVersion = $oldVersion
+            blockedSha256 = $oldSha256
+            createdAt = (Get-Date).ToUniversalTime().ToString("o")
+        }
+        Write-AtomicText $rollbackHoldPath (($holdObj | ConvertTo-Json -Depth 4) + "`n")
+        Write-Host "[ROLLBACK-HOLD] bg-sync icin kilit yazildi: $oldSlot v$oldVersion" -ForegroundColor Yellow
+    } elseif (Test-Path $rollbackHoldPath) {
+        Remove-Item -Force $rollbackHoldPath -ErrorAction SilentlyContinue
+    }
     Write-Host "[BASARILI] Canli trafik artik '$TargetSlot' slotunda (v$($live.version)) | Onceki: '$oldSlot'" -ForegroundColor Green
 } catch {
     Write-Host "[UYARI] Gecis dogrulamasi basarisiz: $($_.Exception.Message)" -ForegroundColor Red
     Write-Host "[OTOMATIK ROLLBACK] '$oldSlot' slotuna geri donuluyor..." -ForegroundColor Yellow
+    foreach ($b in $nativeBackups) {
+        try {
+            if ($b.HadPrev -and (Test-Path $b.Bak)) {
+                Move-Item -Force $b.Bak $b.Dst
+            } elseif (-not $b.HadPrev -and (Test-Path $b.Dst)) {
+                Remove-Item -Force $b.Dst -ErrorAction SilentlyContinue
+            }
+        } catch { }
+    }
     if ($TargetSlot -ne $oldSlot) {
         Apply-CaddyRoot $oldSlot
     }

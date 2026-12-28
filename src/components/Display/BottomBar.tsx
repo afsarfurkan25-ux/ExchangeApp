@@ -270,19 +270,19 @@ const BottomBarView: React.FC<BottomBarViewProps> = React.memo(({
             <div className="bottom-bar-right" style={{
                 display: 'flex',
                 alignItems: 'center',
-                gap: '10px',
                 flexShrink: 0,
                 position: 'relative',
                 zIndex: 2,
             }}>
                 <span className="footer-info-text" style={{
-                    fontSize: 'clamp(8.5px, 1.1vh, 10px)',
+                    fontSize: '10px',
                     fontWeight: 700,
                     color: '#F5D56E',
                     letterSpacing: '1.5px',
                     textTransform: 'uppercase',
                     userSelect: 'none',
                     whiteSpace: 'nowrap',
+                    marginRight: '10px',
                 }}>
                     FİYATLAR BİLGİ AMAÇLIDIR
                 </span>
@@ -290,12 +290,12 @@ const BottomBarView: React.FC<BottomBarViewProps> = React.memo(({
                 <div className="bottom-bar-brand" style={{
                     display: 'flex',
                     alignItems: 'center',
-                    gap: '6px',
                     paddingLeft: '8px',
                     borderLeft: '1px solid rgba(212, 167, 49, 0.34)',
+                    marginRight: (!isNativeTvApk && !isFullscreen && onToggleLayoutTuner) ? '10px' : '0px',
                 }}>
                     <span style={{
-                        fontSize: 'clamp(10px, 1.25vh, 12px)',
+                        fontSize: '11px',
                         fontWeight: 700,
                         color: '#F5D56E',
                         letterSpacing: '0.6px'

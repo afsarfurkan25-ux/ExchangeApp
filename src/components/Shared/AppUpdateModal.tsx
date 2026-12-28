@@ -53,7 +53,10 @@ const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
             onClick={onClose}
             style={{
                 position: 'fixed',
-                inset: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+                left: 0,
                 background: 'rgba(5, 8, 18, 0.9)',
                 zIndex: 10050,
                 display: 'flex',

@@ -464,7 +464,7 @@ const RateManagement: React.FC<RateManagementProps> = ({
                     .pc-percent.negative{color:#ef4444;}
                     .pc-percent.zero{color:white;}
                     .pc-percent.animate{transform:scale(1.3);color:#facc15 !important;}
-                    .pc-update-overlay{position:absolute;inset:0;background:#16a34a;border-radius:20px;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:bold;color:white;opacity:0;pointer-events:none;transition:opacity 0.3s ease;z-index:10;}
+                    .pc-update-overlay{position:absolute;top:0;right:0;bottom:0;left:0;background:#16a34a;border-radius:20px;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:bold;color:white;opacity:0;pointer-events:none;transition:opacity 0.3s ease;z-index:10;}
                     .pc-update-overlay.active{opacity:1;pointer-events:auto;}
                     `}} />
                         <table style={{ width: '100%', borderCollapse: 'collapse' }}>

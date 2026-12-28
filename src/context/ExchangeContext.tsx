@@ -778,8 +778,20 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
 
                     // F5 / sayfa yenilemesinde RLS sorgularından önce Supabase Auth JWT oturumunun yüklenmesini bekle
                     let hasVerifiedJwt = Boolean(accessTokenRef.current);
+                    let authNetworkFailed = false;
                     if (typeof supabase.auth?.getSession === 'function') {
-                        const { data: authSession } = await supabase.auth.getSession().catch(() => ({ data: null }));
+                        const sessionRes = await supabase.auth.getSession().catch((err: unknown) => {
+                            authNetworkFailed = true;
+                            return { data: null, error: err };
+                        });
+                        const authSession = sessionRes?.data;
+                        const authErr = (sessionRes as { error?: unknown })?.error;
+                        if (authErr) {
+                            const errMsg = String((authErr as { message?: string })?.message ?? authErr);
+                            if (/fetch|network|timeout|abort|load failed|5\d\d|connection/i.test(errMsg)) {
+                                authNetworkFailed = true;
+                            }
+                        }
                         if (authSession?.session?.access_token) {
                             accessTokenRef.current = authSession.session.access_token;
                             hasVerifiedJwt = true;
@@ -788,7 +800,8 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
 
                     // SEC-07: Çevrimiçiyken DevTools üzerinden localStorage'a sahte currentUser (ör. role: 'Admin')
                     // yazılmasına karşı gerçek Supabase JWT oturumu yoksa yerel sahte kaydı anında reddet!
-                    if (!hasVerifiedJwt && navigator.onLine) {
+                    // Geçici WAN/modem kesintisi veya zaman aşımında "Beni Hatırla" oturumu silinmez.
+                    if (!hasVerifiedJwt && navigator.onLine && !authNetworkFailed) {
                         await supabase.auth?.signOut?.({ scope: 'local' }).catch(() => {});
                         accessTokenRef.current = null;
                         localStorage.removeItem('currentUser');

@@ -444,7 +444,10 @@
 .members-page .member-avatar::after {
     content: '';
     position: absolute;
-    inset: -1px;
+    top: -1px;
+    right: -1px;
+    bottom: -1px;
+    left: -1px;
     border-radius: 13px;
     padding: 1px;
     background: linear-gradient(135deg, rgba(255, 255, 255, 0.2), transparent);

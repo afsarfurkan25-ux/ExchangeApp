@@ -9,14 +9,17 @@ const { execFile } = require('child_process');
 const WEB_ROOT = process.env.KURMATIK_WEB_ROOT || 'C:\\KurmatikWeb';
 const SWITCH_SCRIPT = path.resolve(__dirname, 'switch-web-slot.ps1');
 const STATE_PATH = path.join(WEB_ROOT, 'blue-green-state.json');
+const ROLLBACK_HOLD_PATH = path.join(WEB_ROOT, 'rollback-hold.json');
 const SUPABASE_URL =
     'https://sptmzqontngwkdqyhvdg.supabase.co/rest/v1/app_releases' +
     '?channel=eq.public&select=version_name,version_code,slot,bundle_url,sha256&limit=1';
 const SUPABASE_ANON_KEY = 'sb_publishable_oCgFRkEYm91EGrGSGu6lDg_37jS2TZl';
-const POLL_INTERVAL_MS = 5000;
+const POLL_INTERVAL_MS = 15_000;
 const ERROR_BACKOFF_MS = 60_000;
 const FETCH_BACKOFF_STEPS_MS = [5_000, 10_000, 20_000, 40_000, 60_000];
 const REQUEST_TIMEOUT_MS = 10_000;
+const SWITCH_TIMEOUT_MS = 120_000;
+const MAX_PROMOTED_ARCHIVE_KEEP = 3;
 const SEMVER_RE = /^\d+\.\d+\.\d+$/;
 const SHA256_RE = /^[a-f0-9]{64}$/;
 const BUNDLE_URL_RE = /^https:\/\/(www\.)?kurmatik\.net\/indir\/web-releases\/.*\.zip$/i;
@@ -129,6 +132,26 @@ function validateTargetSlot(row) {
     return { ok: true, slot, version, sha256 };
 }
 
+function prunePromotedNativeArchive(keepCount = MAX_PROMOTED_ARCHIVE_KEEP) {
+    const archiveRoot = path.join(WEB_ROOT, 'staged-native-promoted');
+    if (!fs.existsSync(archiveRoot)) return;
+    try {
+        const dirs = fs.readdirSync(archiveRoot, { withFileTypes: true })
+            .filter((d) => d.isDirectory())
+            .map((d) => {
+                const full = path.join(archiveRoot, d.name);
+                return { name: d.name, full, mtimeMs: fs.statSync(full).mtimeMs };
+            })
+            .sort((a, b) => b.mtimeMs - a.mtimeMs);
+        for (const old of dirs.slice(keepCount)) {
+            fs.rmSync(old.full, { recursive: true, force: true });
+            log('INFO', `Pruned old promoted archive dir: ${old.name}`);
+        }
+    } catch (err) {
+        log('WARN', `Could not prune staged-native-promoted: ${err?.message || err}`);
+    }
+}
+
 function archivePromotedNativeDir(version) {
     const stagedNativeDir = path.join(WEB_ROOT, 'staged-native', `v${version}`);
     if (!fs.existsSync(stagedNativeDir)) return;
@@ -138,6 +161,7 @@ function archivePromotedNativeDir(version) {
         const stamp = new Date().toISOString().replace(/[:.]/g, '-');
         fs.renameSync(stagedNativeDir, path.join(archiveRoot, `v${version}-${stamp}`));
         log('INFO', `Archived promoted staged-native dir for v${version} to prevent stale rollback re-promotion.`);
+        prunePromotedNativeArchive(MAX_PROMOTED_ARCHIVE_KEEP);
     } catch (err) {
         log('WARN', `Could not archive staged-native dir for v${version}: ${err?.message || err}`);
     }
@@ -155,7 +179,7 @@ function runSwitchScript(slot, version) {
     }
 
     return new Promise((resolve, reject) => {
-        execFile('powershell.exe', args, { timeout: 60_000, windowsHide: true }, (err, stdout, stderr) => {
+        execFile('powershell.exe', args, { timeout: SWITCH_TIMEOUT_MS, windowsHide: true }, (err, stdout, stderr) => {
             if (err) {
                 reject(new Error(`${err.message}\n${stderr || stdout}`));
                 return;
@@ -181,6 +205,37 @@ async function tick() {
         return;
     }
 
+    if (!row || typeof row !== 'object') return;
+    const rawSlot = String(row.slot || '').toLowerCase();
+    const rawVersion = String(row.version_name || '').trim();
+    const rawSha = String(row.sha256 || '').trim().toLowerCase();
+
+    const state = readJsonSafe(STATE_PATH);
+    const activeSlot = String(state?.activeSlot || '').toLowerCase();
+    const activeVersion = String(state?.slots?.[activeSlot]?.version || '').trim();
+    const activeManifest = activeSlot ? readJsonSafe(path.join(WEB_ROOT, 'indir', `web-manifest-${activeSlot}.json`)) : null;
+    const activeSha = String(activeManifest?.sha256 || '').trim().toLowerCase();
+    // Hızlı yol: canlı zaten hedef slot/sürüm/SHA ise her döngüde ZIP okuyup SHA-256 hesaplama (disk I/O sıfır).
+    // web-pc-live özel kanalı açıksa bile app_releases'te yeni sürüm/slot yayınlandığında devreye girer.
+    if (activeSlot === rawSlot && activeVersion === rawVersion && (!activeSha || activeSha === rawSha)) {
+        lastFailureKey = '';
+        return;
+    }
+
+    // Manuel acil rollback koruması: geri alınan aynı bozuk sürümü otomatik geri yükleme.
+    const hold = readJsonSafe(ROLLBACK_HOLD_PATH);
+    if (hold && String(hold.blockedSlot || '').toLowerCase() === rawSlot
+        && String(hold.blockedVersion || '').trim() === rawVersion
+        && (!hold.blockedSha256 || String(hold.blockedSha256).trim().toLowerCase() === rawSha)) {
+        const holdKey = `rollback_hold:${rawSlot}:${rawVersion}`;
+        if (holdKey !== lastFailureKey || Date.now() - lastFailureAt > ERROR_BACKOFF_MS) {
+            log('WARN', `Skipping switch due to rollback-hold.json (${rawSlot} v${rawVersion}).`);
+            lastFailureKey = holdKey;
+            lastFailureAt = Date.now();
+        }
+        return;
+    }
+
     const check = validateTargetSlot(row);
     if (!check.ok) {
         if (check.reason !== 'no_public_release') {
@@ -191,18 +246,6 @@ async function tick() {
                 lastFailureAt = now;
             }
         }
-        return;
-    }
-
-    const state = readJsonSafe(STATE_PATH);
-    const activeSlot = String(state?.activeSlot || '').toLowerCase();
-    const activeVersion = String(state?.slots?.[activeSlot]?.version || '').trim();
-    const activeManifest = activeSlot ? readJsonSafe(path.join(WEB_ROOT, 'indir', `web-manifest-${activeSlot}.json`)) : null;
-    const activeSha = String(activeManifest?.sha256 || '').trim().toLowerCase();
-    // web-pc-live özel kanalı açıksa bile app_releases'te yeni bir sürüm/slot
-    // yayınlandığında switchScript devreye girer; mevcut aynı sürümde ise geri çevrilmez.
-    if (activeSlot === check.slot && activeVersion === check.version && (!activeSha || activeSha === check.sha256)) {
-        lastFailureKey = '';
         return;
     }
 
@@ -230,6 +273,7 @@ async function tick() {
 }
 
 log('INFO', `Started watching Supabase public.app_releases every ${POLL_INTERVAL_MS / 1000}s (WEB_ROOT=${WEB_ROOT})`);
+prunePromotedNativeArchive(MAX_PROMOTED_ARCHIVE_KEEP);
 void tick();
 const timer = setInterval(() => {
     void tick();

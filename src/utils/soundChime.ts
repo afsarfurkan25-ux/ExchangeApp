@@ -207,4 +207,8 @@ export function markBatchChimeSeenSilently(batchId?: string | null): void {
     const clean = batchId?.trim();
     if (!clean) return;
     playedBatchIds.add(clean);
+    if (playedBatchIds.size > 100) {
+        const oldest = playedBatchIds.values().next().value;
+        if (oldest) playedBatchIds.delete(oldest);
+    }
 }

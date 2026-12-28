@@ -114,7 +114,11 @@ const PriceAlerts: React.FC<PriceAlertsProps> = ({ liveRates, lastUpdate, error 
 
     // Save alarms to localStorage (scoped per user)
     useEffect(() => {
-        localStorage.setItem(alarmStorageKey, JSON.stringify(alarms));
+        try {
+            localStorage.setItem(alarmStorageKey, JSON.stringify(alarms));
+        } catch {
+            // QuotaExceededError veya özel mod kısıtlamasında paneli çökertme
+        }
     }, [alarmStorageKey, alarms]);
 
     const sendPushNotification = useCallback((title: string, body: string) => {
@@ -194,7 +198,7 @@ const PriceAlerts: React.FC<PriceAlertsProps> = ({ liveRates, lastUpdate, error 
                 prev: pr.prev!,
                 current: pr.current,
                 thresh
-            }]);
+            }].slice(-5));
         }
 
         if (alarm.notifs.includes('push')) {
@@ -320,14 +324,15 @@ const PriceAlerts: React.FC<PriceAlertsProps> = ({ liveRates, lastUpdate, error 
         };
     }, []);
 
-    // Popup Auto-Close Logic (Fixed: no immediate timer cancellation on state flip!)
+    // Popup Auto-Close Logic (Fixed: constant 8s tick when queue is non-empty, no starvation!)
+    const hasPendingPopup = popupQueue.length > 0;
     useEffect(() => {
-        if (popupQueue.length === 0) return;
-        const timer = setTimeout(() => {
+        if (!hasPendingPopup) return;
+        const timer = setInterval(() => {
             setPopupQueue(prev => prev.slice(1));
         }, 8000);
-        return () => clearTimeout(timer);
-    }, [popupQueue]);
+        return () => clearInterval(timer);
+    }, [hasPendingPopup]);
 
     // Handlers
     const addAlarm = () => {
