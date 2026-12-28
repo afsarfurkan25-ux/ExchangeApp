@@ -183,7 +183,7 @@ describe('InfoCarousel grafik sadeleştirme (2 referans çizgisi, düz çizgi ve
         expect(curveSegments.length).toBe(9);
     });
 
-    it('web/PC dahil otomatik 30 sn slayt döndürmez ve içerik aynıysa localStorage yazımını tekrarlamaz', () => {
+    it('30 sn aralıkla slaytlar arasında geçiş yapar ve içerik aynıysa localStorage yazımını tekrarlamaz', () => {
         vi.useFakeTimers();
         const setItemSpy = vi.spyOn(window.localStorage, 'setItem');
         try {
@@ -202,14 +202,16 @@ describe('InfoCarousel grafik sadeleştirme (2 referans çizgisi, düz çizgi ve
             act(() => {
                 vi.advanceTimersByTime(20);
             });
+            expect(screen.getByText('24 Ayar (Has) Gram')).toBeInTheDocument();
+
             act(() => {
                 vi.advanceTimersByTime(30_500);
             });
-            expect(screen.getByText('24 Ayar (Has) Gram')).toBeInTheDocument();
+            expect(screen.getByText('Çeyrek Altın')).toBeInTheDocument();
             const writesAfterFirst = setItemSpy.mock.calls.filter(([k]) => k === 'kurmatik_tv_chart_ring_v3').length;
             expect(writesAfterFirst).toBe(1);
 
-            // 5 dakika geçsin + lastUpdated güncellensin: slayt kendi kendine dönmez, flash yazım artmaz
+            // 30 sn daha geçsin: ilk slayta döner, lastUpdated değişse de flash yazım artmaz
             rerender(
                 <ShowcaseCoreContext.Provider value={{ ...makeCore(twoRates), lastUpdated: new Date('2026-12-26T02:30:00Z') }}>
                     <ShowcaseHistoryContext.Provider value={[]}>
@@ -218,7 +220,7 @@ describe('InfoCarousel grafik sadeleştirme (2 referans çizgisi, düz çizgi ve
                 </ShowcaseCoreContext.Provider>
             );
             act(() => {
-                vi.advanceTimersByTime(300_000);
+                vi.advanceTimersByTime(30_000);
             });
             expect(screen.getByText('24 Ayar (Has) Gram')).toBeInTheDocument();
             const writesAfterIdle = setItemSpy.mock.calls.filter(([k]) => k === 'kurmatik_tv_chart_ring_v3').length;

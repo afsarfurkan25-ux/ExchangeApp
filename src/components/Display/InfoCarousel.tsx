@@ -460,8 +460,16 @@ const InfoCarouselView: React.FC<{
             .filter((s): s is ChartSlide => s !== null);
     }, [displayRates, chartItemsConfig, historyLogs, liveRingBuffer]);
 
-    // 7/24 Sabit Vitrin Modu: TV, Web ve PC'nin tamamında otomatik slayt döndürme KAPALIDIR.
-    // Noktalardan manuel geçiş her cihazda açıktır; arka planda periyodik zamanlayıcı ve gereksiz SVG çizimi çalışmaz.
+    // 30 sn'de bir grafik slaytları arasında otomatik geçiş (yalnızca >1 slayt varsa).
+    // .info-carousel-card contain: layout paint ile izole olduğu için ana tablo, başlık, saat ve alt bar 0 kez etkilenir.
+    const slideCount = slides.length;
+    useEffect(() => {
+        if (slideCount <= 1) return;
+        const timer = setInterval(() => {
+            setCurrentSlide((prev) => (prev + 1) % slideCount);
+        }, 30_000);
+        return () => clearInterval(timer);
+    }, [slideCount]);
 
     if (slides.length === 0) return null;
 

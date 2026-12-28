@@ -768,7 +768,7 @@ describe('7/24 (168 Saat = 7 Gün) TV Vitrin Sıfır-Yenileme ve Dayanıklılık
         }
     });
 
-    it('Native Android TV 7/24 Sabit Ekran Modu: Saat 1 sn yerine dakikada 1 yenilenir (saniye ibresiz), InfoCarousel 24 saat boyunca 0 otomatik slayt döner, değişmeyen satır referansı korunur ve hafif presence özeti kullanılır', () => {
+    it('Native Android TV 7/24 Modu: Saat 1 sn yerine dakikada 1 yenilenir (saniye ibresiz), InfoCarousel yalnızca 30 sn aralıkla slayt döner, değişmeyen satır referansı korunur ve hafif presence özeti kullanılır', () => {
         vi.useFakeTimers();
         try {
             vi.setSystemTime(new Date(Date.UTC(2026, 11, 25, 6, 0, 0))); // 09:00:00 TRT
@@ -817,30 +817,30 @@ describe('7/24 (168 Saat = 7 Gün) TV Vitrin Sıfır-Yenileme ve Dayanıklılık
             });
             const settledCarouselUpdates = carouselUpdates;
 
-            // 59 saniye boyunca SIFIR (0) saat veya grafik render'ı!
+            // 59 saniye boyunca saat 0 kez yenilenir, grafik 30. saniyede yalnızca 1 kez döner
             act(() => {
                 vi.advanceTimersByTime(59_000);
             });
             expect(clockUpdates).toBe(0);
-            expect(carouselUpdates).toBe(settledCarouselUpdates);
+            expect(carouselUpdates - settledCarouselUpdates).toBe(1);
 
-            // Tam dakika dönümünde saat 1 kez güncellenip 09:01 olur, grafik yine 0 kez döner
+            // Tam dakika dönümünde saat 1 kez güncellenip 09:01 olur, grafik 60. saniyede 2. kez döner
             act(() => {
                 vi.advanceTimersByTime(2_000);
             });
             expect(screen.getByText('09:01')).toBeInTheDocument();
             expect(clockUpdates).toBe(1);
-            expect(carouselUpdates).toBe(settledCarouselUpdates);
+            expect(carouselUpdates - settledCarouselUpdates).toBe(2);
 
-            // 1 saat boyunca (60 ayrı dakika adımı) grafik HİÇ otomatik slayt döndürmemeli (0 ek render!), saat tam 60 kez güncellenmeli (günde 1.440)
-            for (let m = 0; m < 60; m++) {
+            // 1 saat boyunca (120 ayrı 30 sn adımı): saat tam 60 kez (günde 1.440), grafik her 30 sn'de 1 (+120 geçiş) güncellenmeli
+            for (let s = 0; s < 120; s++) {
                 act(() => {
-                    vi.advanceTimersByTime(60_000);
+                    vi.advanceTimersByTime(30_000);
                 });
             }
             expect(screen.getByText('10:01')).toBeInTheDocument();
             expect(clockUpdates).toBe(61);
-            expect(carouselUpdates).toBe(settledCarouselUpdates);
+            expect(carouselUpdates - settledCarouselUpdates).toBe(122);
 
             // Değişmeyen satırların nesne referansı korunmalı (RateRow React.memo bozulmaz)
             const mixedRates: Rate[] = [
