@@ -255,4 +255,48 @@ describe('Admin / Yönetici / Üye mağaza adı izolasyonu', () => {
         });
         expect(mockUpdateSettings.mock.calls[0][0].shopName).toBe('MERKEZ VİTRİN');
     }, 15_000);
+
+    it('Yönetici /panel üzerinden tüm büyüklük ayarlarını (ürün adı, fiyat, alt bant yükseklik ve yazı) değiştirdiğinde yalnızca kendine özel kaydedilir', async () => {
+        const yonetici: Member = {
+            id: 'u-y3',
+            name: 'Kuyumcu Üç',
+            username: 'kuyumcu3',
+            password: '',
+            role: 'Yönetici',
+            status: 'Aktif',
+            shopName: 'KUYUMCU 3',
+        };
+        render(
+            <MemoryRouter>
+                <ExchangeContext.Provider value={makeContextValue(yonetici, makePrefs('KUYUMCU 3'))}>
+                    <NotificationProvider>
+                        <UserPanel />
+                    </NotificationProvider>
+                </ExchangeContext.Provider>
+            </MemoryRouter>
+        );
+
+        fireEvent.click(screen.getByRole('button', { name: /Kuyumcu Üç/i }));
+        fireEvent.click(screen.getByRole('button', { name: /Genel Ayarlar/i }));
+
+        fireEvent.click(await screen.findByRole('button', { name: /^Yazı boyutunu büyüt$/i })); // 160 -> 165
+        fireEvent.click(screen.getByRole('button', { name: /^Fiyat boyutunu büyüt$/i })); // 125 -> 130
+        fireEvent.click(screen.getByRole('button', { name: /^Alt bant yüksekliğini artır$/i })); // 100 -> 105
+        fireEvent.click(screen.getByRole('button', { name: /^Alt bant yazı boyutunu büyüt$/i })); // 100 -> 105
+
+        fireEvent.click(screen.getByRole('button', { name: /AYARLARI KAYDET/i }));
+
+        await waitFor(() => {
+            expect(mockUpdateSettings).toHaveBeenCalledTimes(1);
+            expect(mockUpdateMemberPreferences).toHaveBeenCalledWith({
+                shopName: 'KUYUMCU 3',
+                displayFontSize: 165,
+                priceFontSize: 130,
+                bottomBarScale: 105,
+                bottomBarFontSize: 105,
+            });
+        });
+        // Merkez global displayFontSize kesinlikle ezilmemeli!
+        expect(mockUpdateSettings.mock.calls[0][0].displayFontSize).toBe(160);
+    }, 15_000);
 });

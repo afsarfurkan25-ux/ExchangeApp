@@ -621,11 +621,12 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
                 qrUrl: normalizeQrUrl(settings.qrUrl, true),
             };
         } else if (currentUser.role === 'Admin' || currentUser.role === 'Yönetici') {
-            // Admin, Yönetici ve Üye birbirinden bağımsızdır: merkez ekran ayarları korunur, mağaza adı ve fiyat puntosu kullanıcıya özel ayrılır
+            // Admin, Yönetici ve Üye tamamen bağımsızdır: mağaza adı ve tüm büyüklük ayarları (ürün adı, fiyat, alt bant) kullanıcıya özeldir
             const ownShopName = (memberPreferences?.shopName || currentUser.shopName || settings.shopName).trim() || settings.shopName;
             next = {
                 ...settings,
                 shopName: ownShopName,
+                displayFontSize: clampDisplayFontSize(memberPreferences?.displayFontSize ?? settings.displayFontSize ?? 100),
                 priceFontSize: clampPriceFontSize(memberPreferences?.priceFontSize ?? settings.priceFontSize ?? DEFAULT_PRICE_FONT_SIZE),
                 bottomBarScale: clampBottomBarScale(memberPreferences?.bottomBarScale ?? settings.bottomBarScale ?? DEFAULT_BOTTOM_BAR_SCALE),
                 bottomBarFontSize: clampBottomBarFontSize(memberPreferences?.bottomBarFontSize ?? settings.bottomBarFontSize ?? DEFAULT_BOTTOM_BAR_FONT_SIZE),

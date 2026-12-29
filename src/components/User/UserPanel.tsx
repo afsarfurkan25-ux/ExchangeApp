@@ -441,7 +441,10 @@ const UserPanel: React.FC = () => {
             ...(shouldSaveBarFont ? { bottomBarFontSize: clampedBarFont } : {}),
         };
 
-        // Admin veya Yönetici /panel üzerinden kaydettiğinde ortak ayarları günceller; mağaza adı, fiyat puntosu ve özel alt bant boyutu kullanıcıya özel izole kaydedilir
+        const currentDisplayedFont = clampDisplayFontSize(displaySettings.displayFontSize ?? 100);
+        const shouldSaveDisplayFont = clampedFont !== currentDisplayedFont;
+
+        // Admin veya Yönetici /panel üzerinden kaydettiğinde ortak kayan yazı/QR korunur; mağaza adı ve TÜM büyüklük ayarları (ürün adı, fiyat, alt bant) yalnızca bu kullanıcıya özel izole kaydedilir
         if (canEdit) {
             const cleanShopName = localShopName.trim() || displaySettings.shopName;
             const ok = await updateSettings({
@@ -449,7 +452,7 @@ const UserPanel: React.FC = () => {
                 shopName: settings.shopName,
                 scrollingText: localScrollingText,
                 qrUrl: localQrUrl.trim(),
-                displayFontSize: clampedFont,
+                displayFontSize: settings.displayFontSize,
             });
             if (!ok) {
                 alert('Merkez genel ayarlar kaydedilemedi.');
@@ -457,6 +460,7 @@ const UserPanel: React.FC = () => {
             }
             const prefRes = await updateMemberPreferences({
                 shopName: cleanShopName,
+                ...(shouldSaveDisplayFont ? { displayFontSize: clampedFont } : {}),
                 priceFontSize: clampedPriceFont,
                 ...bottomBarPatch,
             });
@@ -465,11 +469,12 @@ const UserPanel: React.FC = () => {
                 return;
             }
             setLocalShopName(cleanShopName);
+            setLocalFontSize(clampedFont);
             setLocalPriceFontSize(clampedPriceFont);
             setLocalBottomBarScale(clampedBarScale);
             setLocalBottomBarFontSize(clampedBarFont);
             setSettingsDirty(false);
-            alert('Ayarlarınız başarıyla güncellendi! (Mağaza adınız, fiyat boyutunuz ve alt bant ölçüleriniz diğer hesaplardan bağımsız kaydedildi)');
+            alert('Ayarlarınız başarıyla güncellendi! (Mağaza adınız ve tüm büyüklük ayarlarınız diğer hesaplardan bağımsız kaydedildi)');
             return;
         }
 

@@ -49,7 +49,10 @@ const Dashboard: React.FC = () => {
     const context = useExchange();
     const { settings, updateSettings, memberPreferences, updateMemberPreferences, rates, updateRates, tickerItems, updateTickerItems, members, updateMembers, setMemberScreenLocked, deleteMembers, updateMemberPassword, historyLogs, clearHistory, logoutUser, currentUser, refreshTables, liveMarketRates, refreshAllData } = context;
     const ownShopName = (memberPreferences?.shopName || currentUser?.shopName || settings.shopName).trim() || settings.shopName;
+    const ownDisplayFontSize = clampDisplayFontSize(memberPreferences?.displayFontSize ?? settings.displayFontSize ?? 100);
     const ownPriceFontSize = clampPriceFontSize(memberPreferences?.priceFontSize ?? settings.priceFontSize ?? DEFAULT_PRICE_FONT_SIZE);
+    const ownBottomBarScale = clampBottomBarScale(memberPreferences?.bottomBarScale ?? settings.bottomBarScale ?? DEFAULT_BOTTOM_BAR_SCALE);
+    const ownBottomBarFontSize = clampBottomBarFontSize(memberPreferences?.bottomBarFontSize ?? settings.bottomBarFontSize ?? DEFAULT_BOTTOM_BAR_FONT_SIZE);
     const {
         platform: updaterPlatform,
         isBusy: isUpdaterBusy,
@@ -155,7 +158,7 @@ const Dashboard: React.FC = () => {
 
 
 
-    const [localFontSize, setLocalFontSize] = useState(settings.displayFontSize || 100);
+    const [localFontSize, setLocalFontSize] = useState(ownDisplayFontSize);
     const [localPriceFontSize, setLocalPriceFontSize] = useState<number>(ownPriceFontSize);
     const [localRightPanelWidth, setLocalRightPanelWidth] = useState<number>(
         clampRightPanelWidth(settings.rightPanelWidth ?? DEFAULT_RIGHT_PANEL_WIDTH)
@@ -163,12 +166,8 @@ const Dashboard: React.FC = () => {
     const [localProductColWidth, setLocalProductColWidth] = useState<number>(
         clampProductColWidth(settings.productColWidth ?? DEFAULT_PRODUCT_COL_WIDTH)
     );
-    const [localBottomBarScale, setLocalBottomBarScale] = useState<number>(
-        clampBottomBarScale(settings.bottomBarScale ?? DEFAULT_BOTTOM_BAR_SCALE)
-    );
-    const [localBottomBarFontSize, setLocalBottomBarFontSize] = useState<number>(
-        clampBottomBarFontSize(settings.bottomBarFontSize ?? DEFAULT_BOTTOM_BAR_FONT_SIZE)
-    );
+    const [localBottomBarScale, setLocalBottomBarScale] = useState<number>(ownBottomBarScale);
+    const [localBottomBarFontSize, setLocalBottomBarFontSize] = useState<number>(ownBottomBarFontSize);
 
     const error: string | null = null; // proxy kaldırıldı, hata kaynağı yok
 
@@ -262,17 +261,38 @@ const Dashboard: React.FC = () => {
         }
     }
 
+    const [prevOwnDisplayFontSize, setPrevOwnDisplayFontSize] = useState(ownDisplayFontSize);
+    if (prevOwnDisplayFontSize !== ownDisplayFontSize) {
+        setPrevOwnDisplayFontSize(ownDisplayFontSize);
+        if (!settingsDirty) {
+            setLocalFontSize(ownDisplayFontSize);
+        }
+    }
+
+    const [prevOwnBottomBarScale, setPrevOwnBottomBarScale] = useState(ownBottomBarScale);
+    if (prevOwnBottomBarScale !== ownBottomBarScale) {
+        setPrevOwnBottomBarScale(ownBottomBarScale);
+        if (!tickerDirty) {
+            setLocalBottomBarScale(ownBottomBarScale);
+        }
+    }
+
+    const [prevOwnBottomBarFontSize, setPrevOwnBottomBarFontSize] = useState(ownBottomBarFontSize);
+    if (prevOwnBottomBarFontSize !== ownBottomBarFontSize) {
+        setPrevOwnBottomBarFontSize(ownBottomBarFontSize);
+        if (!tickerDirty) {
+            setLocalBottomBarFontSize(ownBottomBarFontSize);
+        }
+    }
+
     const [prevSettings, setPrevSettings] = useState(settings);
     if (prevSettings !== settings) {
         setPrevSettings(settings);
         if (!settingsDirty) {
             setLocalTicker(settings.scrollingText);
             setLocalQrUrl(settings.qrUrl || "");
-            setLocalFontSize(settings.displayFontSize || 100);
             setLocalRightPanelWidth(clampRightPanelWidth(settings.rightPanelWidth ?? DEFAULT_RIGHT_PANEL_WIDTH));
             setLocalProductColWidth(clampProductColWidth(settings.productColWidth ?? DEFAULT_PRODUCT_COL_WIDTH));
-            setLocalBottomBarScale(clampBottomBarScale(settings.bottomBarScale ?? DEFAULT_BOTTOM_BAR_SCALE));
-            setLocalBottomBarFontSize(clampBottomBarFontSize(settings.bottomBarFontSize ?? DEFAULT_BOTTOM_BAR_FONT_SIZE));
             setLocalIsApiMode(Boolean(settings.isApiMode));
             setLocalMargin(String(settings.margin ?? 0));
             const eligibleNames = rates
@@ -511,17 +531,17 @@ const Dashboard: React.FC = () => {
 
         const cleanShopName = localShopName.trim() || ownShopName;
 
-        // 2. Merkez ayarları kaydet (mağaza adı kullanıcıya özel olduğu için global public.settings id=1.shop_name korunur)
+        // 2. Merkez ayarları kaydet (mağaza adı ve TÜM büyüklük ayarları kullanıcıya özel olduğu için global değerler korunur)
         const settingsOk = await updateSettings({
             ...settings,
             shopName: settings.shopName,
             scrollingText: localTicker,
             qrUrl: localQrUrl,
-            displayFontSize: clampDisplayFontSize(localFontSize),
+            displayFontSize: settings.displayFontSize,
             rightPanelWidth: clampRightPanelWidth(localRightPanelWidth),
             productColWidth: clampProductColWidth(localProductColWidth),
-            bottomBarScale: clampBottomBarScale(localBottomBarScale),
-            bottomBarFontSize: clampBottomBarFontSize(localBottomBarFontSize),
+            bottomBarScale: settings.bottomBarScale,
+            bottomBarFontSize: settings.bottomBarFontSize,
             isApiMode: localIsApiMode,
             margin: parsedMargin,
             chartItems: effectiveChartItemsToSave,
@@ -531,17 +551,26 @@ const Dashboard: React.FC = () => {
             return;
         }
 
-        // 2b. Kullanıcının (Admin / Yönetici) kendi mağaza adını ve alış/satış fiyat puntosunu izole olarak kaydet
+        // 2b. Kullanıcının (Admin / Yönetici) kendi mağaza adını ve tüm büyüklük ayarlarını izole olarak kaydet
+        const cleanDisplayFontSize = clampDisplayFontSize(localFontSize);
         const cleanPriceFontSize = clampPriceFontSize(localPriceFontSize);
+        const cleanBarScale = clampBottomBarScale(localBottomBarScale);
+        const cleanBarFont = clampBottomBarFontSize(localBottomBarFontSize);
         const shopNameChanged =
             cleanShopName !== ownShopName ||
             cleanShopName !== (memberPreferences?.shopName || '').trim() ||
             cleanShopName !== (currentUser?.shopName || '').trim();
+        const displayFontChanged = cleanDisplayFontSize !== ownDisplayFontSize;
         const priceFontChanged = cleanPriceFontSize !== clampPriceFontSize(memberPreferences?.priceFontSize ?? DEFAULT_PRICE_FONT_SIZE);
-        if (currentUser && (shopNameChanged || priceFontChanged)) {
+        const barScaleChanged = cleanBarScale !== ownBottomBarScale || memberPreferences?.bottomBarScale !== undefined;
+        const barFontChanged = cleanBarFont !== ownBottomBarFontSize || memberPreferences?.bottomBarFontSize !== undefined;
+        if (currentUser && (shopNameChanged || displayFontChanged || priceFontChanged || barScaleChanged || barFontChanged)) {
             const prefRes = await updateMemberPreferences({
                 shopName: cleanShopName,
+                ...(displayFontChanged ? { displayFontSize: cleanDisplayFontSize } : {}),
                 priceFontSize: cleanPriceFontSize,
+                ...(barScaleChanged ? { bottomBarScale: cleanBarScale } : {}),
+                ...(barFontChanged ? { bottomBarFontSize: cleanBarFont } : {}),
             });
             if (!prefRes.ok) {
                 alert('Kullanıcı ayarları kaydedilemedi: ' + (prefRes.error || 'Yetki hatası'));
@@ -549,7 +578,10 @@ const Dashboard: React.FC = () => {
             }
         }
         setLocalShopName(cleanShopName);
+        setLocalFontSize(cleanDisplayFontSize);
         setLocalPriceFontSize(cleanPriceFontSize);
+        setLocalBottomBarScale(cleanBarScale);
+        setLocalBottomBarFontSize(cleanBarFont);
         setSettingsDirty(false);
 
         if (currentUser?.id) {
@@ -602,23 +634,21 @@ const Dashboard: React.FC = () => {
         if (!tickerOk) return;
         const cleanBarScale = clampBottomBarScale(localBottomBarScale);
         const cleanBarFont = clampBottomBarFontSize(localBottomBarFontSize);
-        const settingsOk = await updateSettings({
-            ...settings,
+        // Alt bant yükseklik ve ürün yazı boyutu her kullanıcıya özel kaydedilir (diğer kullanıcıları etkilemez)
+        const prefRes = await updateMemberPreferences({
             bottomBarScale: cleanBarScale,
             bottomBarFontSize: cleanBarFont,
         });
-        if (!settingsOk) {
-            alert('Alt bant verileri kaydedildi ancak yükseklik/yazı boyutu ayarları kaydedilemedi.');
+        if (!prefRes.ok) {
+            alert('Alt bant verileri kaydedildi ancak kişisel alt bant boyutu kaydedilemedi: ' + (prefRes.error || 'Yetki hatası'));
             return;
         }
-        await updateMemberPreferences({
-            bottomBarScale: cleanBarScale,
-            bottomBarFontSize: cleanBarFont,
-        });
+        setLocalBottomBarScale(cleanBarScale);
+        setLocalBottomBarFontSize(cleanBarFont);
         setTickerDirty(false);
         setSavePopupSummary(
             `<div style="display:flex;justify-content:space-between">
-                <span>📉 Alt Bant Verileri & Boyut</span>
+                <span>📉 Alt Bant Verileri & Kişisel Boyut</span>
                 <strong style="color:#4ADE80">${localTickerItems.length} kayıt • Y:%${cleanBarScale} / W:%${cleanBarFont}</strong>
              </div>`
         );
@@ -644,8 +674,8 @@ const Dashboard: React.FC = () => {
             chartItems: validSelected,
             rightPanelWidth: clampRightPanelWidth(localRightPanelWidth),
             productColWidth: clampProductColWidth(localProductColWidth),
-            bottomBarScale: clampBottomBarScale(localBottomBarScale),
-            bottomBarFontSize: clampBottomBarFontSize(localBottomBarFontSize),
+            bottomBarScale: settings.bottomBarScale,
+            bottomBarFontSize: settings.bottomBarFontSize,
         });
         if (!ok) {
             alert('Grafik barı seçimi veritabanına kaydedilemedi.');
@@ -656,7 +686,7 @@ const Dashboard: React.FC = () => {
             localShopName.trim() !== ownShopName ||
             localTicker !== settings.scrollingText ||
             (localQrUrl || '') !== (settings.qrUrl || '') ||
-            localFontSize !== (settings.displayFontSize || 100) ||
+            localFontSize !== ownDisplayFontSize ||
             localPriceFontSize !== ownPriceFontSize ||
             localIsApiMode !== Boolean(settings.isApiMode) ||
             String(localMargin) !== String(settings.margin ?? 0);
