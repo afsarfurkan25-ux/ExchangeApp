@@ -4,10 +4,8 @@ import { ExchangeProvider, ExchangeContext } from './context/ExchangeContext';
 import {
   DEFAULT_RIGHT_PANEL_WIDTH,
   DEFAULT_PRODUCT_COL_WIDTH,
-  DEFAULT_BOTTOM_BAR_SCALE,
   clampRightPanelWidth,
   clampProductColWidth,
-  clampBottomBarScale,
 } from './utils/priceGuard';
 import type { UserRole } from './context/ExchangeContext';
 import { useOptionalShowcaseCore, type ShowcaseCoreValue } from './context/ShowcaseContexts';
@@ -104,7 +102,6 @@ const BOTTOM_BAR_FALLBACK_STYLE: React.CSSProperties = { height: '40px', flexShr
 interface LocalLayoutOverride {
   rightPanelWidth?: number;
   productColWidth?: number;
-  bottomBarScale?: number;
 }
 
 function loadLocalLayoutOverride(): LocalLayoutOverride | null {
@@ -117,7 +114,6 @@ function loadLocalLayoutOverride(): LocalLayoutOverride | null {
     return {
       rightPanelWidth: parsed.rightPanelWidth !== undefined ? clampRightPanelWidth(parsed.rightPanelWidth) : undefined,
       productColWidth: parsed.productColWidth !== undefined ? clampProductColWidth(parsed.productColWidth) : undefined,
-      bottomBarScale: parsed.bottomBarScale !== undefined ? clampBottomBarScale(parsed.bottomBarScale) : undefined,
     };
   } catch {
     return null;
@@ -151,8 +147,7 @@ const DisplayScreenCore: React.FC<{ core: ShowcaseCoreValue }> = React.memo(({ c
   // Merkezden (Admin panelden) yeni genişlik ayarı geldiğinde yerel önizleme kilidini senkronla
   const serverRightWidth = clampRightPanelWidth(displaySettings.rightPanelWidth ?? DEFAULT_RIGHT_PANEL_WIDTH);
   const serverProductColWidth = clampProductColWidth(displaySettings.productColWidth ?? DEFAULT_PRODUCT_COL_WIDTH);
-  const serverBottomBarScale = clampBottomBarScale(displaySettings.bottomBarScale ?? DEFAULT_BOTTOM_BAR_SCALE);
-  const serverWidthsSig = `${serverRightWidth}:${serverProductColWidth}:${serverBottomBarScale}`;
+  const serverWidthsSig = `${serverRightWidth}:${serverProductColWidth}`;
   const [prevServerWidthsSig, setPrevServerWidthsSig] = useState(serverWidthsSig);
   if (prevServerWidthsSig !== serverWidthsSig) {
     setPrevServerWidthsSig(serverWidthsSig);
@@ -177,7 +172,6 @@ const DisplayScreenCore: React.FC<{ core: ShowcaseCoreValue }> = React.memo(({ c
 
   const effectiveRightPanelWidth = localLayout?.rightPanelWidth ?? serverRightWidth;
   const effectiveProductColWidth = localLayout?.productColWidth ?? serverProductColWidth;
-  const effectiveBottomBarScale = localLayout?.bottomBarScale ?? serverBottomBarScale;
 
   const updateLocalLayout = useCallback((patch: LocalLayoutOverride) => {
     setLayoutSaveStatus('idle');
@@ -189,23 +183,19 @@ const DisplayScreenCore: React.FC<{ core: ShowcaseCoreValue }> = React.memo(({ c
         productColWidth: patch.productColWidth !== undefined
           ? clampProductColWidth(patch.productColWidth)
           : (prev?.productColWidth ?? serverProductColWidth),
-        bottomBarScale: patch.bottomBarScale !== undefined
-          ? clampBottomBarScale(patch.bottomBarScale)
-          : (prev?.bottomBarScale ?? serverBottomBarScale),
       };
       try {
         window.localStorage?.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(next));
       } catch { /* ignore */ }
       return next;
     });
-  }, [serverRightWidth, serverProductColWidth, serverBottomBarScale]);
+  }, [serverRightWidth, serverProductColWidth]);
 
   const handleResetLayout = useCallback(() => {
     setLayoutSaveStatus('idle');
     const defaults: LocalLayoutOverride = {
       rightPanelWidth: DEFAULT_RIGHT_PANEL_WIDTH,
       productColWidth: DEFAULT_PRODUCT_COL_WIDTH,
-      bottomBarScale: DEFAULT_BOTTOM_BAR_SCALE,
     };
     setLocalLayout(defaults);
     try {
@@ -220,7 +210,6 @@ const DisplayScreenCore: React.FC<{ core: ShowcaseCoreValue }> = React.memo(({ c
       ...settings,
       rightPanelWidth: effectiveRightPanelWidth,
       productColWidth: effectiveProductColWidth,
-      bottomBarScale: effectiveBottomBarScale,
     });
     if (ok) {
       setLayoutSaveStatus('saved');
@@ -231,7 +220,7 @@ const DisplayScreenCore: React.FC<{ core: ShowcaseCoreValue }> = React.memo(({ c
     } else {
       setLayoutSaveStatus('idle');
     }
-  }, [canSaveCentralLayout, updateSettings, settings, effectiveRightPanelWidth, effectiveProductColWidth, effectiveBottomBarScale]);
+  }, [canSaveCentralLayout, updateSettings, settings, effectiveRightPanelWidth, effectiveProductColWidth]);
 
   const handleRightPanelResizerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     if (!mainContentRef.current) return;
@@ -708,25 +697,8 @@ const DisplayScreenCore: React.FC<{ core: ShowcaseCoreValue }> = React.memo(({ c
             />
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: '#E2E8F0', fontWeight: 700 }}>
-              <span>3. Alt Bant Boyutu (HAS / ONS)</span>
-              <span style={{ color: '#F5D56E', fontFamily: 'var(--font-mono)' }}>%{effectiveBottomBarScale}</span>
-            </div>
-            <input
-              type="range"
-              min={70}
-              max={200}
-              step={5}
-              aria-label="Alt Bant Boyutu"
-              value={effectiveBottomBarScale}
-              onChange={(e) => updateLocalLayout({ bottomBarScale: Number(e.target.value) })}
-              style={{ width: '100%', accentColor: '#D4A731', cursor: 'pointer' }}
-            />
-          </div>
-
           <div style={{ fontSize: '11px', color: '#94A3B8', lineHeight: 1.35 }}>
-            İpucu: Tablodaki <strong>ÜRÜN | ALIŞ</strong> çizgisini veya sağ panelin sol kenarını doğrudan fareyle sürükleyerek de ayarlayabilirsiniz.
+            İpucu: Alt bant yüksekliği ve yazı boyutu artık her kullanıcının kendi panelinden ayarlanır.
           </div>
 
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
@@ -775,7 +747,6 @@ const DisplayScreenCore: React.FC<{ core: ShowcaseCoreValue }> = React.memo(({ c
 
       <WidgetErrorBoundary name="BottomBar" fallbackStyle={BOTTOM_BAR_FALLBACK_STYLE}>
         <BottomBar
-          bottomBarScale={effectiveBottomBarScale}
           isFullscreen={isFullscreen}
           onToggleFullscreen={toggleFullscreen}
           isLayoutTunerOpen={isLayoutTunerOpen}

@@ -10,8 +10,12 @@ import {
     formatRatesForEditor,
     DEFAULT_QR_URL,
     DEFAULT_PRICE_FONT_SIZE,
+    DEFAULT_BOTTOM_BAR_SCALE,
+    DEFAULT_BOTTOM_BAR_FONT_SIZE,
     clampDisplayFontSize,
     clampPriceFontSize,
+    clampBottomBarScale,
+    clampBottomBarFontSize,
     validateTickerItemValue,
     isEmptySellValue,
 } from '../../utils/priceGuard';
@@ -76,6 +80,8 @@ const UserPanel: React.FC = () => {
             setLocalQrUrl(displaySettings.qrUrl || '');
             setLocalFontSize(displaySettings.displayFontSize || 100);
             setLocalPriceFontSize(clampPriceFontSize(displaySettings.priceFontSize ?? DEFAULT_PRICE_FONT_SIZE));
+            setLocalBottomBarScale(clampBottomBarScale(displaySettings.bottomBarScale ?? DEFAULT_BOTTOM_BAR_SCALE));
+            setLocalBottomBarFontSize(clampBottomBarFontSize(displaySettings.bottomBarFontSize ?? DEFAULT_BOTTOM_BAR_FONT_SIZE));
         });
     };
 
@@ -93,6 +99,12 @@ const UserPanel: React.FC = () => {
     const [localFontSize, setLocalFontSize] = useState<number>(displaySettings.displayFontSize || 100);
     const [localPriceFontSize, setLocalPriceFontSize] = useState<number>(
         clampPriceFontSize(displaySettings.priceFontSize ?? DEFAULT_PRICE_FONT_SIZE)
+    );
+    const [localBottomBarScale, setLocalBottomBarScale] = useState<number>(
+        clampBottomBarScale(displaySettings.bottomBarScale ?? DEFAULT_BOTTOM_BAR_SCALE)
+    );
+    const [localBottomBarFontSize, setLocalBottomBarFontSize] = useState<number>(
+        clampBottomBarFontSize(displaySettings.bottomBarFontSize ?? DEFAULT_BOTTOM_BAR_FONT_SIZE)
     );
     const [localMarginType, setLocalMarginType] = useState<'percent' | 'amount'>(memberPreferences?.marginType || 'percent');
     const [localMarginBuy, setLocalMarginBuy] = useState<string>(String(memberPreferences?.marginBuy ?? 0));
@@ -156,6 +168,8 @@ const UserPanel: React.FC = () => {
             setLocalQrUrl(displaySettings.qrUrl || '');
             setLocalFontSize(displaySettings.displayFontSize || 100);
             setLocalPriceFontSize(clampPriceFontSize(displaySettings.priceFontSize ?? DEFAULT_PRICE_FONT_SIZE));
+            setLocalBottomBarScale(clampBottomBarScale(displaySettings.bottomBarScale ?? DEFAULT_BOTTOM_BAR_SCALE));
+            setLocalBottomBarFontSize(clampBottomBarFontSize(displaySettings.bottomBarFontSize ?? DEFAULT_BOTTOM_BAR_FONT_SIZE));
         }
     }
 
@@ -416,8 +430,18 @@ const UserPanel: React.FC = () => {
 
         const clampedFont = clampDisplayFontSize(localFontSize);
         const clampedPriceFont = clampPriceFontSize(localPriceFontSize);
+        const clampedBarScale = clampBottomBarScale(localBottomBarScale);
+        const clampedBarFont = clampBottomBarFontSize(localBottomBarFontSize);
+        const currentDisplayedBarScale = clampBottomBarScale(displaySettings.bottomBarScale ?? DEFAULT_BOTTOM_BAR_SCALE);
+        const currentDisplayedBarFont = clampBottomBarFontSize(displaySettings.bottomBarFontSize ?? DEFAULT_BOTTOM_BAR_FONT_SIZE);
+        const shouldSaveBarScale = clampedBarScale !== currentDisplayedBarScale || memberPreferences?.bottomBarScale !== undefined;
+        const shouldSaveBarFont = clampedBarFont !== currentDisplayedBarFont || memberPreferences?.bottomBarFontSize !== undefined;
+        const bottomBarPatch = {
+            ...(shouldSaveBarScale ? { bottomBarScale: clampedBarScale } : {}),
+            ...(shouldSaveBarFont ? { bottomBarFontSize: clampedBarFont } : {}),
+        };
 
-        // Admin veya Yönetici /panel üzerinden kaydettiğinde ortak ayarları günceller; mağaza adı ve fiyat puntosu kullanıcıya özel izole kaydedilir
+        // Admin veya Yönetici /panel üzerinden kaydettiğinde ortak ayarları günceller; mağaza adı, fiyat puntosu ve özel alt bant boyutu kullanıcıya özel izole kaydedilir
         if (canEdit) {
             const cleanShopName = localShopName.trim() || displaySettings.shopName;
             const ok = await updateSettings({
@@ -434,6 +458,7 @@ const UserPanel: React.FC = () => {
             const prefRes = await updateMemberPreferences({
                 shopName: cleanShopName,
                 priceFontSize: clampedPriceFont,
+                ...bottomBarPatch,
             });
             if (!prefRes.ok) {
                 alert('Kullanıcı ayarlarınız kaydedilemedi: ' + (prefRes.error || 'Yetki hatası'));
@@ -441,8 +466,10 @@ const UserPanel: React.FC = () => {
             }
             setLocalShopName(cleanShopName);
             setLocalPriceFontSize(clampedPriceFont);
+            setLocalBottomBarScale(clampedBarScale);
+            setLocalBottomBarFontSize(clampedBarFont);
             setSettingsDirty(false);
-            alert('Ayarlarınız başarıyla güncellendi! (Mağaza adınız ve fiyat boyutunuz diğer hesaplardan bağımsız kaydedildi)');
+            alert('Ayarlarınız başarıyla güncellendi! (Mağaza adınız, fiyat boyutunuz ve alt bant ölçüleriniz diğer hesaplardan bağımsız kaydedildi)');
             return;
         }
 
@@ -461,6 +488,7 @@ const UserPanel: React.FC = () => {
             qrUrl: localQrUrl.trim(),
             displayFontSize: clampedFont,
             priceFontSize: clampedPriceFont,
+            ...bottomBarPatch,
             marginType: localMarginType,
             marginBuy: mBuy,
             marginSell: mSell,
@@ -1745,6 +1773,112 @@ const UserPanel: React.FC = () => {
                                     <span>%70 (Küçük)</span>
                                     <span>%125 (Varsayılan)</span>
                                     <span>%160 (En Büyük — Taşmaz)</span>
+                                </div>
+                            </div>
+
+                            {/* Alt Bant Yüksekliği ve Ürün Yazı Boyutu (Kullanıcıya Özel — Merkez ve Diğer Dükkânları Etkilemez) */}
+                            <div style={{
+                                marginBottom: '24px',
+                                padding: '14px 16px',
+                                borderRadius: '10px',
+                                background: 'rgba(13, 19, 38, 0.72)',
+                                border: '1px solid rgba(212, 167, 49, 0.24)',
+                            }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', gap: '8px', flexWrap: 'wrap' }}>
+                                    <span style={{ color: '#F5D56E', fontSize: '13px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.8px' }}>
+                                        ALT BANT YÜKSEKLİĞİ &amp; YAZI BOYUTU
+                                    </span>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setLocalBottomBarScale(DEFAULT_BOTTOM_BAR_SCALE);
+                                            setLocalBottomBarFontSize(DEFAULT_BOTTOM_BAR_FONT_SIZE);
+                                            setSettingsDirty(true);
+                                        }}
+                                        style={{
+                                            background: 'rgba(255,255,255,0.06)',
+                                            border: '1px solid rgba(212,167,49,0.3)',
+                                            color: '#F5D56E',
+                                            borderRadius: '6px',
+                                            padding: '3px 9px',
+                                            fontSize: '11px',
+                                            fontWeight: 700,
+                                            cursor: 'pointer',
+                                        }}
+                                    >
+                                        Varsayılan (%100)
+                                    </button>
+                                </div>
+
+                                <div style={{ marginBottom: '14px' }}>
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '6px', flexWrap: 'wrap' }}>
+                                        <label style={{ display: 'block', color: '#E2E8F0', fontSize: '12.5px', fontWeight: 700, margin: 0 }}>
+                                            Alt Bant Yüksekliği (%{localBottomBarScale})
+                                        </label>
+                                        <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                                            <button
+                                                type="button"
+                                                aria-label="Alt bant yüksekliğini azalt"
+                                                onClick={() => { setLocalBottomBarScale(clampBottomBarScale(localBottomBarScale - 5)); setSettingsDirty(true); }}
+                                                style={{ background: 'rgba(255,255,255,0.06)', color: '#F5D56E', border: '1px solid rgba(212,167,49,0.4)', borderRadius: '6px', width: '30px', height: '28px', cursor: 'pointer', fontSize: '16px', fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                                            >-</button>
+                                            <span style={{ color: '#F5D56E', fontWeight: 800, fontSize: '13px', minWidth: '42px', textAlign: 'center' }}>%{localBottomBarScale}</span>
+                                            <button
+                                                type="button"
+                                                aria-label="Alt bant yüksekliğini artır"
+                                                onClick={() => { setLocalBottomBarScale(clampBottomBarScale(localBottomBarScale + 5)); setSettingsDirty(true); }}
+                                                style={{ background: 'rgba(255,255,255,0.06)', color: '#F5D56E', border: '1px solid rgba(212,167,49,0.4)', borderRadius: '6px', width: '30px', height: '28px', cursor: 'pointer', fontSize: '16px', fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                                            >+</button>
+                                        </div>
+                                    </div>
+                                    <input
+                                        type="range"
+                                        min={70}
+                                        max={200}
+                                        step={5}
+                                        aria-label="Alt Bant Yüksekliği"
+                                        value={localBottomBarScale}
+                                        onChange={(e) => { setLocalBottomBarScale(Number(e.target.value)); setSettingsDirty(true); }}
+                                        style={{ width: '100%', accentColor: '#D4A731', cursor: 'pointer' }}
+                                    />
+                                </div>
+
+                                <div>
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '6px', flexWrap: 'wrap' }}>
+                                        <label style={{ display: 'block', color: '#E2E8F0', fontSize: '12.5px', fontWeight: 700, margin: 0 }}>
+                                            Alt Bant Ürün Yazı Boyutu (%{localBottomBarFontSize})
+                                        </label>
+                                        <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                                            <button
+                                                type="button"
+                                                aria-label="Alt bant yazı boyutunu küçült"
+                                                onClick={() => { setLocalBottomBarFontSize(clampBottomBarFontSize(localBottomBarFontSize - 5)); setSettingsDirty(true); }}
+                                                style={{ background: 'rgba(255,255,255,0.06)', color: '#4ADE80', border: '1px solid rgba(74,222,128,0.4)', borderRadius: '6px', width: '30px', height: '28px', cursor: 'pointer', fontSize: '16px', fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                                            >-</button>
+                                            <span style={{ color: '#4ADE80', fontWeight: 800, fontSize: '13px', minWidth: '42px', textAlign: 'center' }}>%{localBottomBarFontSize}</span>
+                                            <button
+                                                type="button"
+                                                aria-label="Alt bant yazı boyutunu büyüt"
+                                                onClick={() => { setLocalBottomBarFontSize(clampBottomBarFontSize(localBottomBarFontSize + 5)); setSettingsDirty(true); }}
+                                                style={{ background: 'rgba(255,255,255,0.06)', color: '#4ADE80', border: '1px solid rgba(74,222,128,0.4)', borderRadius: '6px', width: '30px', height: '28px', cursor: 'pointer', fontSize: '16px', fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                                            >+</button>
+                                        </div>
+                                    </div>
+                                    <input
+                                        type="range"
+                                        min={70}
+                                        max={200}
+                                        step={5}
+                                        aria-label="Alt Bant Ürün Yazı Boyutu"
+                                        value={localBottomBarFontSize}
+                                        onChange={(e) => { setLocalBottomBarFontSize(Number(e.target.value)); setSettingsDirty(true); }}
+                                        style={{ width: '100%', accentColor: '#4ADE80', cursor: 'pointer' }}
+                                    />
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: '#8B97B8', marginTop: '4px' }}>
+                                        <span>%70 (Küçük)</span>
+                                        <span>%100 (Standart)</span>
+                                        <span>%200 (En Büyük)</span>
+                                    </div>
                                 </div>
                             </div>
 

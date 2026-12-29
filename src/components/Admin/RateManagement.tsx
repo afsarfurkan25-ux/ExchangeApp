@@ -8,9 +8,13 @@ import {
     DEFAULT_RIGHT_PANEL_WIDTH,
     DEFAULT_PRODUCT_COL_WIDTH,
     DEFAULT_PRICE_FONT_SIZE,
+    DEFAULT_BOTTOM_BAR_SCALE,
+    DEFAULT_BOTTOM_BAR_FONT_SIZE,
     DEFAULT_QR_URL,
     clampDisplayFontSize,
     clampPriceFontSize,
+    clampBottomBarScale,
+    clampBottomBarFontSize,
 } from '../../utils/priceGuard';
 import { playPriceUpdateChime } from '../../utils/soundChime';
 
@@ -173,6 +177,10 @@ interface RateManagementProps {
     setLocalRightPanelWidth?: (val: number) => void;
     localProductColWidth?: number;
     setLocalProductColWidth?: (val: number) => void;
+    localBottomBarScale?: number;
+    setLocalBottomBarScale?: (val: number) => void;
+    localBottomBarFontSize?: number;
+    setLocalBottomBarFontSize?: (val: number) => void;
 }
 
 // ─── Component ──────────────────────────────────────────────────────────────
@@ -204,6 +212,10 @@ const RateManagement: React.FC<RateManagementProps> = ({
     setLocalRightPanelWidth,
     localProductColWidth = DEFAULT_PRODUCT_COL_WIDTH,
     setLocalProductColWidth,
+    localBottomBarScale = DEFAULT_BOTTOM_BAR_SCALE,
+    setLocalBottomBarScale,
+    localBottomBarFontSize = DEFAULT_BOTTOM_BAR_FONT_SIZE,
+    setLocalBottomBarFontSize,
     localPriceFontSize = DEFAULT_PRICE_FONT_SIZE,
     setLocalPriceFontSize,
 }) => {
@@ -887,6 +899,146 @@ const RateManagement: React.FC<RateManagementProps> = ({
                         <span>+</span> Yeni Ekle
                     </button>
                 </div>
+
+                {/* Alt Bant Yükseklik & Ürün Yazı Boyutu Ayarları */}
+                {(setLocalBottomBarScale || setLocalBottomBarFontSize) && (
+                    <div style={{
+                        marginBottom: '18px',
+                        padding: '16px 18px',
+                        borderRadius: '12px',
+                        background: 'rgba(13, 19, 38, 0.72)',
+                        border: '1px solid rgba(212, 167, 49, 0.25)',
+                    }}>
+                        <div style={{
+                            display: 'grid',
+                            gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+                            gap: '16px',
+                        }}>
+                            {setLocalBottomBarScale && (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                                        <span style={{ fontSize: '13px', fontWeight: 700, color: '#E2E8F0' }}>
+                                            1. Alt Bant Yüksekliği
+                                        </span>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                            <button
+                                                type="button"
+                                                aria-label="Alt bant yüksekliğini azalt"
+                                                onClick={() => setLocalBottomBarScale(clampBottomBarScale(localBottomBarScale - 5))}
+                                                style={{ background: 'rgba(255,255,255,0.06)', color: '#F5D56E', border: '1px solid rgba(212,167,49,0.35)', borderRadius: '6px', width: '28px', height: '26px', cursor: 'pointer', fontSize: '16px', fontWeight: 800, lineHeight: 1 }}
+                                            >-</button>
+                                            <span style={{ fontSize: '13px', fontWeight: 800, color: '#F5D56E', fontFamily: 'var(--font-mono)', minWidth: '44px', textAlign: 'center' }}>
+                                                %{clampBottomBarScale(localBottomBarScale)}
+                                            </span>
+                                            <button
+                                                type="button"
+                                                aria-label="Alt bant yüksekliğini artır"
+                                                onClick={() => setLocalBottomBarScale(clampBottomBarScale(localBottomBarScale + 5))}
+                                                style={{ background: 'rgba(255,255,255,0.06)', color: '#F5D56E', border: '1px solid rgba(212,167,49,0.35)', borderRadius: '6px', width: '28px', height: '26px', cursor: 'pointer', fontSize: '16px', fontWeight: 800, lineHeight: 1 }}
+                                            >+</button>
+                                        </div>
+                                    </div>
+                                    <input
+                                        type="range"
+                                        min={70}
+                                        max={200}
+                                        step={5}
+                                        aria-label="Alt Bant Yüksekliği"
+                                        value={clampBottomBarScale(localBottomBarScale)}
+                                        onChange={(e) => setLocalBottomBarScale(Number(e.target.value))}
+                                        style={{ width: '100%', accentColor: '#D4A731', cursor: 'pointer' }}
+                                    />
+                                    <span style={{ fontSize: '11.5px', color: '#94A3B8' }}>
+                                        Alt şeridin yüksekliğini ayarlar (Varsayılan: %{DEFAULT_BOTTOM_BAR_SCALE}, dünkü 1080p ≈ %115).
+                                    </span>
+                                </div>
+                            )}
+
+                            {setLocalBottomBarFontSize && (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                                        <span style={{ fontSize: '13px', fontWeight: 700, color: '#E2E8F0' }}>
+                                            2. Alt Bant Ürün Yazı Boyutu
+                                        </span>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                            <button
+                                                type="button"
+                                                aria-label="Alt bant yazı boyutunu küçült"
+                                                onClick={() => setLocalBottomBarFontSize(clampBottomBarFontSize(localBottomBarFontSize - 5))}
+                                                style={{ background: 'rgba(255,255,255,0.06)', color: '#4ADE80', border: '1px solid rgba(74,222,128,0.35)', borderRadius: '6px', width: '28px', height: '26px', cursor: 'pointer', fontSize: '16px', fontWeight: 800, lineHeight: 1 }}
+                                            >-</button>
+                                            <span style={{ fontSize: '13px', fontWeight: 800, color: '#4ADE80', fontFamily: 'var(--font-mono)', minWidth: '44px', textAlign: 'center' }}>
+                                                %{clampBottomBarFontSize(localBottomBarFontSize)}
+                                            </span>
+                                            <button
+                                                type="button"
+                                                aria-label="Alt bant yazı boyutunu büyüt"
+                                                onClick={() => setLocalBottomBarFontSize(clampBottomBarFontSize(localBottomBarFontSize + 5))}
+                                                style={{ background: 'rgba(255,255,255,0.06)', color: '#4ADE80', border: '1px solid rgba(74,222,128,0.35)', borderRadius: '6px', width: '28px', height: '26px', cursor: 'pointer', fontSize: '16px', fontWeight: 800, lineHeight: 1 }}
+                                            >+</button>
+                                        </div>
+                                    </div>
+                                    <input
+                                        type="range"
+                                        min={70}
+                                        max={200}
+                                        step={5}
+                                        aria-label="Alt Bant Ürün Yazı Boyutu"
+                                        value={clampBottomBarFontSize(localBottomBarFontSize)}
+                                        onChange={(e) => setLocalBottomBarFontSize(Number(e.target.value))}
+                                        style={{ width: '100%', accentColor: '#4ADE80', cursor: 'pointer' }}
+                                    />
+                                    <span style={{ fontSize: '11.5px', color: '#94A3B8' }}>
+                                        USD/TRY, EUR/TRY, HAS ve ONS etiket/fiyat yazılarını bağımsız büyütür (Varsayılan: %{DEFAULT_BOTTOM_BAR_FONT_SIZE}).
+                                    </span>
+                                </div>
+                            )}
+                        </div>
+
+                        {/* Canlı mini önizleme şeridi */}
+                        {(() => {
+                            const pH = clampBottomBarScale(localBottomBarScale) / 100;
+                            const pF = clampBottomBarFontSize(localBottomBarFontSize) / 100;
+                            const sampleLabel = `${Math.round(14 * pF)}px`;
+                            const sampleVal = `${Math.round(18 * pF)}px`;
+                            return (
+                                <div style={{
+                                    marginTop: '14px',
+                                    paddingTop: `${Math.round(6 * pH)}px`,
+                                    paddingBottom: `${Math.round(6 * pH)}px`,
+                                    paddingLeft: '14px',
+                                    paddingRight: '14px',
+                                    minHeight: `${Math.round(44 * pH)}px`,
+                                    borderRadius: '8px',
+                                    background: 'linear-gradient(135deg, rgba(16, 23, 42, 0.98), rgba(9, 13, 24, 0.99))',
+                                    border: '1px solid rgba(212, 167, 49, 0.3)',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-around',
+                                    overflow: 'hidden',
+                                    whiteSpace: 'nowrap',
+                                }}>
+                                    <span style={{ display: 'inline-flex', alignItems: 'center' }}>
+                                        <span style={{ fontSize: sampleLabel, fontWeight: 800, color: '#E5BC4A', marginRight: '6px' }}>USD/TRY</span>
+                                        <span style={{ fontSize: sampleVal, fontWeight: 800, color: '#F5D56E', fontFamily: 'var(--font-mono)' }}>51.25 - 52.00</span>
+                                    </span>
+                                    <span style={{ display: 'inline-flex', alignItems: 'center' }}>
+                                        <span style={{ fontSize: sampleLabel, fontWeight: 800, color: '#E5BC4A', marginRight: '6px' }}>EUR/TRY</span>
+                                        <span style={{ fontSize: sampleVal, fontWeight: 800, color: '#F5D56E', fontFamily: 'var(--font-mono)' }}>54.50 - 55.25</span>
+                                    </span>
+                                    <span style={{ display: 'inline-flex', alignItems: 'center' }}>
+                                        <span style={{ fontSize: sampleLabel, fontWeight: 800, color: '#E5BC4A', marginRight: '6px' }}>HAS</span>
+                                        <span style={{ fontSize: sampleVal, fontWeight: 800, color: '#F5D56E', fontFamily: 'var(--font-mono)' }}>6047.02</span>
+                                    </span>
+                                    <span style={{ display: 'inline-flex', alignItems: 'center' }}>
+                                        <span style={{ fontSize: sampleLabel, fontWeight: 800, color: '#E5BC4A', marginRight: '6px' }}>ONS</span>
+                                        <span style={{ fontSize: sampleVal, fontWeight: 800, color: '#F5D56E', fontFamily: 'var(--font-mono)' }}>3610.42</span>
+                                    </span>
+                                </div>
+                            );
+                        })()}
+                    </div>
+                )}
                 <div style={{ overflowX: 'auto' }}>
                     <table style={{ width: '100%', borderCollapse: 'collapse' }}>
                         <thead>

@@ -3,6 +3,7 @@ import type { Rate } from '../context/ExchangeContext';
 export const DEFAULT_RIGHT_PANEL_WIDTH = 25;
 export const DEFAULT_PRODUCT_COL_WIDTH = 36;
 export const DEFAULT_BOTTOM_BAR_SCALE = 100;
+export const DEFAULT_BOTTOM_BAR_FONT_SIZE = 100;
 export const DEFAULT_QR_URL = 'https://www.kurmatik.net';
 
 export function normalizeQrUrl(raw: string | null | undefined, fallbackToDefault = true): string {
@@ -57,6 +58,12 @@ export function clampBottomBarScale(val: unknown): number {
     return Math.min(200, Math.max(70, Math.round(n)));
 }
 
+export function clampBottomBarFontSize(val: unknown): number {
+    const n = toFiniteNumberOrNull(val);
+    if (n === null) return DEFAULT_BOTTOM_BAR_FONT_SIZE;
+    return Math.min(200, Math.max(70, Math.round(n)));
+}
+
 export const DEFAULT_PRICE_FONT_SIZE = 125;
 
 export function clampDisplayFontSize(val: unknown): number {
@@ -83,6 +90,8 @@ export interface MemberShopPreferences {
     qrUrl: string;
     displayFontSize: number;
     priceFontSize?: number;
+    bottomBarScale?: number;
+    bottomBarFontSize?: number;
     marginType: 'percent' | 'amount';
     marginBuy: number;
     marginSell: number;

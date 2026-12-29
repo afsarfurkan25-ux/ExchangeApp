@@ -34,10 +34,14 @@ import {
     DEFAULT_RIGHT_PANEL_WIDTH,
     DEFAULT_PRODUCT_COL_WIDTH,
     DEFAULT_PRICE_FONT_SIZE,
+    DEFAULT_BOTTOM_BAR_SCALE,
+    DEFAULT_BOTTOM_BAR_FONT_SIZE,
     clampRightPanelWidth,
     clampProductColWidth,
     clampDisplayFontSize,
     clampPriceFontSize,
+    clampBottomBarScale,
+    clampBottomBarFontSize,
 } from '../../utils/priceGuard';
 
 const Dashboard: React.FC = () => {
@@ -159,6 +163,12 @@ const Dashboard: React.FC = () => {
     const [localProductColWidth, setLocalProductColWidth] = useState<number>(
         clampProductColWidth(settings.productColWidth ?? DEFAULT_PRODUCT_COL_WIDTH)
     );
+    const [localBottomBarScale, setLocalBottomBarScale] = useState<number>(
+        clampBottomBarScale(settings.bottomBarScale ?? DEFAULT_BOTTOM_BAR_SCALE)
+    );
+    const [localBottomBarFontSize, setLocalBottomBarFontSize] = useState<number>(
+        clampBottomBarFontSize(settings.bottomBarFontSize ?? DEFAULT_BOTTOM_BAR_FONT_SIZE)
+    );
 
     const error: string | null = null; // proxy kaldırıldı, hata kaynağı yok
 
@@ -261,6 +271,8 @@ const Dashboard: React.FC = () => {
             setLocalFontSize(settings.displayFontSize || 100);
             setLocalRightPanelWidth(clampRightPanelWidth(settings.rightPanelWidth ?? DEFAULT_RIGHT_PANEL_WIDTH));
             setLocalProductColWidth(clampProductColWidth(settings.productColWidth ?? DEFAULT_PRODUCT_COL_WIDTH));
+            setLocalBottomBarScale(clampBottomBarScale(settings.bottomBarScale ?? DEFAULT_BOTTOM_BAR_SCALE));
+            setLocalBottomBarFontSize(clampBottomBarFontSize(settings.bottomBarFontSize ?? DEFAULT_BOTTOM_BAR_FONT_SIZE));
             setLocalIsApiMode(Boolean(settings.isApiMode));
             setLocalMargin(String(settings.margin ?? 0));
             const eligibleNames = rates
@@ -508,6 +520,8 @@ const Dashboard: React.FC = () => {
             displayFontSize: clampDisplayFontSize(localFontSize),
             rightPanelWidth: clampRightPanelWidth(localRightPanelWidth),
             productColWidth: clampProductColWidth(localProductColWidth),
+            bottomBarScale: clampBottomBarScale(localBottomBarScale),
+            bottomBarFontSize: clampBottomBarFontSize(localBottomBarFontSize),
             isApiMode: localIsApiMode,
             margin: parsedMargin,
             chartItems: effectiveChartItemsToSave,
@@ -586,11 +600,26 @@ const Dashboard: React.FC = () => {
     const handleSaveTickerOnly = async () => {
         const tickerOk = await updateTickerItems(localTickerItems);
         if (!tickerOk) return;
+        const cleanBarScale = clampBottomBarScale(localBottomBarScale);
+        const cleanBarFont = clampBottomBarFontSize(localBottomBarFontSize);
+        const settingsOk = await updateSettings({
+            ...settings,
+            bottomBarScale: cleanBarScale,
+            bottomBarFontSize: cleanBarFont,
+        });
+        if (!settingsOk) {
+            alert('Alt bant verileri kaydedildi ancak yükseklik/yazı boyutu ayarları kaydedilemedi.');
+            return;
+        }
+        await updateMemberPreferences({
+            bottomBarScale: cleanBarScale,
+            bottomBarFontSize: cleanBarFont,
+        });
         setTickerDirty(false);
         setSavePopupSummary(
             `<div style="display:flex;justify-content:space-between">
-                <span>📉 Alt Bant Verileri</span>
-                <strong style="color:#4ADE80">${localTickerItems.length} kayıt kalıcı kaydedildi</strong>
+                <span>📉 Alt Bant Verileri & Boyut</span>
+                <strong style="color:#4ADE80">${localTickerItems.length} kayıt • Y:%${cleanBarScale} / W:%${cleanBarFont}</strong>
              </div>`
         );
         setShowSavePopup(true);
@@ -615,6 +644,8 @@ const Dashboard: React.FC = () => {
             chartItems: validSelected,
             rightPanelWidth: clampRightPanelWidth(localRightPanelWidth),
             productColWidth: clampProductColWidth(localProductColWidth),
+            bottomBarScale: clampBottomBarScale(localBottomBarScale),
+            bottomBarFontSize: clampBottomBarFontSize(localBottomBarFontSize),
         });
         if (!ok) {
             alert('Grafik barı seçimi veritabanına kaydedilemedi.');
@@ -977,6 +1008,16 @@ const Dashboard: React.FC = () => {
             setLocalProductColWidth={(val) => {
                 setLocalProductColWidth(clampProductColWidth(val));
                 setSettingsDirty(true);
+            }}
+            localBottomBarScale={localBottomBarScale}
+            setLocalBottomBarScale={(val) => {
+                setLocalBottomBarScale(clampBottomBarScale(val));
+                setTickerDirty(true);
+            }}
+            localBottomBarFontSize={localBottomBarFontSize}
+            setLocalBottomBarFontSize={(val) => {
+                setLocalBottomBarFontSize(clampBottomBarFontSize(val));
+                setTickerDirty(true);
             }}
         />
     );

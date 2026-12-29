@@ -1,10 +1,12 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Ticker from './Ticker';
 import {
     isStaticUsdOrEurTickerItem,
     splitTickerBuySellValue,
     DEFAULT_BOTTOM_BAR_SCALE,
+    DEFAULT_BOTTOM_BAR_FONT_SIZE,
     clampBottomBarScale,
+    clampBottomBarFontSize,
 } from '../../utils/priceGuard';
 import { useExchange } from '../../hooks/useExchange';
 import { useOptionalShowcaseCore, useOptionalLiveQuotes } from '../../context/ShowcaseContexts';
@@ -16,6 +18,7 @@ interface BottomBarProps {
     onsValue?: string;
     onsChange?: string;
     bottomBarScale?: number;
+    bottomBarFontSize?: number;
     isFullscreen?: boolean;
     onToggleFullscreen?: () => void;
     isLayoutTunerOpen?: boolean;
@@ -104,6 +107,7 @@ const BottomBarView: React.FC<BottomBarViewProps> = React.memo(({
     hasValue = '—',
     onsValue = '—',
     bottomBarScale,
+    bottomBarFontSize,
     isFullscreen = false,
     onToggleFullscreen,
     isLayoutTunerOpen = false,
@@ -115,15 +119,32 @@ const BottomBarView: React.FC<BottomBarViewProps> = React.memo(({
 }) => {
     // Native Android TV APK zaten kalıcı donanım tam ekran modunda çalışır
     const isNativeTvApk = typeof window !== 'undefined' && Boolean(window.KurmatikAndroidUpdater);
-    const barScale = clampBottomBarScale(bottomBarScale ?? displaySettings.bottomBarScale ?? DEFAULT_BOTTOM_BAR_SCALE) / 100;
-    // WebView 74 (Google A13 TV) clamp() ve flex gap desteklemediği için alt bantta saf px değerler kullanılır
-    const barMinHeight = `${Math.round(44 * barScale)}px`;
-    const barPadY = `${Math.round(6 * barScale)}px`;
-    const dividerHeight = `${Math.round(20 * barScale)}px`;
-    const labelFontSize = `${Math.round(17 * barScale)}px`;
-    const valFontSize = `${Math.round(23 * barScale)}px`;
-    const itemMarginPx = `${Math.round(Math.min(26, Math.max(8, 16 * barScale)))}px`;
-    const kvGapPx = `${Math.round(Math.min(12, Math.max(5, 8 * barScale)))}px`;
+    const heightScale = clampBottomBarScale(bottomBarScale ?? displaySettings.bottomBarScale ?? DEFAULT_BOTTOM_BAR_SCALE) / 100;
+    const fontScale = clampBottomBarFontSize(bottomBarFontSize ?? displaySettings.bottomBarFontSize ?? DEFAULT_BOTTOM_BAR_FONT_SIZE) / 100;
+    const liveDataRef = useRef<HTMLDivElement | null>(null);
+    const [availWidth, setAvailWidth] = useState<number>(() => {
+        if (typeof window === 'undefined') return 1400;
+        const rightReserve = isNativeTvApk ? 300 : 470;
+        return Math.max(320, window.innerWidth - rightReserve);
+    });
+
+    useEffect(() => {
+        const measure = () => {
+            const w = liveDataRef.current?.clientWidth;
+            if (w && w > 0) {
+                setAvailWidth((prev) => (Math.abs(prev - w) >= 4 ? w : prev));
+                return;
+            }
+            if (typeof window !== 'undefined') {
+                const rightReserve = isNativeTvApk ? 300 : 470;
+                const fallback = Math.max(320, window.innerWidth - rightReserve);
+                setAvailWidth((prev) => (Math.abs(prev - fallback) >= 4 ? fallback : prev));
+            }
+        };
+        measure();
+        window.addEventListener('resize', measure);
+        return () => window.removeEventListener('resize', measure);
+    }, [isNativeTvApk, isFullscreen]);
 
     const { staticQuotes, hasScrollingRemainder } = useMemo(() => {
         const visibleTicker = tickerItems.filter((item) => item.isVisible !== false);
@@ -131,6 +152,7 @@ const BottomBarView: React.FC<BottomBarViewProps> = React.memo(({
         const otherItems = visibleTicker.filter((item) => !isStaticUsdOrEurTickerItem(item));
 
         const items: StaticBottomQuote[] = [
+            ...usdEurItems.map((it) => resolveCurrencyTickerQuote(it, displayRates, displaySettings.isApiMode)),
             {
                 key: 'live-has',
                 label: 'HAS',
@@ -141,7 +163,6 @@ const BottomBarView: React.FC<BottomBarViewProps> = React.memo(({
                 label: 'ONS',
                 value: onsValue,
             },
-            ...usdEurItems.map((it) => resolveCurrencyTickerQuote(it, displayRates, displaySettings.isApiMode)),
         ];
 
         return {
@@ -149,6 +170,34 @@ const BottomBarView: React.FC<BottomBarViewProps> = React.memo(({
             hasScrollingRemainder: otherItems.length > 0,
         };
     }, [tickerItems, displayRates, displaySettings.isApiMode, hasValue, onsValue]);
+
+    // Genişliği dar ekranlarda (örn. 1366/1440px Web + butonlar) sağ kenardan kırpılmayı önle;
+    // 1920px TV ekranlarında fitFactor=1.0 kalır ve istenen tam punto kullanılır.
+    const rawItemMargin = Math.min(14, Math.max(6, 10 * fontScale));
+    const rawKvGap = Math.min(9, Math.max(4, 6 * fontScale));
+    const estimatedWidthPx = useMemo(() => {
+        let total = 16;
+        staticQuotes.forEach((q, idx) => {
+            if (idx > 0) total += 2 + rawItemMargin * 2;
+            total += q.label.length * (12.8 * fontScale);
+            total += rawKvGap;
+            total += q.value.length * (16.4 * fontScale);
+        });
+        return total;
+    }, [staticQuotes, fontScale, rawItemMargin, rawKvGap]);
+    const fitFactor = (!hasScrollingRemainder && availWidth > 0 && estimatedWidthPx > availWidth)
+        ? Math.max(0.55, (availWidth - 12) / estimatedWidthPx)
+        : 1;
+    const effectiveFontScale = fontScale * fitFactor;
+
+    // WebView 74 (Google A13 TV) clamp() ve flex gap desteklemediği için alt bantta saf px değerler kullanılır
+    const barMinHeight = `${Math.round(44 * heightScale)}px`;
+    const barPadY = `${Math.round(6 * heightScale)}px`;
+    const dividerHeight = `${Math.round(20 * Math.max(heightScale, effectiveFontScale * 0.9))}px`;
+    const labelFontSize = `${Math.round(17 * effectiveFontScale)}px`;
+    const valFontSize = `${Math.round(23 * effectiveFontScale)}px`;
+    const itemMarginPx = `${Math.round(Math.min(14, Math.max(5, 10 * effectiveFontScale)))}px`;
+    const kvGapPx = `${Math.round(Math.min(9, Math.max(4, 6 * effectiveFontScale)))}px`;
 
     return (
         <div className="bottom-bar-wrapper" style={{
@@ -158,8 +207,8 @@ const BottomBarView: React.FC<BottomBarViewProps> = React.memo(({
             justifyContent: 'space-between',
             paddingTop: barPadY,
             paddingBottom: barPadY,
-            paddingLeft: '16px',
-            paddingRight: '16px',
+            paddingLeft: '10px',
+            paddingRight: '10px',
             background: 'linear-gradient(135deg, rgba(16, 23, 42, 0.98), rgba(9, 13, 24, 0.99))',
             borderTop: '1.5px solid rgba(212, 167, 49, 0.34)',
             minHeight: barMinHeight,
@@ -189,8 +238,9 @@ const BottomBarView: React.FC<BottomBarViewProps> = React.memo(({
                 </button>
             )}
 
-            {/* Sabit Alt Bant Verileri: HAS, ONS, USD ve EURO (% değişim oranları inaktif) */}
+            {/* Sabit Alt Bant Verileri: USD, EURO solda — HAS, ONS sağda (% değişim oranları inaktif) */}
             <div
+                ref={liveDataRef}
                 className="bottom-bar-live-data"
                 style={{
                     display: 'flex',
@@ -199,7 +249,7 @@ const BottomBarView: React.FC<BottomBarViewProps> = React.memo(({
                     flex: hasScrollingRemainder ? '0 0 auto' : 1,
                     minWidth: 0,
                     overflow: 'hidden',
-                    marginRight: '14px',
+                    marginRight: '10px',
                 }}
             >
                 {staticQuotes.map((q, idx) => (
