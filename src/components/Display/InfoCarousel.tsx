@@ -539,7 +539,7 @@ const InfoCarouselView: React.FC<{
                             fontWeight: 800,
                             color: '#4ADE80',
                             whiteSpace: 'nowrap',
-                        }}>₺{slide.currentPrice}</div>
+                        }}><span style={{ fontFamily: "'Roboto', 'Noto Sans', Arial, sans-serif", marginRight: '1px' }}>₺</span>{slide.currentPrice}</div>
                     </div>
                 </div>
 
