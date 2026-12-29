@@ -135,6 +135,24 @@ async function idbGet<T>(key: string): Promise<T | null> {
     return withTimeout(readTask, IDB_TIMEOUT_MS, null);
 }
 
+async function idbDelete(key: string): Promise<void> {
+    const db = await getIdb();
+    if (!db) return;
+    const deleteTask = new Promise<void>((resolve) => {
+        try {
+            const tx = db.transaction(STORE_NAME, 'readwrite');
+            tx.objectStore(STORE_NAME).delete(key);
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => resolve();
+            tx.onabort = () => resolve();
+        } catch {
+            sharedDbPromise = null;
+            resolve();
+        }
+    });
+    await withTimeout(deleteTask, IDB_TIMEOUT_MS, undefined);
+}
+
 const memoryFallback = new Map<string, string>();
 const trackedElectronKeys = new Set<string>(['rates', 'tickerItems', 'settings', 'liveMarketRates', 'lastSyncedAt']);
 
@@ -172,6 +190,16 @@ function lsGet<T>(key: string): T | null {
         return JSON.parse(effective) as T;
     } catch {
         return null;
+    }
+}
+
+function lsRemove(key: string): void {
+    memoryFallback.delete(LS_PREFIX + key);
+    try {
+        const st = getSafeStorage();
+        if (st) st.removeItem(LS_PREFIX + key);
+    } catch {
+        // ignore restricted storage access
     }
 }
 
@@ -253,6 +281,20 @@ export const offlineCache = {
         const fromIdb = await idbGet<MemberShopPreferences>(key);
         if (fromIdb) return fromIdb;
         return lsGet<MemberShopPreferences>(key);
+    },
+
+    async removeMemberPrefs(memberId: string): Promise<void> {
+        const key = `member_prefs_${memberId}`;
+        trackedElectronKeys.delete(key);
+        lsRemove(key);
+        await idbDelete(key);
+        if (typeof window !== 'undefined' && window.electronAPI) {
+            try {
+                await window.electronAPI.storeSet(key, null);
+            } catch {
+                // ignore
+            }
+        }
     },
 
     async clearAll(): Promise<void> {

@@ -121,30 +121,14 @@ const BottomBarView: React.FC<BottomBarViewProps> = React.memo(({
     const isNativeTvApk = typeof window !== 'undefined' && Boolean(window.KurmatikAndroidUpdater);
     const heightScale = clampBottomBarScale(bottomBarScale ?? displaySettings.bottomBarScale ?? DEFAULT_BOTTOM_BAR_SCALE) / 100;
     const fontScale = clampBottomBarFontSize(bottomBarFontSize ?? displaySettings.bottomBarFontSize ?? DEFAULT_BOTTOM_BAR_FONT_SIZE) / 100;
+    const rootRef = useRef<HTMLDivElement | null>(null);
     const liveDataRef = useRef<HTMLDivElement | null>(null);
+    const hasRightButtons = !isNativeTvApk && ((!isFullscreen && Boolean(onToggleLayoutTuner)) || Boolean(onToggleFullscreen));
     const [availWidth, setAvailWidth] = useState<number>(() => {
         if (typeof window === 'undefined') return 1400;
-        const rightReserve = isNativeTvApk ? 300 : 470;
-        return Math.max(320, window.innerWidth - rightReserve);
+        const rightReserve = isNativeTvApk ? 300 : (hasRightButtons ? 470 : 300);
+        return Math.max(240, window.innerWidth - rightReserve);
     });
-
-    useEffect(() => {
-        const measure = () => {
-            const w = liveDataRef.current?.clientWidth;
-            if (w && w > 0) {
-                setAvailWidth((prev) => (Math.abs(prev - w) >= 4 ? w : prev));
-                return;
-            }
-            if (typeof window !== 'undefined') {
-                const rightReserve = isNativeTvApk ? 300 : 470;
-                const fallback = Math.max(320, window.innerWidth - rightReserve);
-                setAvailWidth((prev) => (Math.abs(prev - fallback) >= 4 ? fallback : prev));
-            }
-        };
-        measure();
-        window.addEventListener('resize', measure);
-        return () => window.removeEventListener('resize', measure);
-    }, [isNativeTvApk, isFullscreen]);
 
     const { staticQuotes, hasScrollingRemainder } = useMemo(() => {
         const visibleTicker = tickerItems.filter((item) => item.isVisible !== false);
@@ -171,8 +155,36 @@ const BottomBarView: React.FC<BottomBarViewProps> = React.memo(({
         };
     }, [tickerItems, displayRates, displaySettings.isApiMode, hasValue, onsValue]);
 
-    // Genişliği dar ekranlarda (örn. 1366/1440px Web + butonlar) sağ kenardan kırpılmayı önle;
-    // 1920px TV ekranlarında fitFactor=1.0 kalır ve istenen tam punto kullanılır.
+    useEffect(() => {
+        const rightReserve = isNativeTvApk ? 300 : (hasRightButtons ? 470 : 300);
+        const tickerReserve = hasScrollingRemainder ? 140 : 0;
+        const measure = () => {
+            const rootW = rootRef.current?.clientWidth;
+            if (rootW && rootW > 0) {
+                const next = Math.max(220, rootW - rightReserve - tickerReserve - 20);
+                setAvailWidth((prev) => (Math.abs(prev - next) >= 4 ? next : prev));
+                return;
+            }
+            if (typeof window !== 'undefined') {
+                const fallback = Math.max(220, window.innerWidth - rightReserve - tickerReserve);
+                setAvailWidth((prev) => (Math.abs(prev - fallback) >= 4 ? fallback : prev));
+            }
+        };
+        measure();
+        window.addEventListener('resize', measure);
+        let ro: ResizeObserver | null = null;
+        if (typeof ResizeObserver !== 'undefined' && rootRef.current) {
+            ro = new ResizeObserver(measure);
+            ro.observe(rootRef.current);
+        }
+        return () => {
+            window.removeEventListener('resize', measure);
+            if (ro) ro.disconnect();
+        };
+    }, [isNativeTvApk, isFullscreen, hasRightButtons, hasScrollingRemainder]);
+
+    // Genişliği dar ekranlarda (örn. 960/1280/1366/1440px veya %200 yazı + kayan bant) kırpılmayı önle;
+    // 1920px TV ekranlarında %100-130 aralığında fitFactor=1.0 kalır ve istenen tam punto kullanılır.
     const rawItemMargin = Math.min(14, Math.max(6, 10 * fontScale));
     const rawKvGap = Math.min(9, Math.max(4, 6 * fontScale));
     const estimatedWidthPx = useMemo(() => {
@@ -185,8 +197,8 @@ const BottomBarView: React.FC<BottomBarViewProps> = React.memo(({
         });
         return total;
     }, [staticQuotes, fontScale, rawItemMargin, rawKvGap]);
-    const fitFactor = (!hasScrollingRemainder && availWidth > 0 && estimatedWidthPx > availWidth)
-        ? Math.max(0.55, (availWidth - 12) / estimatedWidthPx)
+    const fitFactor = (availWidth > 0 && estimatedWidthPx > availWidth)
+        ? Math.max(0.35, (availWidth - 12) / estimatedWidthPx)
         : 1;
     const effectiveFontScale = fontScale * fitFactor;
 
@@ -200,7 +212,7 @@ const BottomBarView: React.FC<BottomBarViewProps> = React.memo(({
     const kvGapPx = `${Math.round(Math.min(9, Math.max(4, 6 * effectiveFontScale)))}px`;
 
     return (
-        <div className="bottom-bar-wrapper" style={{
+        <div ref={rootRef} className="bottom-bar-wrapper" style={{
             flexShrink: 0,
             display: 'flex',
             alignItems: 'center',
@@ -363,8 +375,8 @@ const BottomBarView: React.FC<BottomBarViewProps> = React.memo(({
                         style={{
                             display: 'flex',
                             alignItems: 'center',
-                            gap: '4px',
                             padding: '2px 9px',
+                            marginRight: (!isNativeTvApk && onToggleFullscreen) ? '6px' : '0px',
                             background: isLayoutTunerOpen
                                 ? 'rgba(74, 222, 128, 0.16)'
                                 : 'linear-gradient(135deg, rgba(212, 167, 49, 0.14), rgba(212, 167, 49, 0.04))',
@@ -391,7 +403,6 @@ const BottomBarView: React.FC<BottomBarViewProps> = React.memo(({
                         style={{
                             display: 'flex',
                             alignItems: 'center',
-                            gap: '4px',
                             padding: '2px 9px',
                             background: isFullscreen
                                 ? 'rgba(239, 68, 68, 0.15)'

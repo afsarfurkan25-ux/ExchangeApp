@@ -889,9 +889,9 @@ public class NativeShowcaseShieldView extends FrameLayout {
             return Collections.emptyList();
         }
         List<BottomQuoteItem> result = new ArrayList<>(2 + validExtras.size());
+        result.addAll(validExtras);
         result.add(new BottomQuoteItem("HAS", cleanHas));
         result.add(new BottomQuoteItem("ONS", cleanOns));
-        result.addAll(validExtras);
         return result;
     }
 

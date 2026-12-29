@@ -382,6 +382,16 @@ export function createKapalicarsiHasOnsSource({ onQuotes, onSuccess, onFailure, 
             }
 
             const nowIso = new Date().toISOString();
+            const hasIsStale = !(anchorFresh && anchor.hasBid && anchor.hasAsk) && !(gotFreshFastOns && gotFreshFastFx);
+            const onsIsStale = !gotFreshFastOns && !anchorFresh;
+            const hasSourceTsMs = hasIsStale
+                ? (anchor.updatedAtMs || Math.min(latestFastOnsAtMs || nowMs, latestFastUsdTryAtMs || nowMs))
+                : nowMs;
+            const onsSourceTsMs = gotFreshFastOns
+                ? nowMs
+                : (anchor.updatedAtMs || latestFastOnsAtMs || nowMs);
+            const hasFetchedIso = hasSourceTsMs > 0 ? new Date(hasSourceTsMs).toISOString() : nowIso;
+            const onsFetchedIso = onsSourceTsMs > 0 ? new Date(onsSourceTsMs).toISOString() : nowIso;
             const quotes = [];
             const cal = config.calibration || {
                 hasBidMarkupPct: 0,
@@ -412,8 +422,8 @@ export function createKapalicarsiHasOnsSource({ onQuotes, onSuccess, onFailure, 
                         category: 'gold',
                         source: SOURCE_NAME,
                         upstream_symbol: 'GRAM_HAS_ALTIN',
-                        is_stale: false,
-                        fetched_at: nowIso,
+                        is_stale: hasIsStale,
+                        fetched_at: hasFetchedIso,
                     });
                 }
             }
@@ -440,8 +450,8 @@ export function createKapalicarsiHasOnsSource({ onQuotes, onSuccess, onFailure, 
                         category: 'metal',
                         source: SOURCE_NAME,
                         upstream_symbol: 'XAUUSD',
-                        is_stale: false,
-                        fetched_at: nowIso,
+                        is_stale: onsIsStale,
+                        fetched_at: onsFetchedIso,
                     });
                 }
             }

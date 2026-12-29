@@ -272,8 +272,32 @@ async function tick() {
     }
 }
 
+function pruneStagedNative(keepCount = 2, maxAgeDays = 7) {
+    const stagedRoot = path.join(WEB_ROOT, 'staged-native');
+    if (!fs.existsSync(stagedRoot)) return;
+    try {
+        const cutoffMs = Date.now() - maxAgeDays * 86_400_000;
+        const dirs = fs.readdirSync(stagedRoot, { withFileTypes: true })
+            .filter((d) => d.isDirectory())
+            .map((d) => {
+                const full = path.join(stagedRoot, d.name);
+                return { name: d.name, full, mtimeMs: fs.statSync(full).mtimeMs };
+            })
+            .sort((a, b) => b.mtimeMs - a.mtimeMs);
+        for (const old of dirs.slice(keepCount)) {
+            if (old.mtimeMs < cutoffMs) {
+                fs.rmSync(old.full, { recursive: true, force: true });
+                log('INFO', `Pruned stale unpromoted staged-native dir: ${old.name}`);
+            }
+        }
+    } catch (err) {
+        log('WARN', `Could not prune staged-native: ${err?.message || err}`);
+    }
+}
+
 log('INFO', `Started watching Supabase public.app_releases every ${POLL_INTERVAL_MS / 1000}s (WEB_ROOT=${WEB_ROOT})`);
 prunePromotedNativeArchive(MAX_PROMOTED_ARCHIVE_KEEP);
+pruneStagedNative();
 void tick();
 const timer = setInterval(() => {
     void tick();

@@ -579,9 +579,11 @@ BEGIN
 
     BEGIN
         v_headers := nullif(current_setting('request.headers', true), '')::jsonb;
+        -- Güvenlik: İstemci tarafından taklit edilebilen x-forwarded-for ilk elemanından önce
+        -- Cloudflare/proxy tarafından yazılan cf-connecting-ip başlığını tercih et.
         v_client_ip := coalesce(
-            nullif(btrim(split_part(coalesce(v_headers ->> 'x-forwarded-for', ''), ',', 1)), ''),
             nullif(btrim(coalesce(v_headers ->> 'cf-connecting-ip', '')), ''),
+            nullif(btrim(split_part(coalesce(v_headers ->> 'x-forwarded-for', ''), ',', 1)), ''),
             'unknown'
         );
     EXCEPTION WHEN OTHERS THEN
@@ -1269,12 +1271,39 @@ UPDATE public.ticker_items SET live_symbol = 'TAM'    WHERE live_symbol IS NULL 
 UPDATE public.ticker_items SET live_symbol = 'USD'    WHERE live_symbol IS NULL AND (lower(name) LIKE '%usd%' OR lower(name) LIKE '%dolar%');
 UPDATE public.ticker_items SET live_symbol = 'EUR'    WHERE live_symbol IS NULL AND (lower(name) LIKE '%eur%' OR lower(name) LIKE '%euro%');
 
--- pg_cron etkinse otomatik gece/5 dk yetim oturum ve log temizliğini zamanla (etkin değilse sessizce atla)
+-- Eksik performans indeksleri (idempotent)
+CREATE INDEX IF NOT EXISTS user_sessions_active_idx
+    ON public.user_sessions (login_time DESC) WHERE is_active = true;
+CREATE INDEX IF NOT EXISTS history_logs_item_created_idx
+    ON public.history_logs (item_name, created_at DESC);
+CREATE INDEX IF NOT EXISTS user_presence_online_seen_idx
+    ON public.user_presence (is_online, last_seen DESC);
+
+DO $$
+DECLARE r RECORD;
+BEGIN
+    FOR r IN
+        SELECT conname
+        FROM pg_constraint
+        WHERE conrelid = 'public.settings'::regclass
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%display_font_size%'
+    LOOP
+        EXECUTE format('ALTER TABLE public.settings DROP CONSTRAINT %I', r.conname);
+    END LOOP;
+    ALTER TABLE public.settings
+        ADD CONSTRAINT settings_display_font_size_check
+        CHECK (display_font_size BETWEEN 70 AND 220);
+END $$;
+
+-- pg_cron etkinse otomatik gece/5 dk yetim oturum ve log temizliğini zamanla (etkin değilse uyarı üret)
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_cron') THEN
         PERFORM cron.schedule('kurmatik-session-log-cleanup', '*/15 * * * *', 'SELECT public.cleanup_stale_sessions_and_logs();');
+    ELSE
+        RAISE WARNING 'pg_cron kurulu degil; otomatik oturum/log temizligi icin etkinlestirin veya SUPABASE_SECRET_KEY tanimlayin.';
     END IF;
 EXCEPTION WHEN OTHERS THEN
-    NULL;
+    RAISE WARNING 'pg_cron schedule atlandi: %', SQLERRM;
 END $$;

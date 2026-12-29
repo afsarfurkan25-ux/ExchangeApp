@@ -347,7 +347,7 @@ public class TvSurfaceAndBlackboxUnitTest {
                 "18 Ayar", "gold", "gold", true, null
         ));
 
-        // 2. Alt çubuk HAS, ONS, USD/TRY ve EUR/TRY kotaları doğrulaması
+        // 2. Alt çubuk USD/TRY, EUR/TRY solda ve HAS, ONS sağda sırasıyla doğrulaması (BottomBar.tsx v1.3.70+ ile eşleşir)
         List<NativeShowcaseShieldView.BottomQuoteItem> usdEurExtras = Arrays.asList(
                 new NativeShowcaseShieldView.BottomQuoteItem("USD/TRY", "51.00 - 51.75"),
                 new NativeShowcaseShieldView.BottomQuoteItem("EUR/TRY", "55.00 - 55.25")
@@ -355,14 +355,14 @@ public class TvSurfaceAndBlackboxUnitTest {
         List<NativeShowcaseShieldView.BottomQuoteItem> fullBottom =
                 NativeShowcaseShieldView.buildBottomQuoteItems("6010.00", "3640.00", usdEurExtras, true);
         assertEquals(4, fullBottom.size());
-        assertEquals("HAS", fullBottom.get(0).label);
-        assertEquals("6010.00", fullBottom.get(0).value);
-        assertEquals("ONS", fullBottom.get(1).label);
-        assertEquals("3640.00", fullBottom.get(1).value);
-        assertEquals("USD/TRY", fullBottom.get(2).label);
-        assertEquals("51.00 - 51.75", fullBottom.get(2).value);
-        assertEquals("EUR/TRY", fullBottom.get(3).label);
-        assertEquals("55.00 - 55.25", fullBottom.get(3).value);
+        assertEquals("USD/TRY", fullBottom.get(0).label);
+        assertEquals("51.00 - 51.75", fullBottom.get(0).value);
+        assertEquals("EUR/TRY", fullBottom.get(1).label);
+        assertEquals("55.00 - 55.25", fullBottom.get(1).value);
+        assertEquals("HAS", fullBottom.get(2).label);
+        assertEquals("6010.00", fullBottom.get(2).value);
+        assertEquals("ONS", fullBottom.get(3).label);
+        assertEquals("3640.00", fullBottom.get(3).value);
 
         // İlk kurulum (henüz hiçbir veri yokken) boş liste dönerek yedek koruma metnini korur
         assertTrue(NativeShowcaseShieldView.buildBottomQuoteItems(

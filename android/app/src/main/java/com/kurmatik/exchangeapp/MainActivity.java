@@ -77,11 +77,11 @@ public class MainActivity extends BridgeActivity {
     private static final long LOAD_STALL_RECOVERY_MS = 22_000L; // Kalkanı körlemesine düşürmez; takılı kalan WebView'ı kalkan altında tazeler
     private static final long HEARTBEAT_CALLBACK_TIMEOUT_MS = 8_000L;
     private static final long BACK_EXIT_CONFIRM_WINDOW_MS = 2_500L;
-    private static final long BACKOFF_RESET_UPTIME_MS = 300_000L; // Yalnızca bekleme süresini yumuşatır; toplam çökme sayacını ASLA sıfırlamaz!
+    private static final long BACKOFF_RESET_UPTIME_MS = 600_000L; // 10 dk sağlıklı çalışma sonrası bekleme adımını sıfırlar; toplam çökme sayacını ASLA sıfırlamaz!
     private static final long SURFACE_REBUILD_COOLDOWN_MS = 600_000L; // Ardışık 3 yüzey onarımına rağmen ROM okuma hatası sürerse sonsuz döngüyü önler
     private static final long DREAM_FOREGROUND_GRACE_MS = 15_000L; // DreamService onStop tetikledikten hemen sonra gelen yayını yakalar
     private static final int MAX_PRE_HANDOFF_PIXEL_RETRIES = 20;
-    private static final long[] CRASH_BACKOFF_MS = {250L, 800L, 2_000L, 4_000L};
+    private static final long[] CRASH_BACKOFF_MS = {1_000L, 4_000L, 15_000L, 30_000L, 60_000L, 300_000L};
     private static final long[] DOM_READY_POLL_STEPS_MS = {80L, 180L, 400L, 850L, 1_600L, 2_800L};
 
     private PowerManager.WakeLock cpuWakeLock;

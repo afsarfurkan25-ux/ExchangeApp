@@ -43,10 +43,22 @@ function getUpdaterStatus() {
     };
 }
 
+function getIstanbulHour() {
+    try {
+        return Number(new Intl.DateTimeFormat('en-GB', {
+            timeZone: 'Europe/Istanbul',
+            hour: '2-digit',
+            hour12: false,
+        }).format(new Date()));
+    } catch {
+        return new Date().getHours();
+    }
+}
+
 function tryInstallInMaintenanceWindow() {
     if (!pendingUpdateReady) return;
-    const hour = new Date().getHours();
-    // Müşteri satış saatlerinde (08:00-20:00) ekranı kendiliğinden kapatma; yalnızca gece 03:00-05:00 arasında sessiz kur
+    const hour = getIstanbulHour();
+    // Müşteri satış saatlerinde (08:00-20:00 TSİ) ekranı kendiliğinden kapatma; yalnızca gece 03:00-05:00 TSİ arasında sessiz kur
     if (hour >= 3 && hour < 5) {
         pendingUpdateReady = false;
         log.info('Nightly maintenance window (03:00-05:00): installing queued update silently...');
@@ -84,6 +96,15 @@ function attachListenersOnce() {
 
     autoUpdater.on('update-not-available', (info) => {
         log.info('Update not available.');
+        if (pendingUpdateReady) {
+            emitStatus({
+                state: 'downloaded',
+                version: currentStatus.version || info?.version || app.getVersion(),
+                percent: 100,
+                message: `Yeni sürüm (v${currentStatus.version || ''}) kuruluma hazır.`,
+            });
+            return;
+        }
         emitStatus({
             state: 'up-to-date',
             version: info?.version || app.getVersion(),
@@ -126,7 +147,7 @@ function attachListenersOnce() {
             percent: 100,
             message: `Yeni sürüm (v${ver}) indirildi ve kuruluma hazır.`,
         });
-        const hour = new Date().getHours();
+        const hour = getIstanbulHour();
         if (hour >= 3 && hour < 5) {
             tryInstallInMaintenanceWindow();
         } else {
@@ -164,7 +185,7 @@ function setupAutoUpdater(options = {}) {
     configureFeed();
 
     const safeCheck = () => {
-        if (pendingUpdateReady || checkInFlightPromise) return;
+        if (checkInFlightPromise) return;
         try {
             checkInFlightPromise = autoUpdater.checkForUpdates()
                 .catch((err) => {
@@ -206,16 +227,6 @@ async function checkForUpdatesManual() {
     }
 
     configureFeed();
-
-    // Arka planda güncelleme zaten indirilmişse bekletmeden doğrudan kurulum onayını aç
-    if (pendingUpdateReady) {
-        return emitStatus({
-            state: 'downloaded',
-            version: currentStatus.version || app.getVersion(),
-            percent: 100,
-            message: `Yeni sürüm (v${currentStatus.version || ''}) kuruluma hazır.`,
-        });
-    }
 
     if (checkInFlightPromise) {
         await checkInFlightPromise;

@@ -2448,7 +2448,7 @@ export const ExchangeProvider: React.FC<{ children: ReactNode }> = ({ children }
             if (prevPreferences) {
                 await offlineCache.saveMemberPrefs(prevUser.id, prevPreferences);
             } else {
-                try { localStorage.removeItem(`member_prefs_${prevUser.id}`); } catch { /* ignore */ }
+                await offlineCache.removeMemberPrefs(prevUser.id);
             }
             try {
                 if (prevUserPanelRaw === null) localStorage.removeItem(userPanelKey);

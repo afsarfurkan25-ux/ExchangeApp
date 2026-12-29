@@ -138,7 +138,6 @@ const TickerView: React.FC<{
       <div className="ticker-container" style={{
         display: 'inline-flex',
         minWidth: '100%',
-        gap: '44px',
         justifyContent: 'space-around',
         whiteSpace: 'nowrap',
         backfaceVisibility: 'hidden',
@@ -149,11 +148,11 @@ const TickerView: React.FC<{
           <div key={item.id ?? `${item.name}-${index}`} className="ticker-item" style={{
             display: 'flex',
             alignItems: 'center',
-            gap: '6px',
             fontSize: '12px',
-            color: '#8B97B8'
+            color: '#8B97B8',
+            marginRight: index < visibleSlice.length - 1 ? '44px' : '0px',
           }}>
-            <span style={{ fontWeight: 600, color: '#C8D4E8' }}>{item.name}</span>
+            <span style={{ fontWeight: 600, color: '#C8D4E8', marginRight: '6px' }}>{item.name}</span>
             <span style={{ fontFamily: 'var(--font-mono)', color: '#F5D56E', fontWeight: 600 }}>
               {item.value}
             </span>
