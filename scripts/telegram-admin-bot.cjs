@@ -17,7 +17,10 @@ const LIVE_WEB_MANIFEST_URL = 'https://kurmatik.net/indir/web-latest.json';
 const INGESTION_ERR_LOG = path.join(process.env.USERPROFILE || 'C:\\Users\\Administrator', '.pm2', 'logs', 'kurmatik-ingestion-error-1.log');
 const BG_SYNC_ERR_LOG = path.join(process.env.USERPROFILE || 'C:\\Users\\Administrator', '.pm2', 'logs', 'kurmatik-bg-sync-error.log');
 const SHIFT_CHECK_INTERVAL_MS = 5 * 60 * 1000;
-const ALERT_REPEAT_COOLDOWN_MS = 60 * 60 * 1000;
+const LOG_WATCH_INTERVAL_MS = 15 * 1000;
+const ALERT_NAG_INTERVAL_MS = 2 * 60 * 1000;
+const ALERT_MAX_FAST_NAGS = 4;
+const ALERT_REPEAT_COOLDOWN_MS = 30 * 60 * 1000;
 const LONG_POLL_TIMEOUT_SEC = 25;
 const ALLOWED_RESTART_TARGETS = Object.freeze({
     ingestion: 'kurmatik-ingestion',
@@ -338,20 +341,135 @@ function formatPriceReport(snap) {
 }
 
 const activeAlerts = new Map();
+const logOffsets = new Map();
 let lastMorningSentDate = '';
 let lastEveningSentDate = '';
 let alertsTodayCount = 0;
 let alertsTodayDate = '';
 
-async function runWatchdogTick() {
-    const tr = getIstanbulNow();
+function resetDailyAlertCounter(tr) {
     if (alertsTodayDate !== tr.dateKey) {
         alertsTodayDate = tr.dateKey;
         alertsTodayCount = 0;
     }
+}
+
+function initLogOffsets() {
+    for (const filePath of [INGESTION_ERR_LOG, BG_SYNC_ERR_LOG]) {
+        try {
+            logOffsets.set(filePath, fs.existsSync(filePath) ? fs.statSync(filePath).size : 0);
+        } catch {
+            logOffsets.set(filePath, 0);
+        }
+    }
+}
+
+function acknowledgeActiveAlerts() {
+    let ackedCount = 0;
+    for (const [key, entry] of Array.from(activeAlerts.entries())) {
+        if (!entry.acked) {
+            entry.acked = true;
+            ackedCount += 1;
+        }
+        if (entry.transient) {
+            activeAlerts.delete(key);
+        }
+    }
+    return ackedCount;
+}
+
+async function raiseAlert(key, text, { transient = false } = {}) {
+    const tr = getIstanbulNow();
+    resetDailyAlertCounter(tr);
+    if (!isInShift(tr.hour)) return;
+    const now = Date.now();
+    const prev = activeAlerts.get(key);
+    if (!prev) {
+        activeAlerts.set(key, {
+            since: now,
+            lastSentAt: now,
+            sentCount: 1,
+            acked: false,
+            transient,
+            text,
+        });
+        alertsTodayCount += 1;
+        await sendTelegram(`🚨 UYARI [1/${ALERT_MAX_FAST_NAGS}] (${tr.timeTr})\n${text}\n\nSusturmak için /tamam yaz • Durum: /durum`);
+    } else if (prev.text !== text) {
+        prev.text = text;
+        prev.acked = false;
+        prev.sentCount = 1;
+        prev.lastSentAt = now;
+        alertsTodayCount += 1;
+        await sendTelegram(`🚨 YENİ UYARI [1/${ALERT_MAX_FAST_NAGS}] (${tr.timeTr})\n${text}\n\nSusturmak için /tamam yaz • Durum: /durum`);
+    }
+}
+
+async function processAlertNags() {
+    const tr = getIstanbulNow();
+    if (!isInShift(tr.hour)) return;
+    const now = Date.now();
+    for (const [key, entry] of Array.from(activeAlerts.entries())) {
+        if (entry.acked) {
+            if (entry.transient) activeAlerts.delete(key);
+            continue;
+        }
+        if (entry.sentCount < ALERT_MAX_FAST_NAGS) {
+            if (now - entry.lastSentAt >= ALERT_NAG_INTERVAL_MS) {
+                entry.sentCount += 1;
+                entry.lastSentAt = now;
+                await sendTelegram(`🔔 HATIRLATMA [${entry.sentCount}/${ALERT_MAX_FAST_NAGS}] (${tr.timeTr})\n${entry.text}\n\nGördüysen /tamam yaz.`);
+            }
+        } else if (entry.transient) {
+            activeAlerts.delete(key);
+        } else if (now - entry.lastSentAt >= ALERT_REPEAT_COOLDOWN_MS) {
+            entry.sentCount += 1;
+            entry.lastSentAt = now;
+            await sendTelegram(`🚨 DEVAM EDİYOR (${tr.timeTr})\n${entry.text}\n\nSusturmak için /tamam yaz • Kontrol: /durum`);
+        }
+    }
+}
+
+async function checkErrorLogFiles() {
+    const sources = [
+        { label: 'ingestion', filePath: INGESTION_ERR_LOG },
+        { label: 'bg-sync', filePath: BG_SYNC_ERR_LOG },
+    ];
+    for (const { label, filePath } of sources) {
+        try {
+            if (!fs.existsSync(filePath)) continue;
+            const stat = fs.statSync(filePath);
+            let prevOffset = logOffsets.get(filePath) ?? stat.size;
+            if (stat.size < prevOffset) prevOffset = 0; // logrotate reset
+            if (stat.size === prevOffset) continue;
+            const readLen = Math.min(stat.size - prevOffset, 16 * 1024);
+            const startPos = stat.size - readLen;
+            const fd = fs.openSync(filePath, 'r');
+            const buf = Buffer.alloc(readLen);
+            try {
+                fs.readSync(fd, buf, 0, readLen, startPos);
+            } finally {
+                fs.closeSync(fd);
+            }
+            logOffsets.set(filePath, stat.size);
+            const lines = buf.toString('utf8')
+                .split(/\r?\n/)
+                .map((l) => l.trim())
+                .filter((l) => l && !l.includes('[DEP0190]') && /ERROR|FATAL|CRITICAL|WARN|Exception|HATA/i.test(l));
+            if (lines.length === 0) continue;
+            const tail = lines.slice(-3).map((l) => redact(l).slice(0, 220)).join('\n');
+            await raiseAlert(`log_${label}`, `Yeni hata logu [${label}] (${lines.length} satır):\n${tail}`, { transient: true });
+        } catch (err) {
+            log('WARN', `Log okuma hatası (${label}): ${err.message}`);
+        }
+    }
+}
+
+async function runWatchdogTick() {
+    const tr = getIstanbulNow();
+    resetDailyAlertCounter(tr);
 
     const snap = await collectHealthSnapshot();
-    const now = Date.now();
     const currentKeys = new Set(snap.issues.map((i) => i.key));
 
     // Sabah 07:00 mesai başlangıç özeti (günde 1 kez)
@@ -370,15 +488,11 @@ async function runWatchdogTick() {
     if (!isInShift(tr.hour)) return;
 
     for (const iss of snap.issues) {
-        const prev = activeAlerts.get(iss.key);
-        if (!prev || now - prev.lastSentAt >= ALERT_REPEAT_COOLDOWN_MS) {
-            activeAlerts.set(iss.key, { since: prev ? prev.since : now, lastSentAt: now, text: iss.text });
-            alertsTodayCount += 1;
-            await sendTelegram(`🚨 UYARI (${tr.timeTr})\n${iss.text}\n\nKontrol: /durum`);
-        }
+        await raiseAlert(iss.key, iss.text, { transient: false });
     }
 
     for (const [key, prev] of Array.from(activeAlerts.entries())) {
+        if (prev.transient) continue;
         if (!currentKeys.has(key)) {
             activeAlerts.delete(key);
             await sendTelegram(`✅ Düzeldi (${tr.timeTr})\n${prev.text}`);
@@ -391,11 +505,24 @@ async function handleCommand(rawText, chatId) {
     const [cmdRaw, argRaw = ''] = text.split(/\s+/);
     const cmd = cmdRaw.toLowerCase().split('@')[0];
     const arg = argRaw.toLowerCase();
+    const ackedCount = acknowledgeActiveAlerts();
+
+    if (cmd === '/tamam' || cmd === '/ok' || cmd === '/goruldu' || cmd === '/sustur') {
+        await sendTelegram(
+            ackedCount > 0
+                ? `👍 ${ackedCount} aktif alarm susturuldu. Sorun sürerse 30 dk sonra tek hatırlatma gelir.`
+                : '👍 Şu an aktif bekleyen alarm yok.',
+            chatId
+        );
+        return;
+    }
 
     if (cmd === '/start' || cmd === '/yardim' || cmd === '/help') {
         await sendTelegram([
             '🤖 Kurmatik Admin Bekçi Botu',
-            `Mesai: TR ${String(SHIFT_START_HOUR).padStart(2, '0')}:00 – ${String(SHIFT_END_HOUR).padStart(2, '0')}:00 (5 dk kontrol)`,
+            `Mesai: TR ${String(SHIFT_START_HOUR).padStart(2, '0')}:00 – ${String(SHIFT_END_HOUR).padStart(2, '0')}:00`,
+            '• Hata logları: 15 sn içinde anlık bildirim',
+            `• Tekrar uyarı: sen yazana kadar 2 dk arayla ${ALERT_MAX_FAST_NAGS} kez`,
             '',
             'Komutlar:',
             '/durum — Site, fiyat motoru, disk, sürüm',
@@ -403,6 +530,7 @@ async function handleCommand(rawText, chatId) {
             '/fiyat — Anlık HAS / ONS ve DB tazelik',
             '/log — Son hata / uyarı satırları',
             '/yedek — Son gece yedeği durumu',
+            '/tamam — Çalan alarmı sustur',
             '/yenidenbaslat ingestion — Fiyat motorunu yenile',
             '/yenidenbaslat bg-sync — Yayın bekçisini yenile',
         ].join('\n'), chatId);
@@ -513,12 +641,19 @@ async function main() {
         return;
     }
 
-    log('INFO', `Kurmatik Admin Telegram Botu başladı (Mesai: TR ${SHIFT_START_HOUR}:00-${SHIFT_END_HOUR}:00, her 5 dk kontrol).`);
-    await sendTelegram('🤖 Kurmatik Admin Bekçi Botu aktif!\nMesai: TR 07:00 – 19:00\nKomutlar için /yardim yaz.');
+    initLogOffsets();
+    log('INFO', `Kurmatik Admin Telegram Botu başladı (Mesai: TR ${SHIFT_START_HOUR}:00-${SHIFT_END_HOUR}:00, 15 sn hata logu, 2 dk x ${ALERT_MAX_FAST_NAGS} tekrar uyarı).`);
+    await sendTelegram(`🤖 Bekçi bot güncellendi!\n• Hata logları 15 sn içinde anlık düşer\n• Sen /tamam veya başka komut yazana kadar 2 dk arayla ${ALERT_MAX_FAST_NAGS} kez uyarır.`);
 
     setInterval(() => {
         runWatchdogTick().catch((err) => log('WARN', `Watchdog hatası: ${err.message}`));
     }, SHIFT_CHECK_INTERVAL_MS);
+
+    setInterval(() => {
+        checkErrorLogFiles()
+            .then(() => processAlertNags())
+            .catch((err) => log('WARN', `Log bekçisi hatası: ${err.message}`));
+    }, LOG_WATCH_INTERVAL_MS);
 
     runWatchdogTick().catch((err) => log('WARN', `İlk watchdog kontrolü hatası: ${err.message}`));
     await pollLoop();
