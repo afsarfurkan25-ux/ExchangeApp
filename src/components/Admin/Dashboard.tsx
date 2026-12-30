@@ -1549,6 +1549,8 @@ const Dashboard: React.FC = () => {
                     {activeTab === 'history' && (
                         <HistoryPanel
                             historyLogs={historyLogs}
+                            rates={rates}
+                            tickerItems={tickerItems}
                             canClear={true}
                             clearHistory={clearHistory}
                             onRefresh={() => refreshTables(['history_logs'])}

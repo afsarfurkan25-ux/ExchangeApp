@@ -472,6 +472,12 @@
     border: 1px solid rgba(148, 163, 184, 0.2);
 }
 
+.pill-sabit {
+    background: rgba(100, 116, 139, 0.14);
+    color: #94a3b8;
+    border: 1px solid rgba(148, 163, 184, 0.18);
+}
+
 .acc-count {
     font-size: 20px;
     font-weight: 800;
@@ -579,6 +585,51 @@
 
 .itd.tc {
     text-align: center;
+}
+
+.inner-row-changed {
+    background: rgba(212, 167, 49, 0.035);
+}
+
+.inner-row-unchanged {
+    opacity: 0.78;
+}
+
+.inner-row-unchanged:hover {
+    opacity: 1;
+}
+
+.product-name-wrap {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.status-chip {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 999px;
+    letter-spacing: 0.2px;
+    white-space: nowrap;
+}
+
+.status-changed {
+    background: rgba(16, 185, 129, 0.14);
+    color: #34d399;
+    border: 1px solid rgba(16, 185, 129, 0.3);
+}
+
+.status-sabit {
+    background: rgba(100, 116, 139, 0.14);
+    color: #94a3b8;
+    border: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.fiyat-sabit {
+    color: #94a3b8;
+    text-decoration: none;
 }
 
 .product-name {

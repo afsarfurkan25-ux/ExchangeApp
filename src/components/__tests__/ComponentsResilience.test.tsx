@@ -443,6 +443,75 @@ describe('UI Bileşenleri Render, Uç Durum ve Çökmezlik (Resilience) Testleri
         }
     });
 
+    it('Geçmiş Listeleme (HistoryPanel) tam liste fiyat görüntüsünü (değişen + sabit ürünler) geriye dönük doğru yeniden kurar', () => {
+        vi.useFakeTimers();
+        try {
+            vi.setSystemTime(new Date('2026-12-30T16:00:00.000Z'));
+
+            const currentRates = [
+                { id: 1, name: '24 Ayar (Has) Gram', buy: '5900.00', sell: '6250.00', type: 'gold' as const, change: '0', isVisible: true },
+                { id: 2, name: 'Çeyrek Altın', buy: '9800.00', sell: '10200.00', type: 'gold' as const, change: '0', isVisible: true },
+                { id: 3, name: 'Yarım Altın', buy: '19500.00', sell: '20300.00', type: 'gold' as const, change: '0', isVisible: true },
+            ];
+            const currentTickers = [
+                { id: 10, name: 'USD/TRY', value: '51.25 - 52.00', change: '0%', isUp: true, isVisible: true },
+            ];
+            const logs = [
+                {
+                    id: 'log-b2',
+                    item_name: 'Çeyrek Altın',
+                    item_type: 'gold',
+                    old_buy: '9750.00',
+                    old_sell: '10150.00',
+                    new_buy: '9800.00',
+                    new_sell: '10200.00',
+                    user_name: 'kursun kursun',
+                    item_group: 'altin',
+                    source: 'manuel',
+                    batch_id: 'b2',
+                    created_at: '2026-12-30T12:33:53.000Z',
+                },
+                {
+                    id: 'log-b1',
+                    item_name: '24 Ayar (Has) Gram',
+                    item_type: 'gold',
+                    old_buy: '5850.00',
+                    old_sell: '6200.00',
+                    new_buy: '5900.00',
+                    new_sell: '6250.00',
+                    user_name: 'kursun kursun',
+                    item_group: 'altin',
+                    source: 'manuel',
+                    batch_id: 'b1',
+                    created_at: '2026-12-30T08:30:13.000Z',
+                },
+            ];
+
+            render(<HistoryPanel historyLogs={logs} rates={currentRates} tickerItems={currentTickers} canClear={false} />);
+
+            // #02 (en yeni paket) varsayılan açık: 1 değişen (Çeyrek Altın) + 3 sabit (24 Ayar, Yarım Altın, USD/TRY)
+            expect(screen.getByText('Çeyrek Altın')).toBeInTheDocument();
+            expect(screen.getByText('24 Ayar (Has) Gram')).toBeInTheDocument();
+            expect(screen.getByText('Yarım Altın')).toBeInTheDocument();
+            expect(screen.getByText('USD/TRY')).toBeInTheDocument();
+            expect(screen.getByText(/1 ürün değişti · 3 ürün sabit \(toplam 4 ürün\)/i)).toBeInTheDocument();
+
+            // Tümünü açıp eski paket (#01) içindeki Çeyrek Altın fiyatının geriye sarılmış (9750.00 / 10150.00) olduğunu doğrula
+            fireEvent.click(screen.getByRole('button', { name: /Tümünü Aç/i }));
+            expect(screen.getAllByText('9750.00').length).toBeGreaterThanOrEqual(2);
+            expect(screen.getAllByText('10150.00').length).toBeGreaterThanOrEqual(2);
+
+            // "Sadece Değişenler" filtresi sabit satırları gizlemeli
+            fireEvent.change(screen.getByLabelText('Fiyat Durumu Filtresi'), { target: { value: 'changed' } });
+            expect(screen.queryByText('Yarım Altın')).toBeNull();
+            expect(screen.queryByText('USD/TRY')).toBeNull();
+            expect(screen.getByText('Çeyrek Altın')).toBeInTheDocument();
+            expect(screen.getByText('24 Ayar (Has) Gram')).toBeInTheDocument();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('Login bileşeni boş formu engeller ve hatalı girişte çökmeden uyarı gösterir', async () => {
         const ctx = createMockContext();
         renderWithProviders(<Login />, ctx);

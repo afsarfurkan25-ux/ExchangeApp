@@ -1,14 +1,30 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import type { HistoryLog } from '../../context/ExchangeContext';
+import type { HistoryLog, Rate, TickerItem } from '../../context/ExchangeContext';
 import { supabase } from '../../supabaseClient';
 import { parseTurkishPrice, splitTickerBuySellValue } from '../../utils/priceGuard';
 import { downloadXlsxFile, type XlsxCellValue } from '../../utils/xlsxExport';
 import './History.css';
 
 export type HistoryPeriod = 'daily' | 'weekly' | 'monthly' | 'all';
+export type HistoryChangeFilter = 'all' | 'changed';
+
+export type DisplayHistoryRow = HistoryLog & {
+    isChanged: boolean;
+    orderIndex: number;
+};
+
+interface HistoryBatchSnapshot {
+    batchKey: string;
+    first: HistoryLog;
+    rows: DisplayHistoryRow[];
+    changedCount: number;
+    unchangedCount: number;
+}
 
 interface HistoryPanelProps {
     historyLogs: HistoryLog[];
+    rates?: Rate[];
+    tickerItems?: TickerItem[];
     canClear?: boolean;
     clearHistory?: () => Promise<void>;
     onRefresh?: () => Promise<void> | void;
@@ -87,6 +103,207 @@ function getBatchKey(log: HistoryLog, fallbackIdx = 0): string {
     return log.batch_id || (log.created_at ? log.created_at.substring(0, 19) : String(fallbackIdx));
 }
 
+function normalizeItemNameKey(itemType: string | undefined, itemName: string | undefined): string {
+    const prefix = itemType === 'ticker' ? 'ticker:' : 'rate:';
+    return prefix + (itemName || '').trim().toLocaleLowerCase('tr-TR');
+}
+
+function resolveRateGroup(rate: Rate): string {
+    if (rate.type === 'gold' && (rate.name || '').toLocaleLowerCase('tr-TR').includes('gümüş')) {
+        return 'gumus';
+    }
+    return rate.type === 'gold' ? 'altin' : 'doviz';
+}
+
+/**
+ * Her geçmiş güncelleme paketi için hem değişen hem de o an sabit kalan tüm liste ürünlerinin
+ * tam fiyat görüntüsünü (snapshot) yeniden kurar.
+ *
+ * Mevcut güncel kurlardan başlayıp en yeni paketten en eskiye doğru geriye yürür;
+ * böylece Supabase history_logs tablosunda ekstra satır şişkinliği yaratmadan geçmişteki
+ * #01, #02, #03 gibi tüm kayıtlarda o anki tam fiyat listesi eksiksiz görülebilir.
+ */
+function buildBatchSnapshots(
+    allLogs: HistoryLog[],
+    currentRates: Rate[],
+    currentTickerItems: TickerItem[]
+): HistoryBatchSnapshot[] {
+    const enableFullSnapshot = currentRates.length > 0 || currentTickerItems.length > 0;
+    const orderMap = new Map<string, number>();
+
+    interface SnapshotStateItem {
+        name: string;
+        item_type: string;
+        item_group: string;
+        orderIndex: number;
+        buy: string;
+        sell: string;
+    }
+
+    const state = new Map<string, SnapshotStateItem>();
+
+    if (enableFullSnapshot) {
+        currentRates.forEach((rate, idx) => {
+            if (!rate.name || rate.isVisible === false) return;
+            const key = normalizeItemNameKey(rate.type, rate.name);
+            const ord = idx;
+            orderMap.set(key, ord);
+            state.set(key, {
+                name: rate.name,
+                item_type: rate.type,
+                item_group: resolveRateGroup(rate),
+                orderIndex: ord,
+                buy: rate.buy ?? '',
+                sell: rate.sell ?? '',
+            });
+        });
+
+        currentTickerItems.forEach((item, idx) => {
+            if (!item.name || item.isVisible === false) return;
+            const key = normalizeItemNameKey('ticker', item.name);
+            const ord = 1000 + idx;
+            orderMap.set(key, ord);
+            state.set(key, {
+                name: item.name,
+                item_type: 'ticker',
+                item_group: 'doviz',
+                orderIndex: ord,
+                buy: item.value ?? '',
+                sell: '',
+            });
+        });
+    }
+
+    const groupMap = new Map<string, { batchKey: string; logs: HistoryLog[] }>();
+    allLogs.forEach((log, idx) => {
+        const key = getBatchKey(log, idx);
+        const existing = groupMap.get(key);
+        if (existing) {
+            existing.logs.push(log);
+        } else {
+            groupMap.set(key, { batchKey: key, logs: [log] });
+        }
+    });
+
+    const sortedGroups = Array.from(groupMap.values()).sort((a, b) => {
+        const ta = Date.parse(a.logs[0]?.created_at || '');
+        const tb = Date.parse(b.logs[0]?.created_at || '');
+        if (Number.isFinite(ta) && Number.isFinite(tb) && tb !== ta) return tb - ta;
+        return b.batchKey.localeCompare(a.batchKey);
+    });
+
+    const snapshots: HistoryBatchSnapshot[] = [];
+
+    for (const grp of sortedGroups) {
+        const logsDesc = [...grp.logs].sort((a, b) => {
+            const ta = Date.parse(a.created_at || '');
+            const tb = Date.parse(b.created_at || '');
+            if (Number.isFinite(ta) && Number.isFinite(tb) && tb !== ta) return tb - ta;
+            return (b.id || '').localeCompare(a.id || '');
+        });
+        const first = logsDesc[0];
+        if (!first) continue;
+
+        const changedKeys = new Set<string>();
+        const earliestLogByKey = new Map<string, HistoryLog>();
+        const changedRows: DisplayHistoryRow[] = logsDesc.map((log) => {
+            const itemKey = normalizeItemNameKey(log.item_type, log.item_name);
+            changedKeys.add(itemKey);
+            // logsDesc en yeniden en eskiye sıralı olduğundan son yazılan kayıt paketteki en erken eski fiyatı verir
+            earliestLogByKey.set(itemKey, log);
+            return {
+                ...log,
+                isChanged: true,
+                orderIndex: orderMap.get(itemKey) ?? 500,
+            };
+        });
+
+        const unchangedRows: DisplayHistoryRow[] = [];
+        if (enableFullSnapshot) {
+            for (const [itemKey, cur] of state.entries()) {
+                if (changedKeys.has(itemKey)) continue;
+                unchangedRows.push({
+                    id: `snap:${grp.batchKey}:${itemKey}`,
+                    item_name: cur.name,
+                    item_type: cur.item_type,
+                    old_buy: cur.buy,
+                    old_sell: cur.sell,
+                    new_buy: cur.buy,
+                    new_sell: cur.sell,
+                    user_name: first.user_name,
+                    user_role: first.user_role,
+                    item_group: cur.item_group,
+                    source: first.source,
+                    batch_id: grp.batchKey,
+                    created_at: first.created_at,
+                    isChanged: false,
+                    orderIndex: cur.orderIndex,
+                });
+            }
+        }
+
+        const combinedRows = enableFullSnapshot
+            ? [...changedRows, ...unchangedRows].sort((a, b) => {
+                if (a.orderIndex !== b.orderIndex) return a.orderIndex - b.orderIndex;
+                return (a.item_name || '').localeCompare(b.item_name || '', 'tr');
+            })
+            : changedRows;
+
+        snapshots.push({
+            batchKey: grp.batchKey,
+            first,
+            rows: combinedRows,
+            changedCount: changedRows.length,
+            unchangedCount: unchangedRows.length,
+        });
+
+        if (enableFullSnapshot) {
+            for (const [itemKey, log] of earliestLogByKey.entries()) {
+                const hasOld = Boolean((log.old_buy || '').trim() || (log.old_sell || '').trim());
+                if (hasOld) {
+                    const prev = state.get(itemKey);
+                    state.set(itemKey, {
+                        name: prev?.name || log.item_name,
+                        item_type: prev?.item_type || log.item_type,
+                        item_group: prev?.item_group || log.item_group || 'altin',
+                        orderIndex: prev?.orderIndex ?? (orderMap.get(itemKey) ?? 500),
+                        buy: log.old_buy ?? '',
+                        sell: log.old_sell ?? '',
+                    });
+                } else {
+                    state.delete(itemKey);
+                }
+            }
+        }
+    }
+
+    return snapshots;
+}
+
+function matchesRowFilter(
+    row: DisplayHistoryRow,
+    searchNorm: string,
+    typeFilter: string,
+    sourceFilter: string,
+    changeFilter: HistoryChangeFilter
+): boolean {
+    if (changeFilter === 'changed' && !row.isChanged) return false;
+    if (searchNorm) {
+        const nameMatch = (row.item_name || '').toLocaleLowerCase('tr-TR').includes(searchNorm);
+        const userMatch = (row.user_name || '').toLocaleLowerCase('tr-TR').includes(searchNorm);
+        if (!nameMatch && !userMatch) return false;
+    }
+    if (typeFilter) {
+        if (typeFilter === 'ticker') {
+            if (row.item_type !== 'ticker') return false;
+        } else if (row.item_group !== typeFilter) {
+            return false;
+        }
+    }
+    if (sourceFilter && row.source !== sourceFilter) return false;
+    return true;
+}
+
 function getSourceMeta(source?: string) {
     if (source === 'toplu') return { label: '📦 Toplu Güncelleme', color: '#f59e0b' };
     if (source === 'api_otomatik') return { label: '🤖 Canlı API', color: '#60a5fa' };
@@ -95,6 +312,8 @@ function getSourceMeta(source?: string) {
 
 const HistoryPanel: React.FC<HistoryPanelProps> = ({
     historyLogs,
+    rates = [],
+    tickerItems = [],
     canClear = true,
     clearHistory,
     onRefresh,
@@ -105,6 +324,7 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
     const [search, setSearch] = useState<string>('');
     const [typeFilter, setTypeFilter] = useState<string>('');
     const [sourceFilter, setSourceFilter] = useState<string>('');
+    const [changeFilter, setChangeFilter] = useState<HistoryChangeFilter>('all');
     const [page, setPage] = useState<number>(0);
     const [manualToggledIds, setManualToggledIds] = useState<Record<string, boolean>>({});
     const [expandAll, setExpandAll] = useState<boolean>(false);
@@ -129,7 +349,7 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
         setExportMsg(null);
     };
 
-    const toggleGroupSelection = (group: HistoryLog[]) => {
+    const toggleGroupSelection = (group: DisplayHistoryRow[]) => {
         setSelectedLogIds((prev) => {
             const next = new Set(prev);
             const allSelected = group.length > 0 && group.every((item) => next.has(item.id));
@@ -143,9 +363,19 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
         setExportMsg(null);
     };
 
+    const fullSnapshots = useMemo(
+        () => buildBatchSnapshots(historyLogs, rates, tickerItems),
+        [historyLogs, rates, tickerItems]
+    );
+
+    const allDisplayRows = useMemo(
+        () => fullSnapshots.flatMap((snap) => snap.rows),
+        [fullSnapshots]
+    );
+
     const validSelectedRows = useMemo(
-        () => historyLogs.filter((log) => selectedLogIds.has(log.id)),
-        [historyLogs, selectedLogIds]
+        () => allDisplayRows.filter((row) => selectedLogIds.has(row.id)),
+        [allDisplayRows, selectedLogIds]
     );
     const selectedCount = validSelectedRows.length;
 
@@ -174,8 +404,8 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
         }
     }
 
-    // Tüm kayıtları tek geçişte grupla ve zaman eşiklerini hesapla
-    const { allGroups, periodCounts, filteredGroups, totalFilteredItems, refTodayStartMs } = useMemo(() => {
+    // Tüm kayıtları tek geçişte grupla ve zaman eşiklerini hesapla (her pakette değişen + sabit tam liste)
+    const { allGroups, periodCounts, filteredGroups, totalFilteredChangedItems, refTodayStartMs } = useMemo(() => {
         const latestLogMs = historyLogs[0] ? Date.parse(historyLogs[0].created_at) : NaN;
         const refNowMs = Number.isFinite(latestLogMs) && latestLogMs > 0
             ? Math.max(latestLogMs, clockRefMs)
@@ -187,49 +417,30 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
         const rangeStartMs = startDate ? parseTurkeyDateBoundary(startDate, false) : null;
         const rangeEndMs = endDate ? parseTurkeyDateBoundary(endDate, true) : null;
 
-        // Önce arama, tür ve kaynak filtrelerini uygula ki sekme sayaçları (Günlük/Haftalık/Aylık) gerçek eşleşmeyi göstersin
         const searchNorm = search.trim().toLocaleLowerCase('tr-TR');
 
-        const baseMatched = historyLogs.filter((log) => {
-            if (searchNorm) {
-                const nameMatch = (log.item_name || '').toLocaleLowerCase('tr-TR').includes(searchNorm);
-                const userMatch = (log.user_name || '').toLocaleLowerCase('tr-TR').includes(searchNorm);
-                if (!nameMatch && !userMatch) return false;
-            }
-            if (typeFilter) {
-                if (typeFilter === 'ticker') {
-                    if (log.item_type !== 'ticker') return false;
-                } else if (log.item_group !== typeFilter) {
-                    return false;
-                }
-            }
-            if (sourceFilter && log.source !== sourceFilter) {
-                return false;
-            }
-            return true;
-        });
-
-        const groupMap = new Map<string, HistoryLog[]>();
-        baseMatched.forEach((log, idx) => {
-            const key = getBatchKey(log, idx);
-            const bucket = groupMap.get(key);
-            if (bucket) {
-                bucket.push(log);
-            } else {
-                groupMap.set(key, [log]);
-            }
-        });
-
-        const sortedAllGroups = Array.from(groupMap.values()).sort(
-            (a, b) => Date.parse(b[0].created_at) - Date.parse(a[0].created_at)
-        );
+        const sortedAllGroups: HistoryBatchSnapshot[] = [];
+        for (const snap of fullSnapshots) {
+            const matchedRows = snap.rows.filter((row) =>
+                matchesRowFilter(row, searchNorm, typeFilter, sourceFilter, changeFilter)
+            );
+            if (matchedRows.length === 0) continue;
+            const changedCount = matchedRows.filter((r) => r.isChanged).length;
+            sortedAllGroups.push({
+                batchKey: snap.batchKey,
+                first: snap.first,
+                rows: matchedRows,
+                changedCount,
+                unchangedCount: matchedRows.length - changedCount,
+            });
+        }
 
         let dailyCount = 0;
         let weeklyCount = 0;
         let monthlyCount = 0;
 
         for (const grp of sortedAllGroups) {
-            const ts = Date.parse(grp[0].created_at);
+            const ts = Date.parse(grp.first.created_at);
             if (!Number.isFinite(ts)) continue;
             if (ts >= todayStartMs) dailyCount += 1;
             if (ts >= weekStartMs) weeklyCount += 1;
@@ -237,9 +448,7 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
         }
 
         const periodFiltered = sortedAllGroups.filter((grp) => {
-            const first = grp[0];
-            if (!first) return false;
-            const ts = Date.parse(first.created_at);
+            const ts = Date.parse(grp.first.created_at);
             if (hasCustomRange) {
                 if (isInvalidRange) return false;
                 if (!Number.isFinite(ts)) return false;
@@ -254,8 +463,7 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
             return true;
         });
 
-        // Eğer kullanıcı varsayılan "Günlük" sekmesindeyken bugün henüz hiç kayıt yoksa otomatik görünür kalması için kontrol
-        const itemTotal = periodFiltered.reduce((acc, g) => acc + g.length, 0);
+        const changedTotal = periodFiltered.reduce((acc, g) => acc + g.changedCount, 0);
 
         return {
             allGroups: sortedAllGroups,
@@ -266,10 +474,10 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                 all: sortedAllGroups.length,
             },
             filteredGroups: periodFiltered,
-            totalFilteredItems: itemTotal,
+            totalFilteredChangedItems: changedTotal,
             refTodayStartMs: todayStartMs,
         };
-    }, [historyLogs, search, typeFilter, sourceFilter, period, startDate, endDate, hasCustomRange, isInvalidRange, clockRefMs]);
+    }, [fullSnapshots, historyLogs, search, typeFilter, sourceFilter, changeFilter, period, startDate, endDate, hasCustomRange, isInvalidRange, clockRefMs]);
 
     const handleExportExcel = async () => {
         if (exportInFlightRef.current) return;
@@ -284,14 +492,14 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
         setExportMsg(null);
 
         try {
-            let finalRows: HistoryLog[] = [];
+            let finalRows: DisplayHistoryRow[] = [];
             let fileTag: string = period;
             let usedFallback = false;
             let truncated = false;
 
             if (usingManualSelection) {
                 finalRows = [...validSelectedRows].sort(
-                    (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)
+                    (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || a.orderIndex - b.orderIndex
                 );
                 fileTag = `secili-${finalRows.length}-kayit-${toTurkeyDateKey(Date.now())}`;
             } else {
@@ -323,7 +531,8 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                     }
                 }
 
-                // Ekrandaki 500 satır limitine takılmamak için Supabase'den doğrudan seçilen tarih aralığını çek
+                // Sabit ürünlerin seçilen tarihteki gerçek fiyatını güncel kurlardan geriye yürüyerek hesaplamak için
+                // exportStartMs ve sonrasındaki ham kayıtları çek (üst sınır snapshot hesabından sonra uygulanır).
                 let fetchedRows: HistoryLog[] = [];
                 let pageOffset = 0;
                 while (pageOffset < EXCEL_MAX_ROWS) {
@@ -337,16 +546,18 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                         if (exportStartMs !== null) {
                             query = query.gte('created_at', new Date(exportStartMs).toISOString());
                         }
-                        if (exportEndMs !== null) {
-                            query = query.lte('created_at', new Date(exportEndMs).toISOString());
-                        }
-                        if (typeFilter === 'ticker') {
-                            query = query.eq('item_type', 'ticker');
-                        } else if (typeFilter) {
-                            query = query.eq('item_group', typeFilter);
-                        }
-                        if (sourceFilter) {
+                        if (sourceFilter && changeFilter === 'changed') {
                             query = query.eq('source', sourceFilter);
+                        }
+                        if (changeFilter === 'changed') {
+                            if (exportEndMs !== null) {
+                                query = query.lte('created_at', new Date(exportEndMs).toISOString());
+                            }
+                            if (typeFilter === 'ticker') {
+                                query = query.eq('item_type', 'ticker');
+                            } else if (typeFilter) {
+                                query = query.eq('item_group', typeFilter);
+                            }
                         }
 
                         const { data, error } = await query.range(pageOffset, pageOffset + EXCEL_PAGE_SIZE - 1);
@@ -373,25 +584,18 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                 }
 
                 const searchNorm = search.trim().toLocaleLowerCase('tr-TR');
-                finalRows = fetchedRows.filter((log) => {
-                    const ts = Date.parse(log.created_at);
-                    if (exportStartMs !== null && (!Number.isFinite(ts) || ts < exportStartMs)) return false;
-                    if (exportEndMs !== null && (!Number.isFinite(ts) || ts > exportEndMs)) return false;
-                    if (searchNorm) {
-                        const nameMatch = (log.item_name || '').toLocaleLowerCase('tr-TR').includes(searchNorm);
-                        const userMatch = (log.user_name || '').toLocaleLowerCase('tr-TR').includes(searchNorm);
-                        if (!nameMatch && !userMatch) return false;
-                    }
-                    if (typeFilter) {
-                        if (typeFilter === 'ticker') {
-                            if (log.item_type !== 'ticker') return false;
-                        } else if (log.item_group !== typeFilter) {
-                            return false;
+                const snapshotsForExport = buildBatchSnapshots(fetchedRows, rates, tickerItems);
+                finalRows = [];
+                for (const snap of snapshotsForExport) {
+                    const ts = Date.parse(snap.first.created_at);
+                    if (exportStartMs !== null && (!Number.isFinite(ts) || ts < exportStartMs)) continue;
+                    if (exportEndMs !== null && (!Number.isFinite(ts) || ts > exportEndMs)) continue;
+                    for (const row of snap.rows) {
+                        if (matchesRowFilter(row, searchNorm, typeFilter, sourceFilter, changeFilter)) {
+                            finalRows.push(row);
                         }
                     }
-                    if (sourceFilter && log.source !== sourceFilter) return false;
-                    return true;
-                });
+                }
             }
 
             if (finalRows.length === 0) {
@@ -409,6 +613,7 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                 'Güncelleyen',
                 'Ürün Adı',
                 'Tür',
+                'Durum',
                 'Eski Alış',
                 'Eski Satış',
                 'Yeni Alış',
@@ -439,12 +644,12 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                 const newSellCell: XlsxCellValue = isTicker
                     ? ''
                     : (newSellNum !== null ? newSellNum : (item.new_sell || ''));
-                const diffBuyCell: XlsxCellValue = (oldBuyNum !== null && newBuyNum !== null)
+                const diffBuyCell: XlsxCellValue = item.isChanged && oldBuyNum !== null && newBuyNum !== null
                     ? roundDiff2(newBuyNum - oldBuyNum)
-                    : '';
-                const diffSellCell: XlsxCellValue = (!isTicker && oldSellNum !== null && newSellNum !== null)
+                    : (item.isChanged ? '' : 0);
+                const diffSellCell: XlsxCellValue = item.isChanged && !isTicker && oldSellNum !== null && newSellNum !== null
                     ? roundDiff2(newSellNum - oldSellNum)
-                    : '';
+                    : (!isTicker && !item.isChanged ? 0 : '');
 
                 return [
                     dateStr,
@@ -454,6 +659,7 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                     item.user_name || 'Sistem',
                     item.item_name || '',
                     getGroupPlainLabel(item),
+                    item.isChanged ? 'Değişti' : 'Sabit',
                     oldBuyCell,
                     oldSellCell,
                     newBuyCell,
@@ -476,7 +682,7 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                 'Geçmiş Listeleme',
                 headers,
                 sheetRows,
-                [12, 10, 14, 18, 18, 24, 11, 13, 13, 13, 13, 13, 13]
+                [12, 10, 14, 18, 18, 24, 11, 10, 13, 13, 13, 13, 13, 13]
             );
 
             if (mountedRef.current) {
@@ -543,7 +749,7 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                 <div className="history-stat-chip" style={{ borderColor: 'rgba(16,185,129,0.24)' }}>
                     <div className="h-sc-icon">📝</div>
                     <div>
-                        <div className="h-sc-val" style={{ color: '#10b981' }}>{totalFilteredItems}</div>
+                        <div className="h-sc-val" style={{ color: '#10b981' }}>{totalFilteredChangedItems}</div>
                         <div className="h-sc-label">Değişen Fiyat Satırı</div>
                     </div>
                 </div>
@@ -719,6 +925,16 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                     <option value="api_otomatik">🤖 Canlı API</option>
                 </select>
 
+                <select
+                    className="h-filter-sel"
+                    aria-label="Fiyat Durumu Filtresi"
+                    value={changeFilter}
+                    onChange={(e) => { setChangeFilter(e.target.value as HistoryChangeFilter); setPage(0); }}
+                >
+                    <option value="all">📋 Tüm Liste (Değişen + Sabit)</option>
+                    <option value="changed">⚡ Sadece Değişenler</option>
+                </select>
+
                 <div className="h-date-range">
                     <label className="h-date-field">
                         <span className="h-date-lbl">Başlangıç</span>
@@ -755,7 +971,7 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                     </label>
                 </div>
 
-                {(search || typeFilter || sourceFilter || hasCustomRange) && (
+                {(search || typeFilter || sourceFilter || changeFilter !== 'all' || hasCustomRange) && (
                     <button
                         type="button"
                         className="history-action-btn"
@@ -763,6 +979,7 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                             setSearch('');
                             setTypeFilter('');
                             setSourceFilter('');
+                            setChangeFilter('all');
                             setStartDate('');
                             setEndDate('');
                             setExportMsg(null);
@@ -824,10 +1041,10 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                         )}
                     </div>
                 ) : (
-                    visibleGroups.map((group, gIdx) => {
-                        const first = group[0];
-                        if (!first) return null;
-                        const batchId = getBatchKey(first, gIdx);
+                    visibleGroups.map((snap, gIdx) => {
+                        const group = snap.rows;
+                        const first = snap.first;
+                        const batchId = snap.batchKey;
                         // En güncel (ilk sıradaki) kart varsayılan açık gelir; kullanıcı tıkladığında anında açılır/kapanır
                         const defaultOpen = expandAll || (safePage === 0 && gIdx === 0);
                         const isOpen = manualToggledIds[batchId] !== undefined
@@ -836,10 +1053,11 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
 
                         const { dateStr, timeStr } = formatTurkeyDateTime(first.created_at);
                         const srcMeta = getSourceMeta(first.source);
-                        const altinS = group.filter((r) => r.item_group === 'altin').length;
-                        const dovizS = group.filter((r) => r.item_group === 'doviz').length;
-                        const gumusS = group.filter((r) => r.item_group === 'gumus').length;
-                        const tickerS = group.filter((r) => r.item_type === 'ticker').length;
+                        const changedRowsInGroup = group.filter((r) => r.isChanged);
+                        const altinS = changedRowsInGroup.filter((r) => r.item_group === 'altin').length;
+                        const dovizS = changedRowsInGroup.filter((r) => r.item_group === 'doviz').length;
+                        const gumusS = changedRowsInGroup.filter((r) => r.item_group === 'gumus').length;
+                        const tickerS = changedRowsInGroup.filter((r) => r.item_type === 'ticker').length;
                         const seqNum = filteredGroups.length - (safePage * PAGE_SIZE + gIdx);
                         const groupSelectedCount = group.filter((r) => selectedLogIds.has(r.id)).length;
                         const isGroupAllSelected = group.length > 0 && groupSelectedCount === group.length;
@@ -877,6 +1095,9 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                                             {dovizS > 0 && <span className="pill pill-doviz">{dovizS} Döviz</span>}
                                             {gumusS > 0 && <span className="pill pill-gumus">{gumusS} Gümüş</span>}
                                             {tickerS > 0 && <span className="pill pill-doviz">{tickerS} Alt Bant</span>}
+                                            {snap.unchangedCount > 0 && (
+                                                <span className="pill pill-sabit">{snap.unchangedCount} Sabit</span>
+                                            )}
                                         </div>
                                         <div style={{ textAlign: 'center', minWidth: '48px' }}>
                                             <div className="acc-count">{group.length}</div>
@@ -928,18 +1149,23 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                                                         : item.new_buy;
                                                     const parsedOldBuy = parseTurkishPrice(oldPrimary);
                                                     const parsedNewBuy = parseTurkishPrice(newPrimary);
-                                                    const diffBuy = (parsedNewBuy !== null && parsedOldBuy !== null)
+                                                    const diffBuy = item.isChanged && parsedNewBuy !== null && parsedOldBuy !== null
                                                         ? (parsedNewBuy - parsedOldBuy)
                                                         : 0;
                                                     const parsedNewSell = parseTurkishPrice(item.new_sell);
                                                     const parsedOldSell = parseTurkishPrice(item.old_sell);
                                                     const hasBothSells = parsedNewSell !== null && parsedOldSell !== null;
-                                                    const diffSell = hasBothSells ? (parsedNewSell - parsedOldSell) : 0;
+                                                    const diffSell = item.isChanged && hasBothSells ? (parsedNewSell - parsedOldSell) : 0;
 
                                                     return (
-                                                        <div key={item.id} className="inner-row">
+                                                        <div key={item.id} className={`inner-row ${item.isChanged ? 'inner-row-changed' : 'inner-row-unchanged'}`}>
                                                             <div className="itd">
-                                                                <div className="product-name">{item.item_name}</div>
+                                                                <div className="product-name-wrap">
+                                                                    <div className="product-name">{item.item_name}</div>
+                                                                    <span className={`status-chip ${item.isChanged ? 'status-changed' : 'status-sabit'}`}>
+                                                                        {item.isChanged ? 'Değişti' : 'Sabit'}
+                                                                    </span>
+                                                                </div>
                                                             </div>
                                                             <div className="itd">
                                                                 <span className={`pill ${item.item_group === 'altin' ? 'pill-altin' : item.item_group === 'doviz' ? 'pill-doviz' : 'pill-gumus'}`}>
@@ -956,12 +1182,12 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                                                                 <div className="fiyat-cell">
                                                                     <div className="fiyat-row">
                                                                         <span className="fiyat-lbl">A</span>
-                                                                        <span className="fiyat-val fiyat-eski">{item.old_buy || '—'}</span>
+                                                                        <span className={`fiyat-val ${item.isChanged ? 'fiyat-eski' : 'fiyat-sabit'}`}>{item.old_buy || '—'}</span>
                                                                     </div>
                                                                     {item.item_type !== 'ticker' && (
                                                                         <div className="fiyat-row">
                                                                             <span className="fiyat-lbl">S</span>
-                                                                            <span className="fiyat-val fiyat-eski">{item.old_sell || '—'}</span>
+                                                                            <span className={`fiyat-val ${item.isChanged ? 'fiyat-eski' : 'fiyat-sabit'}`}>{item.old_sell || '—'}</span>
                                                                         </div>
                                                                     )}
                                                                 </div>
@@ -970,14 +1196,14 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                                                                 <div className="fiyat-cell">
                                                                     <div className="fiyat-row">
                                                                         <span className="fiyat-lbl">A</span>
-                                                                        <span className="fiyat-val fiyat-yeni" style={{ color: diffBuy > 0 ? '#10b981' : diffBuy < 0 ? '#ef4444' : '#cbd5e1' }}>
+                                                                        <span className="fiyat-val fiyat-yeni" style={{ color: !item.isChanged ? '#cbd5e1' : diffBuy > 0 ? '#10b981' : diffBuy < 0 ? '#ef4444' : '#cbd5e1' }}>
                                                                             {item.new_buy || '—'}
                                                                         </span>
                                                                     </div>
                                                                     {item.item_type !== 'ticker' && (
                                                                         <div className="fiyat-row">
                                                                             <span className="fiyat-lbl">S</span>
-                                                                            <span className="fiyat-val fiyat-yeni" style={{ color: hasBothSells && diffSell > 0 ? '#10b981' : hasBothSells && diffSell < 0 ? '#ef4444' : '#cbd5e1' }}>
+                                                                            <span className="fiyat-val fiyat-yeni" style={{ color: !item.isChanged ? '#cbd5e1' : hasBothSells && diffSell > 0 ? '#10b981' : hasBothSells && diffSell < 0 ? '#ef4444' : '#cbd5e1' }}>
                                                                                 {item.new_sell || '—'}
                                                                             </span>
                                                                         </div>
@@ -986,12 +1212,12 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                                                             </div>
                                                             <div className="itd tc">
                                                                 <div className="degisim-cell">
-                                                                    <span style={{ color: diffBuy > 0 ? '#10b981' : diffBuy < 0 ? '#ef4444' : '#64748b' }}>
-                                                                        {formatDiff(diffBuy)}
+                                                                    <span style={{ color: !item.isChanged ? '#64748b' : diffBuy > 0 ? '#10b981' : diffBuy < 0 ? '#ef4444' : '#64748b' }}>
+                                                                        {item.isChanged ? formatDiff(diffBuy) : '—'}
                                                                     </span>
                                                                     {item.item_type !== 'ticker' && (
-                                                                        <span style={{ color: diffSell > 0 ? '#10b981' : diffSell < 0 ? '#ef4444' : '#64748b' }}>
-                                                                            {formatDiff(diffSell)}
+                                                                        <span style={{ color: !item.isChanged ? '#64748b' : diffSell > 0 ? '#10b981' : diffSell < 0 ? '#ef4444' : '#64748b' }}>
+                                                                            {item.isChanged ? formatDiff(diffSell) : '—'}
                                                                         </span>
                                                                     )}
                                                                 </div>
@@ -1014,7 +1240,11 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
                                                     );
                                                 })}
                                                 <div className="acc-footer">
-                                                    <span>{group.length} ürün fiyatı değişti</span>
+                                                    <span>
+                                                        {snap.unchangedCount > 0
+                                                            ? `${snap.changedCount} ürün değişti · ${snap.unchangedCount} ürün sabit (toplam ${group.length} ürün)`
+                                                            : `${snap.changedCount} ürün fiyatı değişti`}
+                                                    </span>
                                                     <span>{dateStr} {timeStr} · {srcMeta.label}</span>
                                                 </div>
                                             </div>
