@@ -18,6 +18,7 @@ import RateTable from './components/Display/RateTable';
 import Clock from './components/Display/Clock';
 import InfoCarousel from './components/Display/InfoCarousel';
 import BottomBar from './components/Display/BottomBar';
+import NewYear2027Popup from './components/Display/NewYear2027Popup';
 import Dashboard from './components/Admin/Dashboard';
 import Login from './components/Admin/Login';
 import Register from './components/Admin/Register';
@@ -754,6 +755,7 @@ const DisplayScreenCore: React.FC<{ core: ShowcaseCoreValue }> = React.memo(({ c
           onOpenInfoPanel={handleOpenInfoPanel}
         />
       </WidgetErrorBoundary>
+      <NewYear2027Popup />
     </div>
   );
 });
